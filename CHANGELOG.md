@@ -1,8 +1,26 @@
 # Changelog
 
 ## v1.0.1
-- First published release (v1.0.0 was tagged but not published: its Windows release check read the wrong
-  setup counts - a test fix, no app change). Everything listed under v1.0.0 below.
+First published release (v1.0.0 was tagged but its release checks did not pass, so it was never published).
+Everything listed under v1.0.0, plus:
+- Windows: updates, restarts and rollbacks now work through the "Scalefox" start-at-login task (the task now knows the
+  install and data folders); an old app left running is stopped safely (only this install's own app, never another
+  program, never the Chrome windows it opened); the port is checked before starting; no crash on consoles without
+  UTF-8 (non-English folder names work).
+- Linux (tested on Ubuntu 24.04): one-script install (`installer/install_linux.sh`), start at login with a systemd user
+  service (or a desktop autostart entry), updates and rollback.
+- Mac: if start-at-login cannot be restarted during an update, the app is started directly instead of staying off;
+  backups keep file permissions.
+- Amazon: choosing a saved address from your Address Book works on Amazon's new Secure checkout page.
+- Test only runs on Amazon and Flipkart remove the one item they put in the cart (your other cart items are never
+  touched); the order window says exactly what happens to other cart items for each store.
+- "Check all sign-ins now" checks every profile (also right after a fresh setup); the sign-in check no longer shows a
+  timeout while the store is still loading.
+- Croma product details are read again; Reliance search uses any of your Reliance profiles when the plain search is
+  refused.
+- Laptop screens (1366x768 and smaller): Orders, Store Health, Price Alerts, Settings and Sellers open at the top of
+  the page; Cancel and Invoice stay visible in the Orders table; the sidebar highlights the page you are on; no
+  outside image service; honest "no search yet" and "no published release found yet" messages.
 
 ## v1.0.0
 - First public release.
