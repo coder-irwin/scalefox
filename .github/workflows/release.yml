@@ -1,11 +1,16 @@
 # Scalefox release: runs when a tag vX.Y.Z is pushed (made by `python scripts/release.py patch`).
 # The GitHub Release - which is what the in-app updater offers as "Update available" - is created ONLY when
 #   1. the tag is a plain vX.Y.Z on the default branch and matches VERSION, lock and frontend-dist are in place
-#   2. the full CI matrix passes (ci.yml in release mode: installer/updater tests required)
+#   2. the full CI matrix passes (ci.yml in release mode: installer/updater tests required; the FULL backend
+#      suite on Linux, Windows (6 shards) and macOS (4 shards))
 #   3. on windows-latest AND macos-latest: a real clean install (installer/install.py --source . --no-autostart)
 #      starts and answers GET /health, an update from the previous tag keeps the data, a good update keeps the
 #      data, and three broken updates are refused or rolled back with the data intact
 #      (.github/workflows/support/release_e2e.py)
+#   4. on windows-latest: the published-release install path end to end (.github/workflows/support/windows_e2e.py):
+#      bootstrap_windows.ps1 into a path with spaces + non-ASCII letters, API-seeded data, replica checkout tests
+#      with the INSTALLED interpreter, in-app update from the previous release, two broken releases refused /
+#      rolled back with the data intact, install_windows.bat repair and --uninstall (data kept)
 # Nothing in this workflow opens a browser or a store; all installs live in the runner's temp folder.
 name: Release
 
@@ -99,9 +104,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  windows-e2e:
+    name: Windows E2E (installed app, replica checkout, in-app update, rollback, uninstall)
+    needs: verify-tag
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # all tags: the in-app update starts from the previous release
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install, seed, replica checkout, in-app update, broken updates, uninstall
+        timeout-minutes: 85
+        run: >-
+          python .github/workflows/support/windows_e2e.py
+          --repo . --tag "$TAG" --port 5199
+          --work "$RUNNER_TEMP/Rāj Kumar Tëst"
+      - name: Upload Windows E2E logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-e2e
+          path: ${{ runner.temp }}/Rāj Kumar Tëst/artifacts
+          if-no-files-found: warn
+          retention-days: 30
+
   publish:
     name: Create GitHub Release
-    needs: [ci, install-gate]
+    needs: [ci, install-gate, windows-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -133,8 +169,9 @@ jobs:
             fi
             echo
             echo "### Verified before publishing"
-            echo "- Full test suite on Linux; smoke, installer and updater tests on macOS and Windows"
+            echo "- Full test suite on Linux, Windows and macOS; installer and updater tests on macOS and Windows"
             echo "- Clean install on Windows and macOS, app healthy"
+            echo "- Windows: installed from the published release into a folder with spaces and non-English letters, replica checkout tests run with the installed app, broken in-app updates refused or rolled back with data intact, uninstall keeps the data"
             [ -n "$prev" ] && echo "- Update from $prev to $TAG with existing data: data intact"
             echo "- A deliberately broken update is refused or rolled back automatically: data intact"
             echo
