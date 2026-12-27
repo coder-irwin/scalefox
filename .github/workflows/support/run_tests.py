@@ -15,6 +15,8 @@ dir       tests in another folder (installer/tests, updater/tests): `unittest di
 
 Every run is isolated: HOME / USERPROFILE / SCALEFOX_* / SALEFOX_* paths point into a fresh scratch folder, so
 tests can never read or write a real ~/.sale-fox, ~/Scalefox or ~/ScalefoxData. Exit code = test exit code.
+RUN_TESTS_ARTIFACTS=<folder>: when the run fails, its scratch folder (app logs, evidence, screenshots) is copied
+there before it is deleted, so CI can upload it.
 """
 from __future__ import annotations
 
@@ -63,6 +65,20 @@ def isolated_env(scratch: Path) -> dict[str, str]:
     return env
 
 
+def keep_on_failure(scratch: Path, code: int, label: str) -> None:
+    """Copy the scratch folder to $RUN_TESTS_ARTIFACTS/<label> when the run failed (CI uploads that folder)."""
+    dest_root = os.environ.get("RUN_TESTS_ARTIFACTS")
+    if not code or not dest_root:
+        return
+    dest = Path(dest_root) / re.sub(r"[^\w.-]+", "_", label)
+    try:
+        shutil.copytree(scratch, dest, dirs_exist_ok=True, symlinks=True,
+                        ignore=shutil.ignore_patterns("SingletonLock", "SingletonSocket", "SingletonCookie"))
+        print(f"[run_tests] failed: scratch kept in {dest}")
+    except (OSError, shutil.Error) as exc:  # a locked Chrome file must not hide the test result
+        print(f"[run_tests] could not keep the scratch folder: {exc}")
+
+
 def backend_modules(shard: str | None, smoke: bool, only: list[str] | None = None) -> list[str]:
     files = sorted(BACKEND.glob("test_*.py"))
     if only:
@@ -107,7 +123,9 @@ def run_backend(args) -> int:
     scratch = scratch_root()
     try:
         cmd = [sys.executable, "-m", "unittest", *(["-v"] if args.verbose else []), *modules]
-        return subprocess.call(cmd, cwd=BACKEND, env=isolated_env(scratch))
+        code = subprocess.call(cmd, cwd=BACKEND, env=isolated_env(scratch))
+        keep_on_failure(scratch, code, "backend-" + (args.shard or "all").replace("/", "of"))
+        return code
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -145,6 +163,7 @@ def run_dir(args) -> int:
             if code == 5:
                 print(f"[run_tests] no tests collected in {args.path}")
                 return 2 if args.required else 0
+        keep_on_failure(scratch, code, args.path)
         return code
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

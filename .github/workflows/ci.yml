@@ -27,6 +27,7 @@ env:
   NODE_VERSION: "22"
   PYTHONUNBUFFERED: "1"
   PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUTF8: "1"           # what launcher.py gives the app (Windows would otherwise use the ANSI code page)
   RUN_TESTS: .github/workflows/support/run_tests.py
 
 jobs:
@@ -123,7 +124,83 @@ jobs:
           uv pip install --system pytest
       - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
       - name: Tests
+        env:
+          RUN_TESTS_ARTIFACTS: ${{ runner.temp }}/test-artifacts
         run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/4
+      - name: Upload test scratch (logs, screenshots) on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-linux-${{ matrix.shard }}of4
+          path: ${{ runner.temp }}/test-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+
+  backend-xos:
+    # Windows audit 27 Dec 2026 (3.2): the FULL backend suite on Windows and macOS, not only the smoke modules.
+    # release.yml runs this file in release mode, so these shards gate every release.
+    name: Backend full (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.total }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, total: 6, shard: 1 }
+          - { os: windows-latest, total: 6, shard: 2 }
+          - { os: windows-latest, total: 6, shard: 3 }
+          - { os: windows-latest, total: 6, shard: 4 }
+          - { os: windows-latest, total: 6, shard: 5 }
+          - { os: windows-latest, total: 6, shard: 6 }
+          - { os: macos-latest, total: 4, shard: 1 }
+          - { os: macos-latest, total: 4, shard: 2 }
+          - { os: macos-latest, total: 4, shard: 3 }
+          - { os: macos-latest, total: 4, shard: 4 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONFAULTHANDLER: "1"
+      SCALEFOX_PORT: "5199"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.lock
+            sale-fox-backend-main/requirements.txt
+      - name: Install pinned dependencies
+        run: |
+          uv pip install --system -r requirements.lock
+          uv pip install --system pytest
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+      - name: Windows facts for the logs (excluded port ranges, Defender)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "test-artifacts"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          netsh interface ipv4 show excludedportrange protocol=tcp | Out-File -Encoding utf8 (Join-Path $dir "excludedportrange.txt")
+          try { Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled | Format-List | Out-File -Encoding utf8 (Join-Path $dir "defender.txt") } catch { "no Defender cmdlets: $_" | Out-File -Encoding utf8 (Join-Path $dir "defender.txt") }
+      - name: Tests
+        timeout-minutes: 40      # below the job limit, so the artifacts below still upload
+        env:
+          RUN_TESTS_ARTIFACTS: ${{ runner.temp }}/test-artifacts
+        run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/${{ matrix.total }}
+      - name: Upload test scratch (logs, screenshots) on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-${{ matrix.os }}-${{ matrix.shard }}of${{ matrix.total }}
+          path: ${{ runner.temp }}/test-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
 
   dashboard-e2e:
     name: Dashboard E2E (headless Chrome, mocked stores)
@@ -167,7 +244,9 @@ jobs:
         run: python "$RUN_TESTS" backend --module test_frontend_e2e --module test_admin_e2e -v
 
   cross-os:
-    name: Smoke + installer + updater tests (${{ matrix.os }})
+    # Without UTF-8 mode on purpose: install_windows.bat sets it, but a console `update.py --apply` (and older
+    # installs) run with the ANSI code page, and the updater self-test runs the smoke modules in that state.
+    name: Smoke + installer + updater tests, no UTF-8 mode (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -177,7 +256,13 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      PYTHONUTF8: "0"
     steps:
+      - name: Scratch folders outside the checkout (kept as artifacts on failure)
+        run: |
+          echo "RUN_TESTS_ARTIFACTS=$RUNNER_TEMP/test-artifacts" >> "$GITHUB_ENV"
+          echo "SCALEFOX_TEST_TMP=$RUNNER_TEMP/scalefox-test-tmp" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -205,3 +290,40 @@ jobs:
         run: python "$RUN_TESTS" dir installer/tests ${{ inputs.release && '--required' || '' }}
       - name: Updater tests (updater/tests)
         run: python "$RUN_TESTS" dir updater/tests ${{ inputs.release && '--required' || '' }}
+      - name: Upload test scratch on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cross-os-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/test-artifacts
+            ${{ runner.temp }}/scalefox-test-tmp
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-task-probe:
+    # Report only (never gates): does `schtasks /End` kill the task's child processes? (Windows audit P1-16)
+    # Runs in release mode and on manual runs; the answer is in the job summary.
+    name: Probe - schtasks /End and child processes (report only)
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Probe
+        shell: bash
+        run: python .github/workflows/support/task_end_probe.py --work "$RUNNER_TEMP/task-probe"
+      - name: Upload probe result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-task-probe
+          path: ${{ runner.temp }}/task-probe
+          if-no-files-found: warn
+          retention-days: 30
