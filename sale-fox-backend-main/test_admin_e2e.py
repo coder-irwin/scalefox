@@ -81,7 +81,12 @@ class AdminE2E(unittest.TestCase):
         self.js("localStorage.setItem('salefox_setup_prompted','1')")
 
     def nav(self, label):
-        self.js("[...document.querySelectorAll('a,button,li,div,span')].find(x => x.childElementCount===0 && x.textContent.trim()===arguments[0]).click()", label)
+        find = "[...document.querySelectorAll('a,button,li,div,span')].find(x => x.childElementCount===0 && x.textContent.trim()===arguments[0])"
+        # 27 Dec 2026: owner entries (Admin dashboard) appear once /api/setup/first-run answers (advanced flag)
+        end = time.time() + 20
+        while time.time() < end and not self.js(f"return !!{find}", label):
+            time.sleep(0.3)
+        self.js(f"{find}.click()", label)
 
     def test_1_admin_dashboard_and_create_user(self):
         self.sign_in(token="admin-e2e-token")
