@@ -275,6 +275,8 @@ def iter_files(paths, skip_dirs: bool = True):
             if skip_dirs:
                 dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.endswith("_profiles")]
             for f in filenames:
+                if skip_dirs and f == ".git":  # a git worktree's pointer file (gitdir: <path>), never tracked
+                    continue
                 yield Path(dirpath) / f
 
 
