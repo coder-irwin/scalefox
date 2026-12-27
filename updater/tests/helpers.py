@@ -122,13 +122,27 @@ def app(environ, start_response):
 
 
 if __name__ == "__main__":
-    from wsgiref.simple_server import WSGIRequestHandler, make_server
+    import socketserver, time
+    from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
     class Quiet(WSGIRequestHandler):
         def log_message(self, *args):
             pass
 
-    make_server("127.0.0.1", int(os.environ["PORT"]), app, handler_class=Quiet).serve_forever()
+    class Server(socketserver.ThreadingMixIn, WSGIServer):
+        # a thread per connection (an idle client never blocks /health) and no socket.getfqdn() between bind and
+        # listen (HTTPServer.server_bind does one; slow on macOS CI runners: health never answered in 12 s)
+        daemon_threads = True
+
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+            self.setup_environ()
+
+    print("stub %s binding %.3f" % (os.getpid(), time.time()), flush=True)
+    server = make_server("127.0.0.1", int(os.environ["PORT"]), app, server_class=Server, handler_class=Quiet)
+    print("stub %s listening %.3f" % (os.getpid(), time.time()), flush=True)
+    server.serve_forever()
 '''
 
 
@@ -270,12 +284,14 @@ def make_data(data: Path) -> None:
 
 
 def snapshot(data: Path) -> dict:
-    """sha256 of every file in the data root except backups/ and logs/ (the updater's only write areas)."""
+    """sha256 of every file in the data root except backups/ and logs/ (the updater's only write areas) and run/
+    (the launcher's pid files and lock, as update.BACKUP_EXCLUDE: on Windows a running launcher holds launcher.lock
+    with msvcrt.locking, and reading it raises PermissionError)."""
     out = {}
     for dirpath, dirnames, filenames in os.walk(str(data)):
         rel_dir = Path(dirpath).relative_to(data)
         if rel_dir == Path("."):
-            dirnames[:] = [d for d in dirnames if d not in ("backups", "logs")]
+            dirnames[:] = [d for d in dirnames if d not in ("backups", "logs", "run")]
         for name in filenames:
             p = Path(dirpath) / name
             out[(rel_dir / name).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -334,9 +350,17 @@ class UpdaterTestCase(unittest.TestCase):
 
     def install(self, tag="v1.0.0"):
         res = self.updater().apply(target_tag=tag)
-        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["ok"], f"{res}\n{self.app_output()}")
         self.assertEqual(self.layout.current_tag(), tag)
         return res
+
+    def app_output(self) -> str:
+        """The stub app's own output (live-<tag>-<n>.log): a start that never turns healthy shows why."""
+        parts = []
+        for log in sorted((self.tmp / "launcher-logs").glob("*.log")):
+            text = log.read_text(encoding="utf-8", errors="replace")
+            parts.append(f"--- {log.name}\n{text[-3000:]}")
+        return "\n".join(parts) or "(no app output)"
 
     def set_status(self, mapping: dict):
         self.status_file.write_text(json.dumps(mapping))

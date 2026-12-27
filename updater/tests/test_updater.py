@@ -568,8 +568,8 @@ class NoConsoleWindowTests(unittest.TestCase):
     def test_posix_children_are_unchanged(self):
         with mock.patch.object(update.os, "name", "posix"), mock.patch.object(update.subprocess, "run") as run:
             update.run_cmd(["true"])
+            self.assertEqual(update.no_window_flags(4), 4)  # inside the fake: on a Windows host os.name is 'nt'
         self.assertNotIn("creationflags", run.call_args.kwargs)
-        self.assertEqual(update.no_window_flags(4), 4)
 
     def test_selftest_env_is_utf8_like_the_app(self):
         lay = update.Layout(Path(tempfile.gettempdir()) / "h", Path(tempfile.gettempdir()) / "d", 5299, windows=True)
@@ -683,8 +683,10 @@ class MacRestarterTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SCALEFOX_LAUNCHAGENTS_DIR": str(agents)}):
             self.assertIsInstance(update.default_restarter(update.Layout("/a/h", "/a/d", 5199, windows=True), ok),
                                   update.TaskSchedulerRestarter)
-            self.assertIsInstance(update.default_restarter(update.Layout("/a/h", "/a/d", 5199, windows=False), ok),
-                                  update.LaunchAgentRestarter)
+            # the macOS branch asks launchctl for gui/<uid>; a Windows host has no os.getuid (simulated here)
+            with mock.patch.object(update.os, "getuid", create=True, return_value=501):
+                self.assertIsInstance(update.default_restarter(update.Layout("/a/h", "/a/d", 5199, windows=False), ok),
+                                      update.LaunchAgentRestarter)
 
 
 class GitHubSourceTests(unittest.TestCase):
@@ -1350,6 +1352,23 @@ class DirectRestartWithRealLauncherTests(UpdaterTestCase):
         log = (self.data / "logs" / "update.log").read_text()
         self.assertIn("direct launcher start (no autostart installed)", log)
         self.assertNotIn("launchctl", log)
+
+
+class SnapshotHelperTests(unittest.TestCase):
+    def test_run_folder_is_not_read(self):
+        # Windows CI (run 52079952066): a running launcher holds run/launcher.lock with msvcrt.locking and reading it
+        # raised PermissionError; run/ is launcher state, not data (update.BACKUP_EXCLUDE). Simulated: unreadable lock.
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        data = Path(tempfile.mkdtemp(prefix="snap-", dir=str(TMP_ROOT)))
+        self.addCleanup(shutil.rmtree, str(data), True)
+        (data / "run").mkdir()
+        lock = data / "run" / "launcher.lock"
+        lock.write_text("x")
+        (data / "accounts.json").write_text("{}")
+        lock.chmod(0)
+        self.addCleanup(lock.chmod, 0o600)
+        self.assertIn("run", update.BACKUP_EXCLUDE)
+        self.assertEqual(sorted(snapshot(data)), ["accounts.json"])
 
 
 if __name__ == "__main__":
