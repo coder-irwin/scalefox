@@ -22,6 +22,22 @@ class CodBlockersTests(unittest.TestCase):
 
 
 class CodRequestTests(unittest.TestCase):
+    """These are the DEVELOPER defaults, so developer mode is pinned: no SCALEFOX_HOME (the installed-app signal;
+    .github/workflows/support/run_tests.py sets it for every run, which turns approve_each_order ON) and an empty
+    settings file of its own (a saved approve_each_order would win too)."""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp(prefix="cod_auto_"))
+        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        env = mock.patch.dict(os.environ, {"SALEFOX_SETTINGS_FILE": str(tmp / "settings.json")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("SCALEFOX_HOME", None)  # restored by env.stop()
+        import light_mode
+        self.assertFalse(light_mode.approve_each_order(), "developer mode must be in effect for these tests")
+
     def test_flag_kept_only_for_cod(self):
         import unified_automation as ua
         engine = ua.ENGINES["flipkart"]

@@ -200,10 +200,17 @@ class RealUpdaterTests(InstalledCase):
     updater_source = HERE.parent / "updater" / "update.py"
 
     def test_status_with_the_real_updater(self):
-        st = app_update.status()
+        # hermetic: the real updater's REPO is the published repo now, so the test sets a placeholder back and
+        # blocks the network; a GitHub request here would be a bug in the test (and flaky offline)
+        module = app_update.load_updater(self.home)
+        with patch.object(module, "REPO", "OWNER/scalefox"), \
+                patch.object(module.urllib.request, "urlopen",
+                             side_effect=AssertionError("tests must not reach the network")) as urlopen:
+            st = app_update.status()
+        urlopen.assert_not_called()
         self.assertTrue(st["installed"])
         self.assertFalse(st["update_available"])
-        self.assertIn("not configured", st["check_error"])  # REPO is still the placeholder: nothing was fetched
+        self.assertIn("not configured", st["check_error"])  # placeholder repo: nothing was fetched
         self.assertFalse(st["update_running"])
 
     def test_apply_with_the_real_updater_spawns_update_py_detached(self):
