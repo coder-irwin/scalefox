@@ -10,7 +10,7 @@ import time
 import unittest
 import zipfile
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
@@ -132,7 +132,8 @@ class Bundle(TempRoot):
         (j / "samsung_1_p1.jsonl").write_text(json.dumps({"msg": "typed", "name": "Testraj Singh"}) + "\n",
                                               encoding="utf-8")
         (self.data / "settings.json").write_text(json.dumps({"install_root": f"{home_like}/Scalefox"}), encoding="utf-8")
-        with patch.object(lb.app_paths, "data_root", return_value=Path(f"{home_like}/ScalefoxData")):
+        # PurePosixPath: the same POSIX path on a Windows host too (Path would give '\\Users\\someone\\...')
+        with patch.object(lb.app_paths, "data_root", return_value=PurePosixPath(f"{home_like}/ScalefoxData")):
             system = lb.system_info([TODAY])
         real_system_info = lb.system_info
         with patch.object(lb, "system_info", side_effect=lambda days: system):
@@ -149,6 +150,20 @@ class Bundle(TempRoot):
         self.assertIn("~/e-comm automation/analysis/s15/Scalefox/venv-v0.1.1", files["logs/update.log"].decode())
         self.assertIn("110001", files[f"activity/{TODAY}.jsonl"].decode())  # PIN code kept
         self.assertIn("T*** S***", files[f"journal/{TODAY}/samsung_1_p1.jsonl"].decode())
+
+    def test_windows_home_hidden_on_any_host(self):
+        # 27 Dec 2026 (Windows CI): a Windows data root keeps its shape and loses the account name (space included)
+        win_root = PureWindowsPath(r"C:\Users\Asha Rao\AppData\Local\ScalefoxData")
+        (self.data / "settings.json").write_text(json.dumps({"install_root": r"C:\Users\Asha Rao\AppData\Local\Scalefox"}),
+                                                 encoding="utf-8")
+        with patch.object(lb.app_paths, "data_root", return_value=win_root):
+            system = lb.system_info([TODAY])
+        with patch.object(lb, "system_info", side_effect=lambda days: system):
+            built = lb.build_bundle(days=1, screenshots=False)
+        z, files = self.open_zip(built["path"])
+        self.assertNotIn("Asha", b"\n".join(files.values()).decode("utf-8"))
+        self.assertEqual(json.loads(files["system.json"])["data_root"], r"~\AppData\Local\ScalefoxData")
+        self.assertEqual(json.loads(files["settings.json"])["install_root"], r"~\AppData\Local\Scalefox")
 
     def test_same_version_as_health(self):
         import app as appmod
