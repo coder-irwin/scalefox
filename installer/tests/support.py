@@ -40,6 +40,10 @@ assert not TMP_BASE.resolve().is_relative_to(REPO_ROOT.resolve()), "test temp di
 INSTALL_PY = INSTALLER_DIR / "install.py"
 LAUNCHER_PY = INSTALLER_DIR / "launcher.py"
 OWNER_PORT = 5077
+IS_WIN = os.name == "nt"
+# exit code of a hard-killed app as the launcher reports it: SIGKILL on POSIX, TerminateProcess(handle, 9) on Windows
+KILLED_EXIT = 9 if IS_WIN else -9
+UV_NAME = "uv.exe" if IS_WIN else "uv"
 
 if str(INSTALLER_DIR) not in sys.path:
     sys.path.insert(0, str(INSTALLER_DIR))
@@ -106,7 +110,8 @@ FAKE_UV = textwrap.dedent('''
     import json, os, subprocess, sys
     REAL_PY = __REAL_PY__
     args = sys.argv[1:]
-    log = os.environ.get("FAKE_UV_LOG") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_uv.jsonl")
+    # baked in: on Windows this script runs from inside a copied uv.exe launcher, where __file__ means nothing
+    log = os.environ.get("FAKE_UV_LOG") or __LOG__
     with open(log, "a") as fh:
         fh.write(json.dumps({"args": args, "env": {k: v for k, v in os.environ.items() if k.startswith("UV_")}})
                  + "\\n")
@@ -163,12 +168,76 @@ def make_fake_uv(root: Path) -> Path:
     d = root / "fake-uv"
     d.mkdir(parents=True, exist_ok=True)
     script = d / "fake_uv.py"
-    script.write_text(FAKE_UV.replace("__REAL_PY__", repr(sys.executable)), encoding="utf-8")
+    script.write_text(FAKE_UV.replace("__REAL_PY__", repr(sys.executable))
+                      .replace("__LOG__", repr(str(d / "fake_uv.jsonl"))), encoding="utf-8")
+    if IS_WIN:
+        return _windows_exe_for(script, d / "uv.exe")
     wrapper = d / "uv"
     # A shell wrapper (not a shebang to python) because the project path contains a space.
     wrapper.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, script), encoding="utf-8")
     wrapper.chmod(0o755)
     return wrapper
+
+
+def _windows_exe_for(script: Path, exe: Path) -> Path:
+    """A real, self-contained .exe that runs `script` with this Python (the installer copies it to bin\\uv.exe and
+    runs it, so a .bat or a #!/bin/sh wrapper cannot stand in on Windows). Built with distlib's script launcher, the
+    same one pip uses for console scripts (pip vendors it on every Windows Python)."""
+    import unittest
+    try:
+        from pip._vendor.distlib.scripts import ScriptMaker
+    except ImportError:  # pragma: no cover - pip without distlib
+        try:
+            from distlib.scripts import ScriptMaker
+        except ImportError:
+            raise unittest.SkipTest("no distlib launcher (pip) on this Python: cannot build a fake uv.exe")
+    src = exe.parent / "exe-src"
+    out = exe.parent / "exe-out"
+    src.mkdir(exist_ok=True)
+    out.mkdir(exist_ok=True)
+    body = script.read_text(encoding="utf-8")
+    (src / "fake_tool.py").write_text("#!python\n" + body, encoding="utf-8")  # '#!python' = use maker.executable
+    maker = ScriptMaker(str(src), str(out), add_launchers=True)
+    maker.executable = sys.executable
+    maker.variants = {""}
+    made = [Path(m) for m in maker.make("fake_tool.py")]
+    built = [m for m in made if m.suffix.lower() == ".exe"]
+    if not built:
+        raise AssertionError(f"distlib made no .exe (made {made})")
+    shutil.copyfile(built[0], exe)
+    return exe
+
+
+def current_ref(home: Path) -> str:
+    """'releases/<tag>' the install points at: macOS `current` symlink, Windows `current.txt` (holds the tag)."""
+    link = home / "current"
+    if link.is_symlink():
+        return os.readlink(link).replace("\\", "/")
+    txt = home / "current.txt"
+    if txt.is_file():
+        return "releases/" + txt.read_text(encoding="utf-8").strip()
+    raise AssertionError(f"no current / current.txt in {home}")
+
+
+def has_current(home: Path) -> bool:
+    return (home / "current").exists() or (home / "current").is_symlink() or (home / "current.txt").exists()
+
+
+def venv_py(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if IS_WIN else "bin/python")
+
+
+def point_current(home: Path, tag: str) -> None:
+    """What the installer/updater write: a relative symlink on POSIX, current.txt on Windows."""
+    if IS_WIN:
+        (home / "current.txt").write_text(tag, encoding="utf-8")
+    else:
+        os.symlink(f"releases/{tag}", home / "current")
+
+
+def hard_kill(pid: int) -> None:
+    """Kill one process at once (POSIX SIGKILL; Windows os.kill = TerminateProcess with exit code 9)."""
+    os.kill(pid, 9 if IS_WIN else signal.SIGKILL)
 
 
 def fake_uv_calls(root: Path) -> list:
@@ -354,7 +423,10 @@ def run_install(env: dict, *args: str, timeout: float = 240, python: str = sys.e
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        p.send_signal(signal.SIGABRT)
+        if IS_WIN:  # no SIGABRT for another process on Windows: no stack dump, just stop it
+            p.kill()
+        else:
+            p.send_signal(signal.SIGABRT)
         out, err = p.communicate(timeout=30)
         raise AssertionError(f"install.py hung for {timeout}s\nSTDOUT:\n{out[-4000:]}\nSTACK:\n{err[-6000:]}")
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
@@ -389,6 +461,9 @@ def read_pid(path: Path) -> int:
 def alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if IS_WIN:  # never os.kill(pid, 0) on Windows: that TERMINATES the process (and there is no WNOHANG)
+        import launcher
+        return launcher.pid_alive(pid)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -413,8 +488,11 @@ def stop_all(env: dict) -> None:
         pid = read_pid(data / "run" / name)
         if pid and alive(pid):
             try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
+                if IS_WIN:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except (OSError, subprocess.SubprocessError):
                 pass
 
 

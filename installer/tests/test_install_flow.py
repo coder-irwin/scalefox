@@ -52,13 +52,19 @@ class InstallFlowTests(unittest.TestCase):
         # install root layout
         self.assertTrue((self.home / "releases" / "v1.1.0" / "sale-fox-backend-main" / "app.py").is_file())
         self.assertFalse((self.home / "releases" / "v1.0.0").exists(), "latest tag only")
-        cur = self.home / "current"
-        self.assertTrue(cur.is_symlink())
-        self.assertEqual(os.readlink(cur), "releases/v1.1.0")
+        if S.IS_WIN:
+            self.assertFalse((self.home / "current").exists(), "no symlink on Windows")
+            self.assertEqual((self.home / "current.txt").read_text(encoding="utf-8").strip(), "v1.1.0")
+        else:
+            self.assertTrue((self.home / "current").is_symlink())
+        self.assertEqual(S.current_ref(self.home), "releases/v1.1.0")
         self.assertEqual((self.home / "VERSION").read_text().strip(), "v1.1.0")
-        for name in ("launcher.py", "install.py", "installer.log", "install-state.json", "bin/uv",
-                     "venv-v1.1.0/bin/python", "launcher-venv/bin/python"):
+        for name in ("launcher.py", "install.py", "installer.log", "install-state.json", f"bin/{S.UV_NAME}"):
             self.assertTrue((self.home / name).exists(), name)
+        for venv in ("venv-v1.1.0", "launcher-venv"):
+            self.assertTrue(S.venv_py(self.home / venv).exists(), venv)
+        if S.IS_WIN:  # the launcher runs windowless (pythonw) from the scheduled task and the installer
+            self.assertTrue((self.home / "launcher-venv" / "Scripts" / "pythonw.exe").exists())
         self.assertFalse((self.home / "venv").exists(), "per-release venv-<tag> only (updater layout)")
         self.assertFalse(list((self.home / "releases").glob(".incoming-*")))
         log_text = (self.home / "installer.log").read_text()
@@ -71,9 +77,12 @@ class InstallFlowTests(unittest.TestCase):
         for sub in ("db", "cards", "chrome-profiles", "logs", "backups", "run"):
             self.assertTrue((self.data / sub).is_dir(), sub)
         token = self.data / "api_token"
-        self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
+        if S.IS_WIN:  # icacls runs in dry-run here: the exact command is logged
+            self.assertIn(f"icacls {token} /inheritance:r /grant:r", log_text)
+        else:
+            self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o700)
         self.assertGreaterEqual(len(token.read_text().strip()), 40)
-        self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o700)
         settings = json.loads((self.data / "settings.json").read_text())
         self.assertEqual(settings["port"], self.port)
         self.assertIsInstance(settings["port"], int, 'updater reads settings.json "port" as an int')
@@ -110,15 +119,20 @@ class InstallFlowTests(unittest.TestCase):
         self.assertIn(["python", "install", "3.12", "--no-bin"], args)
         sync = [a for a in args if a[:2] == ["pip", "sync"]]
         self.assertEqual(len(sync), 1)
-        self.assertTrue(sync[0][-1].endswith("releases/v1.1.0/requirements.lock"))
-        self.assertEqual(sync[0][2:4], ["--python", str(self.home / "venv-v1.1.0" / "bin" / "python")])
+        self.assertEqual(Path(sync[0][-1]), self.home / "releases" / "v1.1.0" / "requirements.lock")
+        self.assertEqual(sync[0][2:4], ["--python", str(S.venv_py(self.home / "venv-v1.1.0"))])
         py_call = [c for c in calls if c["args"][:2] == ["python", "install"]][0]
         self.assertEqual(py_call["env"]["UV_PYTHON_INSTALL_DIR"], str(self.home / "python"))
         self.assertEqual(py_call["env"]["UV_CACHE_DIR"], str(self.home / "cache" / "uv"))
 
         # desktop link (fake home), and no autostart files anywhere
-        webloc = Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.webloc"
-        self.assertEqual(plistlib.loads(webloc.read_bytes())["URL"], f"http://127.0.0.1:{self.port}/")
+        desktop = Path(self.env["SCALEFOX_DESKTOP_DIR"])
+        if S.IS_WIN:
+            self.assertIn(f"URL=http://127.0.0.1:{self.port}/", (desktop / "Scalefox.url").read_text(encoding="utf-8"))
+            self.assertNotIn("schtasks /Create", log_text)  # --no-autostart
+        else:
+            webloc = desktop / "Scalefox.webloc"
+            self.assertEqual(plistlib.loads(webloc.read_bytes())["URL"], f"http://127.0.0.1:{self.port}/")
         self.assertFalse(Path(self.env["SCALEFOX_LAUNCHAGENTS_DIR"]).exists())
         self.assertNotIn("launchctl", log_text)
 
@@ -129,10 +143,10 @@ class InstallFlowTests(unittest.TestCase):
             self.skipTest("updater/update.py not present")
         repo = S.make_fake_repo(self.root)
         self.install("--source", str(repo), "--no-autostart", "--no-shortcut")
-        lay = mod.Layout(home=self.home, data=self.data, port=self.port, windows=False)
+        lay = mod.Layout(home=self.home, data=self.data, port=self.port, windows=S.IS_WIN)
         self.assertEqual(lay.current_tag(), "v1.1.0")
         self.assertEqual(lay.version_file.read_text().strip(), "v1.1.0")
-        self.assertEqual(lay.venv_python("v1.1.0"), self.home / "venv-v1.1.0" / "bin" / "python")
+        self.assertEqual(lay.venv_python("v1.1.0"), S.venv_py(self.home / "venv-v1.1.0"))
         self.assertEqual(lay.token_file, self.data / "api_token")
         release = self.home / "releases" / "v1.1.0"
         self.assertEqual(mod.find_app_dir(release), L.find_app_dir(release))
@@ -155,7 +169,7 @@ class InstallFlowTests(unittest.TestCase):
             proc = self.install("--source", str(repo), "--no-autostart", "--tag", bad, ok=False)
             self.assertEqual(proc.returncode, 1, bad)
             self.assertIn("releases are tagged vX.Y.Z", proc.stdout, bad)
-        self.assertFalse((self.home / "current").exists())
+        self.assertFalse(S.has_current(self.home))
 
     def test_rerun_repairs_and_keeps_data_and_version(self):
         repo = S.make_fake_repo(self.root)
@@ -177,10 +191,10 @@ class InstallFlowTests(unittest.TestCase):
         self.assertEqual(json.loads((self.data / "settings.json").read_text())["created_at"], created)
         self.assertIn("keep me", (self.data / "accounts.json").read_text())
         self.assertEqual((self.data / "db" / "orders.db").read_bytes(), b"sqlite-ish")
-        self.assertTrue((self.home / "venv-v1.1.0" / "bin" / "python").exists())
-        self.assertTrue((self.home / "launcher-venv" / "bin" / "python").exists())
+        self.assertTrue(S.venv_py(self.home / "venv-v1.1.0").exists())
+        self.assertTrue(S.venv_py(self.home / "launcher-venv").exists())
         self.assertTrue((self.home / "launcher.py").is_file())
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v1.1.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v1.1.0")
         self.assertEqual(self.health_version(), "1.1.0")
         self.assertFalse(S.alive(first_launcher), "old launcher must be stopped during repair")
         second_launcher = S.read_pid(self.data / "run" / "launcher.pid")
@@ -190,7 +204,7 @@ class InstallFlowTests(unittest.TestCase):
 
         # --latest moves to v1.2.0
         self.install("--source", str(repo), "--no-autostart", "--latest")
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v1.2.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v1.2.0")
         self.assertEqual(self.health_version(), "1.2.0")
         self.assertEqual((self.data / "api_token").read_text(), token)
         self.assertEqual((self.home / "VERSION").read_text().strip(), "v1.2.0")
@@ -212,6 +226,7 @@ class InstallFlowTests(unittest.TestCase):
         self.assertTrue((self.data / "accounts.json").is_file())
         self.assertTrue((self.data / "logs" / "uninstall.log").is_file())
         self.assertFalse((Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.webloc").exists())
+        self.assertFalse((Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.url").exists())
         self.assertFalse(S.alive(launcher_pid))
         self.assertFalse(S.alive(app_pid))
         self.assertIsNone(S.get_health(self.port)[0])
@@ -243,7 +258,7 @@ class InstallFlowTests(unittest.TestCase):
     def test_plain_folder_source_uses_version_file(self):
         repo = S.make_fake_repo(self.root, tags=("v2.0.0",), git_repo=False)
         self.install("--source", str(repo), "--no-autostart", "--no-shortcut")
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v2.0.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v2.0.0")
         self.assertEqual(self.health_version(), "2.0.0")
         self.assertFalse((Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.webloc").exists())
 
@@ -253,9 +268,10 @@ class InstallFlowTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("FAILED: requirements.lock not found", proc.stdout)
         self.assertIn("requirements.lock not found", (self.home / "installer.log").read_text())
-        self.assertFalse((self.home / "current").exists())
+        self.assertFalse(S.has_current(self.home))
 
     def test_placeholder_repo_needs_source(self):
+        self.env["SCALEFOX_GITHUB_REPO"] = "OWNER/scalefox"  # the real repo is set now; never asks GitHub here
         proc = self.install("--no-autostart", ok=False)
         self.assertEqual(proc.returncode, 1)
         self.assertIn("GITHUB_REPO placeholder", proc.stdout)
@@ -325,7 +341,7 @@ class GitHubReleaseSourceTests(unittest.TestCase):
         proc = self.install()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("newest published release: v1.0.0", proc.stdout)
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v1.0.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v1.0.0")
         self.assertEqual(S.get_health(self.port)[1]["version"], "1.0.0")
         self.assertIn("/repos/acme/scalefox/releases/latest", self.gh.requests)
         self.assertEqual(self.tarballs_requested(), ["v1.0.0"])
@@ -343,11 +359,11 @@ class GitHubReleaseSourceTests(unittest.TestCase):
             self.assertIn(f"{tag} is not a published release", proc.stdout, why)
             self.assertIn(f"/repos/acme/scalefox/releases/tags/{tag}", self.gh.requests)
         self.assertEqual(self.tarballs_requested(), [], "nothing is downloaded for an unpublished tag")
-        self.assertFalse((self.home / "current").exists())
+        self.assertFalse(S.has_current(self.home))
         proc = self.install("--tag", "v1.0.0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("v1.0.0 is a published release", proc.stdout)
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v1.0.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v1.0.0")
 
     def test_latest_that_is_draft_or_prerelease_is_refused(self):
         R = S.FakeGitHub.release
@@ -357,7 +373,7 @@ class GitHubReleaseSourceTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, f"{bad}: {proc.stdout}")
             self.assertIn("No published release of acme/scalefox was found", proc.stdout)
         self.assertEqual(self.tarballs_requested(), [])
-        self.assertFalse((self.home / "current").exists())
+        self.assertFalse(S.has_current(self.home))
 
     def test_repair_keeps_version_offline_and_latest_upgrades(self):
         self.assertEqual(self.install().returncode, 0)
@@ -366,11 +382,11 @@ class GitHubReleaseSourceTests(unittest.TestCase):
         before = len(self.gh.requests)
         proc = self.install()
         self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v1.0.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v1.0.0")
         self.assertEqual(self.gh.requests[before:], [], "a repair of an installed release needs no GitHub call")
         proc = self.install("--latest")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(os.readlink(self.home / "current"), "releases/v1.1.0")
+        self.assertEqual(S.current_ref(self.home), "releases/v1.1.0")
         self.assertEqual(S.get_health(self.port)[1]["version"], "1.1.0")
         self.assertEqual((self.home / "update.py").read_text(), "# fake updater shipped with 1.1.0\n")
 

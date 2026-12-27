@@ -19,7 +19,7 @@ def build_layout(root: Path, version: str = "1.0.0") -> None:
     home = root / "Scalefox"
     rel = home / "releases" / f"v{version}"
     S.write_release_files(rel, version)
-    os.symlink(f"releases/v{version}", home / "current")
+    S.point_current(home, f"v{version}")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(home / f"venv-v{version}")], check=True)
     (root / "ScalefoxData" / "run").mkdir(parents=True, exist_ok=True)
 
@@ -66,11 +66,11 @@ class LauncherProcessTests(unittest.TestCase):
         self.start_launcher()
         pid1 = self.wait_healthy()
         self.assertEqual(S.read_pid(self.data / "run" / "app.pid"), pid1)
-        os.kill(pid1, signal.SIGKILL)
+        S.hard_kill(pid1)
         pid2 = self.wait_healthy(other_than=pid1)
         self.assertNotEqual(pid1, pid2)
         log = self.log()
-        self.assertIn("app exited with code -9", log)
+        self.assertIn(f"app exited with code {S.KILLED_EXIT}", log)
         self.assertIn("restarting in 0.5s (restart #1", log)
 
     def test_restarts_hung_app(self):
@@ -140,6 +140,8 @@ class LauncherProcessTests(unittest.TestCase):
         self.assertFalse((self.data / "run" / "app.pid").exists())
         self.assertIn("launcher stopped", self.log())
 
+    @unittest.skipIf(S.IS_WIN, "Windows has no SIGTERM for another process (send_signal = TerminateProcess); the "
+                               "graceful stop there is launcher.py --stop, see test_clean_shutdown_with_stop")
     def test_clean_shutdown_on_sigterm(self):
         launcher = self.start_launcher()
         app = self.wait_healthy()
@@ -270,19 +272,21 @@ class LauncherUnitTests(unittest.TestCase):
             self.assertEqual(L.current_release(home), home / "releases" / "v1.0.0")
             (home / "current.txt").write_text("../../etc\n")  # traversal refused
             self.assertIsNone(L.current_release(home))
-            os.symlink("releases/v1.0.0", home / "current")  # macOS style pointer wins
-            self.assertEqual(L.current_release(home), (home / "releases" / "v1.0.0").resolve())
+            if not S.IS_WIN:  # (a symlink needs extra rights on Windows, and the installer never makes one there)
+                os.symlink("releases/v1.0.0", home / "current")  # macOS style pointer wins
+                self.assertEqual(L.current_release(home), (home / "releases" / "v1.0.0").resolve())
+            (home / "current.txt").write_text("v1.0.0\n")
             entry = L.find_app_entry(home / "releases" / "v1.0.0")
             self.assertEqual(entry.name, "app.py")
             self.assertEqual(entry.parent.name, "sale-fox-backend-main")
             # same rule as the updater: venv-<tag> if it has a python, else venv/, else venv-<tag>
             self.assertEqual(L.venv_for_release(home, "v1.0.0"), home / "venv-v1.0.0")
-            (home / "venv" / "bin").mkdir(parents=True)
-            (home / "venv" / "bin" / "python").write_text("")
+            S.venv_py(home / "venv").parent.mkdir(parents=True)
+            S.venv_py(home / "venv").write_text("")
             self.assertEqual(L.venv_for_release(home, "v1.0.0"), home / "venv")
-            (home / "venv-v1.0.0" / "bin").mkdir(parents=True)
+            S.venv_py(home / "venv-v1.0.0").parent.mkdir(parents=True)
             self.assertEqual(L.venv_for_release(home, "v1.0.0"), home / "venv", "empty venv-<tag> is not used")
-            (home / "venv-v1.0.0" / "bin" / "python").write_text("")
+            S.venv_py(home / "venv-v1.0.0").write_text("")
             self.assertEqual(L.venv_for_release(home, "v1.0.0"), home / "venv-v1.0.0")
         finally:
             S.cleanup_tmp(root)
@@ -373,12 +377,12 @@ class StaleLauncherPidTests(unittest.TestCase):
         self.procs.append(p)
         return p
 
-    @unittest.skipIf(os.name == "nt", "uses ps / POSIX processes")
     def test_foreign_processes_in_pid_files_are_never_signalled(self):
         # a python that is NOT launcher.py in launcher.pid (e.g. a pid file put back by an old backup) and a
-        # non-python program in app.pid
+        # non-python program in app.pid. Runs on Windows too (WINDOWS_TEST_PLAN item 20: command lines come from
+        # PowerShell/CIM there, the stop is taskkill).
         foreign_py = self.spawn(sys.executable, "-c", "import time; time.sleep(60)")
-        foreign_app = self.spawn("/bin/sleep", "60")
+        foreign_app = self.spawn(*(["ping", "-n", "60", "127.0.0.1"] if S.IS_WIN else ["/bin/sleep", "60"]))
         (self.data / "run" / "launcher.pid").write_text(str(foreign_py.pid))
         (self.data / "run" / "app.pid").write_text(str(foreign_app.pid))
         start = time.monotonic()
@@ -389,8 +393,7 @@ class StaleLauncherPidTests(unittest.TestCase):
         self.assertIsNone(foreign_app.poll(), "foreign program was signalled")
         self.assertFalse((self.data / "run" / "launcher.stop").exists())
 
-    @unittest.skipIf(os.name == "nt", "uses ps / POSIX processes")
-    def test_real_launcher_cmdline_is_recognised(self):
+    def test_real_launcher_cmdline_is_recognised(self):  # POSIX: ps; Windows: PowerShell/CIM, then taskkill
         fake = self.root / "launcher.py"
         fake.write_text("import time\ntime.sleep(60)\n")
         proc = self.spawn(sys.executable, str(fake))
