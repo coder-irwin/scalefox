@@ -381,6 +381,10 @@ def _watch_approval(engine, job_id: str, idx: int, done: threading.Event, rehear
             return
 
 
+# upi_watch states the bulk run handles itself: still waiting, or already answered (paid / not paid / unknown)
+UPI_WATCH_RESULTS = ("waiting", "paid", "failed", "expired", "unknown")
+
+
 def _evidence_root() -> Path:
     """<data root>/evidence (SALEFOX_EVIDENCE_DIR overrides); never a folder outside the data root."""
     _db()  # puts the backend folder (app_paths) on sys.path
@@ -544,7 +548,12 @@ def run_batch(
                     _cancel_rest(batch, order_reqs[position:])
                     return batch
                 return run_batch(engine, brand_key, batch, order_reqs[position:], run_order, sleep)
-            if state == "SUBMITTED" and not stop_event.is_set() and (engine.state.get("upi") or {}).get("state") == "waiting":
+            # 27 Dec 2026 (Windows CI race): also when the watcher has ALREADY answered (paid / not paid / unknown) by
+            # the time the order returns; that used to fall through to the generic 'submitted: Resume' pause below.
+            # upi is per run (begin_run sets it to None), so a value here belongs to this order. 'stopped' (the watch
+            # ended without a result) keeps the old path.
+            if state == "SUBMITTED" and not stop_event.is_set() and \
+                    (engine.state.get("upi") or {}).get("state") in UPI_WATCH_RESULTS:
                 # UPI QR: the QR is shown in our window and the store page is watched (upi_watch). Paid -> CONFIRMED and
                 # the batch goes on by itself; not paid -> the unit is FAILED (nothing ordered) and the batch pauses.
                 # 24 Dec 2026: net banking is a log-in at the bank in the live view (no dashboard OTP box; the app never
@@ -553,27 +562,29 @@ def run_batch(
                 kind = upi_now.get("kind", "upi")
                 method = str(req.get("payment_method") or "").strip().lower()
                 netbanking = upi_now.get("method") == "netbanking" or method in ("netbanking", "net banking", "net_banking", "nb")
-                _set_item(batch["id"], idx, status="SUBMITTED", detail=(
-                    "UPI QR on screen: waiting for the payment." if method == "upi" else
-                    "Bank page open in the live view: log in at your bank there (the app never types bank details)."
-                    if netbanking else "Card submitted: waiting for the bank OTP (dashboard box)."))
-                batch["message"] = (f"Order {idx}: scan the UPI QR in this window and pay ({req['quantity']} unit(s))." if kind == "upi"
-                                    else f"Order {idx}: log in at your bank in the live view and approve the payment; the app "
-                                         f"never types bank details ({req['quantity']} unit(s))." if netbanking
-                                    else f"Order {idx}: finish the card payment at your bank (type the bank OTP in the dashboard's "
-                                         f"Bank OTP box) ({req['quantity']} unit(s)).")
-                if kind == "bank":
-                    # 17 Dec 2026 10:26 (live client order, Flipkart card): the store lists the order on My Orders as soon
-                    # as Pay is clicked, before the bank OTP. Until the watcher reports 'paid' the row is payment pending
-                    # (never 'Confirmed'); upi_watch._finish then writes Confirmed / Not placed / Payment pending.
-                    _update_order_row(engine, {"status": "Payment pending",
-                                               "status_title": "Awaiting bank login" if netbanking else "Awaiting bank OTP",
-                                               "details": ("Pay was approved and clicked; the bank step is not finished yet. "
-                                                           + ("Log in at your bank in the live view (the app never types bank "
-                                                              "details)." if netbanking
-                                                              else "Type the bank OTP in the dashboard's Bank OTP box.")
-                                                           + " The order is confirmed only once the payment succeeds.")})
-                _save_job(batch)
+                still_waiting = upi_now.get("state") == "waiting"  # else the result is handled below at once
+                if still_waiting:
+                    _set_item(batch["id"], idx, status="SUBMITTED", detail=(
+                        "UPI QR on screen: waiting for the payment." if method == "upi" else
+                        "Bank page open in the live view: log in at your bank there (the app never types bank details)."
+                        if netbanking else "Card submitted: waiting for the bank OTP (dashboard box)."))
+                    batch["message"] = (f"Order {idx}: scan the UPI QR in this window and pay ({req['quantity']} unit(s))." if kind == "upi"
+                                        else f"Order {idx}: log in at your bank in the live view and approve the payment; the app "
+                                             f"never types bank details ({req['quantity']} unit(s))." if netbanking
+                                        else f"Order {idx}: finish the card payment at your bank (type the bank OTP in the dashboard's "
+                                             f"Bank OTP box) ({req['quantity']} unit(s)).")
+                    if kind == "bank":
+                        # 17 Dec 2026 10:26 (live client order, Flipkart card): the store lists the order on My Orders as soon
+                        # as Pay is clicked, before the bank OTP. Until the watcher reports 'paid' the row is payment pending
+                        # (never 'Confirmed'); upi_watch._finish then writes Confirmed / Not placed / Payment pending.
+                        _update_order_row(engine, {"status": "Payment pending",
+                                                   "status_title": "Awaiting bank login" if netbanking else "Awaiting bank OTP",
+                                                   "details": ("Pay was approved and clicked; the bank step is not finished yet. "
+                                                               + ("Log in at your bank in the live view (the app never types bank "
+                                                                  "details)." if netbanking
+                                                                  else "Type the bank OTP in the dashboard's Bank OTP box.")
+                                                               + " The order is confirmed only once the payment succeeds.")})
+                    _save_job(batch)
                 # 17 Dec 2026 (self-healing audit): this wait had no deadline of its own; if the payment watcher died the
                 # batch sat 'running' until someone pressed Stop. Bound it by the watcher's own deadline + 90 s.
                 started_wait = time.time()

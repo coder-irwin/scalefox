@@ -260,8 +260,9 @@ class BulkUpiTests(unittest.TestCase):
         self.engine.state["upi"] = None
         tests_support.reset_order_store(TEST_LOG)
 
-    def runner(self, results):
-        """Each order ends at the QR; a moment later the 'watcher' reports the given result."""
+    def runner(self, results, answered_before_return=False):
+        """Each order ends at the QR; a moment later the 'watcher' reports the given result (or, with
+        answered_before_return, it has already answered when the order returns: the race seen on Windows CI)."""
         calls = []
 
         def run(engine, brand_key, req, tag):
@@ -272,27 +273,36 @@ class BulkUpiTests(unittest.TestCase):
             engine.state["notification"] = {"reason": "UPI QR is on screen"}
             engine.state["upi"] = {"state": "waiting"}
 
-            def later():
-                time.sleep(0.05)
+            def answer():
                 engine.state["upi"] = {"state": result, "order_id": "OD339341159126302177" if result == "paid" else "",
                                        "detail": "Payment received." if result == "paid" else "QR expired."}
+
+            def later():
+                time.sleep(0.05)
+                answer()
                 engine.state["status"] = "completed" if result == "paid" else "error"
 
-            threading.Thread(target=later, daemon=True).start()
+            if answered_before_return:
+                answer()  # the store status stays at the QR step: only the watcher has answered
+            else:
+                threading.Thread(target=later, daemon=True).start()
             return "awaiting_upi_qr"
 
         run.calls = calls
         return run
 
-    def start(self, results, total):
+    def start(self, results, total, answered_before_return=False):
         plan = bulk_runner.plan_orders(total, 1, [1])
         batch = bulk_runner.new_batch("Flipkart", "Phone", total, 1, [1], "upi", 0, len(plan))
         reqs = [{"account": o["account"], "quantity": o["quantity"], "product_name": "Phone", "_index": o["index"]}
                 for o in plan]
-        run = self.runner(results)
+        run = self.runner(results, answered_before_return)
         t = threading.Thread(target=bulk_runner.run_batch, args=(self.engine, "flipkart", batch, reqs),
-                             kwargs={"run_order": run, "sleep": lambda s: time.sleep(0.005)})
+                             kwargs={"run_order": run, "sleep": lambda s: time.sleep(0.005)}, daemon=True)
         t.start()
+        # a failed assertion must not leave the batch waiting in its pause loop (it kept the Windows CI test
+        # process alive after the results until the step timed out)
+        self.addCleanup(lambda: (batch["_stop"].set(), t.join(5)))
         return batch, run, t
 
     def test_paid_orders_continue_without_resume(self):
@@ -301,6 +311,24 @@ class BulkUpiTests(unittest.TestCase):
         self.assertEqual(batch["status"], "completed")
         self.assertEqual([u["status"] for u in bulk_runner.items(batch["id"])], ["CONFIRMED", "CONFIRMED"])
         self.assertEqual(bulk_runner.items(batch["id"])[0]["order_id"], "OD339341159126302177")
+
+    def test_payment_already_answered_when_the_order_returns(self):
+        # Windows CI (run 52089774278): the watcher said 'paid' before the bulk run looked; that fell through to the
+        # generic 'submitted: press Resume' pause. Deterministic here: the answer is there before run_order returns.
+        batch, run, t = self.start(["paid", "paid"], total=2, answered_before_return=True)
+        t.join(10)
+        self.assertEqual(batch["status"], "completed", batch.get("message"))
+        self.assertEqual([u["status"] for u in bulk_runner.items(batch["id"])], ["CONFIRMED", "CONFIRMED"])
+        batch, run, t = self.start(["expired", "paid"], total=2, answered_before_return=True)
+        for _ in range(400):
+            if batch["status"] == "paused":
+                break
+            time.sleep(0.01)
+        self.assertEqual(batch["status"], "paused")
+        self.assertIn("not paid", batch["message"])  # the payment result, not the generic Resume pause
+        batch["_stop"].set()
+        t.join(5)
+        self.assertEqual(bulk_runner.items(batch["id"])[0]["status"], "FAILED")
 
     def test_unpaid_order_pauses_with_the_reason(self):
         batch, run, t = self.start(["expired", "paid"], total=2)
