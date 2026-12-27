@@ -1,5 +1,5 @@
 """H4 replica proof, 27 Dec 2026: checkout EDGE CASES on Amazon / Flipkart / JioMart / Reliance Digital (and Croma's
-switch-off), driven through the app's REAL code paths on hand-written SYNTHETIC pages (tests_data/marketplace_flows/
+on-by-default / switch-off), driven through the app's REAL code paths on hand-written SYNTHETIC pages (tests_data/marketplace_flows/
 edges/: made-up names, addresses, amounts; only the wording the code reads is copied). A local server on 127.0.0.1 and a
 headless Chrome that resolves no other host (replica_kit): nothing is contacted, nothing is paid.
 
@@ -12,7 +12,8 @@ Covered (what the existing tests did not prove on a store-shaped page):
   5. GST invoice + a NEWLY ADDED address   -> Flipkart / JioMart / Reliance: the GST step still finds its form after
                                               the add, in the app's order; Amazon refuses GST up front (bulk fill)
   6. signed out mid-checkout               -> headless stop "sign in again ... run it again"; per-step messages
-  7. Croma checkout off by default         -> clear refusal, nothing started
+  7. Croma ordering ON by default (27 Dec) -> /start and /bulk/start reach Croma's pipeline (stubbed); with
+                                              AUTOMATION_CHECKOUT_DISABLED=croma: clear refusal, nothing started/queued
 A test marked expectedFailure proves a bug; its docstring names the file/line and the fix. 27 Dec 2026: all 6 bugs
 found here were fixed (H2: sign-in walls; H6: COD, Flipkart payment step) and their markers removed after they passed."""
 import json
@@ -465,44 +466,156 @@ class MarketplaceEdgeCases(unittest.TestCase):
         self.assertTrue(bulk_fill.SIGNED_OUT.search(msg), msg)
 
 
-class CromaStaysSwitchedOff(unittest.TestCase):
-    """Decided 27 Dec: Croma checkout is OFF by default (Croma refuses automated sign-ins). tests_support sets
-    AUTOMATION_CHECKOUT_DISABLED='' for the other tests; here the variable is REMOVED, i.e. the real default."""
+CROMA_BUY = {"product_name": "Galaxy Example 5G", "payment_method": "upi", "quantity": 1, "account": 1}
+CROMA_BULK = {"product_name": "Galaxy Example 5G", "payment_method": "upi", "total_units": 1, "units_per_order": 1,
+              "accounts": [1], "confirm_bulk": True, "confirm_total_units": "1", "pause_seconds": 0}
+
+
+class _CromaSwitch(unittest.TestCase):
+    """AUTOMATION_CHECKOUT_DISABLED as the subclass sets it (None = variable REMOVED, i.e. the real default).
+    tests_support sets it to '' for the other tests, so the default is proven here with the variable gone."""
+    SWITCH = None
 
     def setUp(self):
+        import unified_automation as ua
+        self.ua = ua
+        self.engine = ua.ENGINES["croma"]
         self.env = mock.patch.dict(os.environ)
         self.env.start()
         os.environ.pop("AUTOMATION_CHECKOUT_DISABLED", None)
+        if self.SWITCH is not None:
+            os.environ["AUTOMATION_CHECKOUT_DISABLED"] = self.SWITCH
+        with self.engine.lock:
+            self.saved = (dict(self.engine.state), self.engine.bulk)
+            self.engine.state["status"] = "idle"
+            self.engine.bulk = None
+        from app import app
+        app.config.update(TESTING=True)
+        self.app = app
+        self.client = tests_support.use_authed_client(app).test_client()
 
     def tearDown(self):
+        if self.engine.run_thread is not None:
+            self.engine.run_thread.join(10)
+        with self.engine.lock:
+            self.engine.state.clear()
+            self.engine.state.update(self.saved[0])
+            self.engine.bulk = self.saved[1]
         self.env.stop()
 
-    def test_default_refuses_croma_checkout_clearly(self):
-        import unified_automation as ua
-        with self.assertRaises(ua.CheckoutRequestError) as ctx:
-            ua.validate_checkout_request(ua.ENGINES["croma"], "croma", {"product_name": "Galaxy Example 5G",
-                                                                       "payment_method": "cards", "quantity": 1})
+
+class CromaOrdersByDefault(_CromaSwitch):
+    """Decided 27 Dec 2026 (owner): the 5 marketplaces of the owner's app order in the public app too, Croma included:
+    AUTOMATION_CHECKOUT_DISABLED defaults to '' (nothing switched off). Pipelines are stubbed: no store is contacted."""
+
+    def test_default_accepts_a_croma_checkout(self):
+        req = self.ua.validate_checkout_request(self.engine, "croma", dict(CROMA_BUY))
+        self.assertEqual(req["payment_method"], "upi")
+        self.assertEqual(req["product_name"], "Galaxy Example 5G")
+
+    def test_start_reaches_the_croma_pipeline(self):
+        reached = []
+
+        def fake_pipeline(engine, *_a):
+            reached.append(engine.brand)
+            engine.state["status"] = "completed"
+
+        with mock.patch.object(self.ua, "pipeline_call",
+                               side_effect=lambda eng, key, req: (reached.append(key) or fake_pipeline, (eng,))):
+            r = self.client.post("/api/automation/croma/start", json=dict(CROMA_BUY))
+            self.assertEqual(r.status_code, 202, r.get_json())
+            self.engine.run_thread.join(10)
+        self.assertEqual(r.get_json()["status"], "started")
+        self.assertEqual(reached, ["croma", "Croma"])               # pipeline_call chose Croma and its pipeline ran
+
+    def test_real_pipeline_call_picks_the_croma_pipeline(self):
+        req = self.ua.validate_checkout_request(self.engine, "croma", dict(CROMA_BUY))
+        target, _args = self.ua.pipeline_call(self.engine, "croma", req)    # built, never called: no browser opens
+        self.assertEqual(target.__name__, self.ua.run_croma_pipeline.__name__)
+
+    def test_bulk_start_reaches_the_bulk_runner(self):
+        import bulk_runner
+        started = []
+        with mock.patch.object(bulk_runner, "run_batch", side_effect=lambda *a, **k: started.append((a[1], a[3]))):
+            r = self.client.post("/api/automation/croma/bulk/start", json=dict(CROMA_BULK))
+            self.assertEqual(r.status_code, 202, r.get_json())
+            for _ in range(100):
+                if started:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(len(started), 1)
+        store, reqs = started[0]
+        self.assertEqual(store, "croma")
+        self.assertEqual([(q["account"], q["quantity"]) for q in reqs], [(1, 1)])
+
+
+class CromaSwitchedOffByEnv(_CromaSwitch):
+    """The switch still works: AUTOMATION_CHECKOUT_DISABLED=croma refuses Croma ordering clearly (409), starts and
+    queues nothing; Croma search / price comparison are not affected."""
+    SWITCH = "croma"
+
+    def test_switch_refuses_croma_checkout_clearly(self):
+        with self.assertRaises(self.ua.CheckoutRequestError) as ctx:
+            self.ua.validate_checkout_request(self.engine, "croma", dict(CROMA_BUY))
         self.assertEqual(ctx.exception.status, 409)
         self.assertIn("Croma checkout is switched off", str(ctx.exception))
+        self.assertIn("AUTOMATION_CHECKOUT_DISABLED", str(ctx.exception))
         self.assertIn("search and price comparison", str(ctx.exception))
+        self.assertIn("Nothing was started", str(ctx.exception))
+
+    def test_switch_is_a_list_and_leaves_the_other_stores_on(self):
+        os.environ["AUTOMATION_CHECKOUT_DISABLED"] = " Jiomart , croma "
+        for store in ("croma", "jiomart"):
+            with self.assertRaises(self.ua.CheckoutRequestError):
+                self.ua.validate_checkout_request(self.ua.ENGINES[store], store, {**CROMA_BUY, "payment_method": "upi"})
+        req = self.ua.validate_checkout_request(self.ua.ENGINES["flipkart"], "flipkart",
+                                                {**CROMA_BUY, "payment_method": "cod"})
+        self.assertEqual(req["payment_method"], "cod")
 
     def test_start_and_bulk_start_refuse_and_start_nothing(self):
-        from app import app
-        import unified_automation as ua
-        app.config.update(TESTING=True)
-        client = tests_support.use_authed_client(app).test_client()
-        engine = ua.ENGINES["croma"]
-        before = engine.state.get("status")
-        r = client.post("/api/automation/croma/start", json={"product_name": "Galaxy Example 5G", "payment_method": "cards",
-                                                             "quantity": 1, "account": 1})
+        before = self.engine.state.get("status")
+        with mock.patch.object(self.ua, "pipeline_call") as pipe:
+            r = self.client.post("/api/automation/croma/start", json=dict(CROMA_BUY))
         self.assertEqual(r.status_code, 409, r.get_json())
         self.assertIn("Croma checkout is switched off", r.get_json()["error"])
-        r = client.post("/api/automation/croma/bulk/start", json={
-            "product_name": "Galaxy Example 5G", "payment_method": "cards", "total_units": 1, "units_per_order": 1,
-            "accounts": [1], "confirm_bulk": True, "confirm_total_units": "1", "pause_seconds": 0})
+        pipe.assert_not_called()
+        import bulk_runner
+        with mock.patch.object(bulk_runner, "run_batch") as run:
+            r = self.client.post("/api/automation/croma/bulk/start", json=dict(CROMA_BULK))
         self.assertEqual(r.status_code, 409, r.get_json())
-        self.assertIn("switched off", r.get_json()["error"])
-        self.assertEqual(engine.state.get("status"), before)            # nothing started
+        self.assertIn("Croma checkout is switched off", r.get_json()["error"])
+        run.assert_not_called()
+        self.assertEqual(self.engine.state.get("status"), before)       # nothing started
+        self.assertIsNone(self.engine.bulk)
+
+    def test_busy_store_does_not_queue_a_switched_off_croma_buy(self):
+        import run_queue
+        os.environ["SALEFOX_MULTI_USER"] = "1"
+        run_queue.clear()
+        with self.engine.lock:
+            self.engine.state["status"] = "running"                     # the store's one browser slot is busy
+        r = self.client.post("/api/automation/croma/bulk/start", json=dict(CROMA_BULK))
+        self.assertEqual(r.status_code, 409, r.get_json())
+        self.assertIn("Croma checkout is switched off", r.get_json()["error"])
+        self.assertNotIn("queued", r.get_json())
+        self.assertEqual(run_queue.view("croma", None), [])
+
+    def test_a_queued_croma_buy_is_refused_when_its_turn_comes(self):
+        """Queued while Croma was on, switched off before its turn: the queue start refuses it with the same message."""
+        import bulk_runner
+        import run_queue
+        os.environ["SALEFOX_MULTI_USER"] = "1"
+        run_queue.clear()
+        item = run_queue.enqueue("croma", {"username": "admin", "role": "admin"}, dict(CROMA_BULK))
+        popped = run_queue.pop_next("croma")
+        with mock.patch.object(bulk_runner, "run_batch") as run:
+            code = self.app.config["SALEFOX_QUEUE_START"]["croma"](popped)
+        self.assertEqual(code, 409)
+        run.assert_not_called()
+        hist = run_queue.history(item["id"])
+        self.assertEqual(hist["state"], "failed")
+        self.assertIn("Croma checkout is switched off", json.dumps(hist))
+        run_queue.clear()
 
 
 class AmazonGstWithFill(unittest.TestCase):

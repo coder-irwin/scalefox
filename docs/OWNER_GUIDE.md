@@ -218,6 +218,10 @@ When a user reports a problem:
 - Store health is off by default on an installed laptop. When the user ticks **Check stores every 6 hours**, the
   first check runs one full interval later. `STORE_HEALTH_INTERVAL_HOURS=0` turns it off everywhere and hides the
   checkbox.
+- Ordering is on for all five marketplaces (Amazon, Flipkart, JioMart, Croma, Reliance Digital). To switch one
+  store's ordering off on a laptop, set `AUTOMATION_CHECKOUT_DISABLED` in the app's environment to a comma-separated
+  list of store keys (for example `croma`). Buy and bulk Buy on that store are then refused with "checkout is switched
+  off" before anything starts; search and price comparison keep working.
 
 ## 7. Troubleshooting
 

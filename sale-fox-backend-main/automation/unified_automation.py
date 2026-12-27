@@ -6401,10 +6401,12 @@ STORE_DOMAINS = {
     "oppo": {"oppo.com"},
 }
 
-# Stores shown for search & price comparison only (decision 6 Dec 2026).
+# Messages for a store whose checkout is switched off on this computer with AUTOMATION_CHECKOUT_DISABLED (a
+# comma-separated list of store keys, e.g. "croma"). 27 Dec 2026 (owner): nothing is switched off by default; all five
+# marketplaces (Amazon, Flipkart, JioMart, Croma, Reliance Digital) order, as in the owner's app.
 CHECKOUT_DISABLED = {
-    "croma": "Croma checkout is switched off: Croma refuses logins from automated browsers "
-             "(\"Something went wrong please try again after sometime\"). Croma is available for search and price comparison.",
+    "croma": "Croma checkout is switched off on this computer (AUTOMATION_CHECKOUT_DISABLED). Croma is still available "
+             "for search and price comparison. Nothing was started.",
 }
 
 ACTIVE_RUN_STATUSES = {"starting", "running", "awaiting_otp", "awaiting_upi_qr", "awaiting_bank", "awaiting_confirmation"}
@@ -6860,7 +6862,8 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
     if brand_key in BRAND_ORDER_STORES and not product_url.startswith("https://"):
         raise CheckoutRequestError(f"Ordering on {engine.brand} needs the product link (https://...) from its store "
                                    "(open the product from the search results). Nothing was started.")
-    disabled = {k.strip() for k in os.environ.get("AUTOMATION_CHECKOUT_DISABLED", "croma").split(",") if k.strip()}
+    # 27 Dec 2026 (owner): default "" = every ordering store is on (Croma included); the switch still works
+    disabled = {k.strip().lower() for k in os.environ.get("AUTOMATION_CHECKOUT_DISABLED", "").split(",") if k.strip()}
     if brand_key in disabled:
         raise CheckoutRequestError(CHECKOUT_DISABLED.get(brand_key, f"{engine.brand} checkout is switched off."), 409)
     payment_method = str(data.get("payment_method", "cod")).strip().lower()

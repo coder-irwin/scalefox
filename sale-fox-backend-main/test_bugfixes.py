@@ -249,7 +249,9 @@ if __name__ == "__main__":
 
 
 class CromaSwitchedOffTests(unittest.TestCase):
-    def test_croma_checkout_refused_by_default(self):
+    """27 Dec 2026 (owner): Croma orders by default; AUTOMATION_CHECKOUT_DISABLED=croma still switches it off."""
+
+    def test_croma_checkout_refused_when_switched_off(self):
         import os
         from unittest.mock import patch
         import unified_automation as ua
@@ -258,3 +260,12 @@ class CromaSwitchedOffTests(unittest.TestCase):
                 ua.validate_checkout_request(ua.ENGINES["croma"], "croma", {"product_name": "x", "payment_method": "upi"})
         self.assertEqual(ctx.exception.status, 409)
         self.assertIn("search and price comparison", str(ctx.exception))
+
+    def test_croma_checkout_accepted_by_default(self):
+        import os
+        from unittest.mock import patch
+        import unified_automation as ua
+        with patch.dict(os.environ):
+            os.environ.pop("AUTOMATION_CHECKOUT_DISABLED", None)
+            req = ua.validate_checkout_request(ua.ENGINES["croma"], "croma", {"product_name": "x", "payment_method": "upi"})
+        self.assertEqual(req["payment_method"], "upi")
