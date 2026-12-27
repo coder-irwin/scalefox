@@ -116,7 +116,8 @@ class InstallFlowTests(unittest.TestCase):
         # uv calls: Python 3.12 into the install root, venv, pinned sync from requirements.lock
         calls = S.fake_uv_calls(self.root)
         args = [c["args"] for c in calls]
-        self.assertIn(["python", "install", "3.12", "--no-bin"], args)
+        # Windows also passes --no-registry (no PEP 514 registry entries for the app's own Python)
+        self.assertIn(["python", "install", "3.12", "--no-bin", *(["--no-registry"] if S.IS_WIN else [])], args)
         sync = [a for a in args if a[:2] == ["pip", "sync"]]
         self.assertEqual(len(sync), 1)
         self.assertEqual(Path(sync[0][-1]), self.home / "releases" / "v1.1.0" / "requirements.lock")

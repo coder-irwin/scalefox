@@ -62,10 +62,21 @@ class LauncherProcessTests(unittest.TestCase):
                         + S.tail(self.data / "logs" / "app.log"))
         return pid
 
+    def assert_app_pid_file(self, healthy_pid):
+        """app.pid is the process the launcher started: the app itself on macOS / Linux; on Windows the venv's
+        Scripts\\python.exe, a redirector whose child interpreter answers /health (killing it ends that child)."""
+        recorded = S.read_pid(self.data / "run" / "app.pid")
+        if S.IS_WIN:
+            self.assertTrue(S.alive(recorded), recorded)
+            self.assertTrue(L.is_app_cmdline(L.process_cmdline(recorded)), L.process_cmdline(recorded))
+        else:
+            self.assertEqual(recorded, healthy_pid)
+        return recorded
+
     def test_restarts_crashed_app(self):
         self.start_launcher()
         pid1 = self.wait_healthy()
-        self.assertEqual(S.read_pid(self.data / "run" / "app.pid"), pid1)
+        self.assert_app_pid_file(pid1)
         S.hard_kill(pid1)
         pid2 = self.wait_healthy(other_than=pid1)
         self.assertNotEqual(pid1, pid2)
@@ -154,13 +165,14 @@ class LauncherProcessTests(unittest.TestCase):
         # an app left behind by a launcher that was killed with SIGKILL
         launcher = self.start_launcher()
         orphan = self.wait_healthy()
+        recorded = self.assert_app_pid_file(orphan)
         launcher.kill()
         launcher.wait(10)
         self.assertTrue(S.alive(orphan))
         self.start_launcher()
         new = self.wait_healthy(other_than=orphan)
         self.assertFalse(S.alive(orphan))
-        self.assertIn(f"stopping leftover app process {orphan}", self.log())
+        self.assertIn(f"stopping leftover app process {recorded}", self.log())
         self.assertNotEqual(orphan, new)
 
     def test_status(self):
@@ -192,7 +204,7 @@ class LauncherUnitTests(unittest.TestCase):
         self.assertEqual(env["SALEFOX_SERVER"], "waitress")
         self.assertEqual(env["HOST"], "127.0.0.1")
         self.assertEqual(env["PORT"], "5199")
-        self.assertEqual(env["SALEFOX_DATA_DIR"], "/d")
+        self.assertEqual(env["SALEFOX_DATA_DIR"], str(Path("/d")))
         self.assertEqual(env["SALEFOX_TOKEN_FILE"], str(Path("/d") / "api_token"))
         self.assertEqual(env["PYTHONUTF8"], "1")
         self.assertEqual(env["PYTHONIOENCODING"], "utf-8")

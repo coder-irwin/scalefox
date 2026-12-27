@@ -138,6 +138,25 @@ class StopMessageTests(SandboxEnv):
             self.assertTrue(inst._scalefox_running())
 
 
+
+class DeleteDataConfirmTests(SandboxEnv):
+    """--uninstall --delete-data asks for DELETE only on a terminal; no answer means 'not confirmed'."""
+    def confirm(self, isatty, answer):
+        inst = I.Installer(make_args(delete_data=True, confirm_delete_data=None), system="Windows")
+        stdin = mock.Mock(isatty=mock.Mock(return_value=isatty))
+        with mock.patch.object(I.sys, "stdin", stdin), mock.patch("builtins.input", side_effect=answer), \
+                mock.patch("builtins.print"):
+            return inst.confirm_delete_data()
+
+    def test_end_of_input_is_not_confirmed(self):
+        # Windows CI (run 52074833457): stdin on the NUL device says isatty() True, then input() raised EOFError
+        self.assertFalse(self.confirm(True, EOFError()))
+
+    def test_only_delete_confirms(self):
+        self.assertTrue(self.confirm(True, ["DELETE"]))
+        self.assertFalse(self.confirm(True, ["yes"]))
+        self.assertFalse(self.confirm(False, AssertionError("no prompt without a terminal")))
+
 # ----------------------------------------------------------------------------------------------- Windows
 
 class WindowsPathTests(unittest.TestCase):

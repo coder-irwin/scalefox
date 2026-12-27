@@ -199,7 +199,7 @@ def launchagent_plist(python: str, launcher: str, install_root: str, data_root: 
                       label: str = LAUNCHD_LABEL) -> dict:
     if label in FORBIDDEN_LAUNCHD_LABELS:
         raise InstallError(f"Refusing to use LaunchAgent label {label} (reserved).")
-    logs = str(Path(data_root) / "logs")
+    logs = str(PurePosixPath(data_root) / "logs")  # a macOS file: POSIX paths on any host (tests run on Windows too)
     return {
         "Label": label,
         "ProgramArguments": [python, launcher, "--wait-lock"],
@@ -214,8 +214,8 @@ def launchagent_plist(python: str, launcher: str, install_root: str, data_root: 
             "SCALEFOX_DATA_DIR": data_root,
             "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         },
-        "StandardOutPath": str(Path(logs) / "launchd.out.log"),
-        "StandardErrorPath": str(Path(logs) / "launchd.err.log"),
+        "StandardOutPath": str(PurePosixPath(logs) / "launchd.out.log"),
+        "StandardErrorPath": str(PurePosixPath(logs) / "launchd.err.log"),
     }
 
 
@@ -334,7 +334,7 @@ def shortcut_spec(system: str, desktop: str, url: str) -> Tuple[str, bytes]:
         path = str(PureWindowsPath(desktop) / f"{APP_NAME}.url")
         body = f"[InternetShortcut]\r\nURL={url}\r\nIconIndex=0\r\n".encode("utf-8")
         return path, body
-    path = str(Path(desktop) / f"{APP_NAME}.webloc")
+    path = str(PurePosixPath(desktop) / f"{APP_NAME}.webloc")  # macOS / Linux link: POSIX path on any host
     return path, plistlib.dumps({"URL": url})
 
 
@@ -1154,7 +1154,11 @@ class Installer:
         if sys.stdin is not None and sys.stdin.isatty():
             print(f"\nThis permanently deletes ALL Scalefox data in:\n  {want}\n"
                   "(accounts, cards, signed-in store profiles, order history, backups).")
-            return input("Type DELETE to confirm: ").strip() == "DELETE"
+            try:  # Windows: a stdin on the NUL device reports isatty() True, then input() hits end of file
+                return input("Type DELETE to confirm: ").strip() == "DELETE"
+            except (EOFError, OSError):
+                print()
+                return False
         return False
 
     def uninstall(self) -> int:
