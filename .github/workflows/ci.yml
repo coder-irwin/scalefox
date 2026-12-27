@@ -188,6 +188,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           netsh interface ipv4 show excludedportrange protocol=tcp | Out-File -Encoding utf8 (Join-Path $dir "excludedportrange.txt")
           try { Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled | Format-List | Out-File -Encoding utf8 (Join-Path $dir "defender.txt") } catch { "no Defender cmdlets: $_" | Out-File -Encoding utf8 (Join-Path $dir "defender.txt") }
+      - name: Chrome start probe (report only; runner env vs the tests' env)
+        if: runner.os == 'Windows' && matrix.shard == 1
+        continue-on-error: true
+        timeout-minutes: 8
+        run: python .github/workflows/support/chrome_start_probe.py --work "$RUNNER_TEMP/chrome-probe"
       - name: Tests
         timeout-minutes: 40      # below the job limit, so the artifacts below still upload
         env:

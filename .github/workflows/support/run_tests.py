@@ -44,6 +44,21 @@ def scratch_root() -> Path:
     return Path(tempfile.mkdtemp(prefix="tests-", dir=base))
 
 
+IS_WINDOWS = os.name == "nt"
+WIN_PROFILE_FOLDERS = ("AppData/Local", "AppData/Local/Temp", "AppData/Roaming", "AppData/LocalLow", "Documents",
+                       "Desktop", "Downloads")
+
+
+def win_profile_folders(home: Path) -> None:
+    """Windows: the per-user shell folders under the fake USERPROFILE. The registry defines them as
+    %USERPROFILE%\\AppData\\Local etc., expanded with this process's USERPROFILE, so with USERPROFILE moved to the
+    scratch home they must exist there. (CI run 52064406830: every headless Chrome of the backend shards started
+    but never opened DevTools - chromedriver 'DevToolsActivePort file doesn't exist', test_chrome_ownership_real
+    devtools_alive False - with USERPROFILE on an empty scratch folder.) LOCALAPPDATA / APPDATA stay as they are."""
+    for sub in WIN_PROFILE_FOLDERS:
+        (home / sub).mkdir(parents=True, exist_ok=True)
+
+
 def isolated_env(scratch: Path) -> dict[str, str]:
     env = dict(os.environ)
     home = scratch / "home"
@@ -57,6 +72,8 @@ def isolated_env(scratch: Path) -> dict[str, str]:
         "SCALEFOX_PORT": env.get("SCALEFOX_PORT", "5199"),
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
     })
+    if IS_WINDOWS:
+        win_profile_folders(home)
     env.setdefault("AUTOMATION_CHECKOUT_DISABLED", "")
     # uv / npm caches keep working with a fake HOME
     real_home = Path.home()
