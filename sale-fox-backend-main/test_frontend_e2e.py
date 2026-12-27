@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 E2E = os.environ.get("SALEFOX_E2E") == "1"
-PORT = 5099
+PORT = int(os.environ.get("SALEFOX_E2E_PORT", "5099"))
 TMP = Path(tempfile.mkdtemp(prefix="salefox_e2e_"))
 if E2E:
     os.environ.update({"SALEFOX_DB": str(TMP / "e2e.sqlite3"), "PRICE_WATCH_DIR": str(TMP / "watch"), "PORT": str(PORT),
@@ -122,7 +122,10 @@ class DashboardE2E(unittest.TestCase):
         self.home()
         from selenium.webdriver.common.by import By
         from selenium.webdriver.common.keys import Keys
-        box = [e for e in self.d.find_elements(By.CSS_SELECTOR, "input") if e.is_displayed()][0]
+        # the top search box; the sidebar's "Approve each order myself" checkbox is an earlier <input> (27 Dec 2026)
+        box = [e for e in self.d.find_elements(By.CSS_SELECTOR, "input[type=text], input[type=search], input:not([type])")
+               if e.is_displayed()][0]
+        self.assertIn("Search", box.get_attribute("placeholder") or "")
         box.clear()
         box.send_keys(q)
         box.send_keys(Keys.ENTER)

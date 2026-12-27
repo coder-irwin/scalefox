@@ -14,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 
 E2E = os.environ.get("SALEFOX_E2E") == "1"
-PORT = 5096
+PORT = int(os.environ.get("SALEFOX_ADMIN_E2E_PORT", "5096"))
 BASE = f"http://127.0.0.1:{PORT}"
 TMP = Path(tempfile.mkdtemp(prefix="salefox_admin_e2e_"))
 
@@ -106,13 +106,18 @@ class AdminE2E(unittest.TestCase):
         self.assertFalse(self.js("return document.body.innerText.includes('Admin dashboard')"))
         self.nav("Account Setup")
         self.wait("return !!document.querySelector('[data-testid=setup-page]')")
-        self.wait("return document.querySelectorAll('.store-tab').length === 5")
+        # 19 Dec 2026: the 5 brand stores get profiles + sign-in too; the client sees only its own profile
+        self.wait("return document.querySelectorAll('.store-tab').length === 10")
+        tabs = self.js("return [...document.querySelectorAll('.store-tab')].map(b => b.innerText.replace(/\\s+/g, ' ').trim())")
+        self.assertEqual([t.split(" ")[0] for t in tabs],
+                         ["Amazon", "Flipkart", "JioMart", "Croma", "Reliance", "Apple", "Samsung", "vivo", "OPPO", "Mi"])
+        self.assertIn("Flipkart 0/1 signed in", tabs)  # one of the 2 Flipkart profiles is the client's
         self.js("[...document.querySelectorAll('.store-tab')].find(b => b.innerText.includes('Flipkart')).click()")
         self.wait("return document.querySelectorAll(\"[aria-label='Login ID']\").length === 1")
         self.assertEqual(self.js("return document.querySelector(\"[aria-label='Login ID']\").value"), "9876543211")
         steps = self.js("return [...document.querySelectorAll('.setup-step')].map(s => s.innerText.split('\\n').pop())")
-        # 16 Dec 2026: clients also keep their own delivery addresses and cards
-        self.assertEqual(steps, ["Store accounts", "Delivery addresses", "Cards", "Review"])
+        # 16 Dec 2026: clients also keep their own delivery addresses and cards; 18 Dec: and their own People
+        self.assertEqual(steps, ["Store accounts", "People", "Delivery addresses", "Cards", "Review"])
         self.nav("Orders")
         self.wait("return document.body.innerText.includes('Client cable')")
         self.assertFalse(self.js("return document.body.innerText.includes('Admin cable')"))
