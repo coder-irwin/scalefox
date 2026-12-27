@@ -112,8 +112,20 @@ try:
     from waitress import serve
 except ImportError:
     print("waitress not installed; self-test uses wsgiref", file=sys.stderr)
-    from wsgiref.simple_server import make_server
-    make_server("127.0.0.1", port, application).serve_forever()
+    import socketserver
+    from wsgiref.simple_server import WSGIServer, make_server
+
+    class _Server(socketserver.ThreadingMixIn, WSGIServer):
+        # a thread per connection, and no socket.getfqdn() between bind and listen (HTTPServer.server_bind does
+        # one; on macOS CI runners it outlasted the 15 s self-test health wait)
+        daemon_threads = True
+
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+            self.setup_environ()
+
+    make_server("127.0.0.1", port, application, server_class=_Server).serve_forever()
 else:
     serve(application, host="127.0.0.1", port=port, threads=4)
 """

@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import shutil
 import socket
 import sqlite3
@@ -1352,6 +1353,34 @@ class DirectRestartWithRealLauncherTests(UpdaterTestCase):
         log = (self.data / "logs" / "update.log").read_text()
         self.assertIn("direct launcher start (no autostart installed)", log)
         self.assertNotIn("launchctl", log)
+
+
+class SelftestServeSnippetTests(unittest.TestCase):
+    def test_wsgiref_fallback_listens_without_a_reverse_lookup(self):
+        # macOS CI (run 52087410291): with no waitress in the new venv the self-test served through wsgiref, whose
+        # HTTPServer.server_bind calls socket.getfqdn() before listen; the runner's slow lookup outlasted the 15 s
+        # health wait. Simulated: waitress missing, getfqdn sleeping 30 s; /health must answer within 8 s.
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        app_dir = Path(tempfile.mkdtemp(prefix="serve-", dir=str(TMP_ROOT)))
+        self.addCleanup(shutil.rmtree, str(app_dir), True)
+        (app_dir / "app.py").write_text(
+            "def app(environ, start_response):\n"
+            "    start_response('200 OK', [('Content-Type', 'application/json')])\n"
+            "    return [b'{\"status\": \"healthy\"}']\n", encoding="utf-8")
+        port = update.free_port(random.randint(5600, 7600))
+        prelude = ("import socket, sys, time\nsys.modules['waitress'] = None\n"
+                   "socket.getfqdn = lambda *a, **k: time.sleep(30) or 'slow'\n")
+        env = dict(os.environ, PORT=str(port), PYTHONDONTWRITEBYTECODE="1")
+        proc = subprocess.Popen([sys.executable, "-c", prelude + update.SERVE_SNIPPET], cwd=str(app_dir), env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: (proc.kill(), proc.wait(10), proc.stderr.close()))
+        end, code = time.time() + 8, None
+        while time.time() < end and code != 200:
+            try:
+                code, _body = update.local_get(port, "/health", timeout=1)
+            except OSError:  # not listening yet
+                time.sleep(0.2)
+        self.assertEqual(code, 200)
 
 
 class SnapshotHelperTests(unittest.TestCase):
