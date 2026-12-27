@@ -102,7 +102,19 @@ STUB_APP = textwrap.dedent('''
         daemon_threads = True
         allow_reuse_address = True
 
-    Server((HOST, PORT), Handler).serve_forever()
+        def server_bind(self):  # no socket.getfqdn(): a slow reverse lookup would delay listen() (macOS CI)
+            import socketserver
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    def mark(event):  # when the stub binds / listens: shows where a start that never turns healthy stopped
+        with open(flag("stub_events.log"), "a") as fh:
+            fh.write("%s %s %.3f\\n" % (os.getpid(), event, time.time()))
+
+    mark("binding")
+    server = Server((HOST, PORT), Handler)
+    mark("listening")
+    server.serve_forever()
 ''')
 
 FAKE_UV = textwrap.dedent('''
@@ -427,8 +439,15 @@ def run_install(env: dict, *args: str, timeout: float = 240, python: str = sys.e
             p.kill()
         else:
             p.send_signal(signal.SIGABRT)
-        out, err = p.communicate(timeout=30)
-        raise AssertionError(f"install.py hung for {timeout}s\nSTDOUT:\n{out[-4000:]}\nSTACK:\n{err[-6000:]}")
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # a child of install.py (launcher / app) still holds the pipes
+            p.kill()
+            out, err = p.communicate(timeout=30)
+        msg = f"install.py hung for {timeout}s\nSTDOUT:\n{(out or '')[-4000:]}\nSTACK:\n{(err or '')[-6000:]}"
+        sys.stderr.write("\n" + msg + "\n")  # in the log now (a whole-run timeout would drop the failure report)
+        sys.stderr.flush()
+        raise AssertionError(msg)
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
