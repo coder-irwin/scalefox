@@ -7,6 +7,7 @@ The app runs only on the computer itself, at http://127.0.0.1:5077.
 |---|---|
 | `install_mac.command` | Mac: double-click to install, repair, or pass options |
 | `install_windows.bat` | Windows: double-click to install, repair, or pass options |
+| `install_linux.sh` | Linux (Ubuntu 24.04 tested): `bash install_linux.sh` to install, repair, or pass options |
 | `bootstrap_windows.ps1` | Used by the `.bat` when the PC has no Python |
 | `install.py` | The installer itself (`python install.py --help`) |
 | `launcher.py` | Runs at login and keeps the app running |
@@ -36,7 +37,15 @@ The app runs only on the computer itself, at http://127.0.0.1:5077.
 4. A black window prints each step. When it says **Scalefox ... is installed and running**, the browser opens
    http://127.0.0.1:5077 and the desktop has a **Scalefox** link. Press a key to close the window.
 
-You do not need admin rights on either system. Everything goes into your own user folders.
+## Linux: one-time setup
+
+1. Install Google Chrome or Chromium.
+2. Download the Scalefox repo and unzip it.
+3. In a terminal: `bash installer/install_linux.sh` (do not use sudo).
+4. When it says **Scalefox ... is installed and running**, open http://127.0.0.1:5077. Start at login uses a
+   systemd user service (`scalefox.service`), or an autostart entry when systemd is not available.
+
+You do not need admin rights on any system. Everything goes into your own user folders.
 
 ## What each step does
 
