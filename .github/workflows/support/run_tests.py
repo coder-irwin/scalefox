@@ -48,8 +48,30 @@ def scratch_root() -> Path:
 IS_WINDOWS = os.name == "nt"
 # --timeout: unittest under faulthandler.dump_traceback_later, so a hung test prints the stack of every thread and the
 # run ends (exit 1) instead of silently using up the CI job (macOS installer tests, CI run 52064406830: 40 min, no output)
-TIMEOUT_WRAPPER = ("import faulthandler, runpy, sys; t = float(sys.argv[1]); sys.argv = ['python -m unittest', *sys.argv[2:]]; "
-                   "faulthandler.dump_traceback_later(t, exit=True); runpy.run_module('unittest', run_name='__main__', alter_sys=True)")
+TIMEOUT_WRAPPER = r"""
+import faulthandler, os, runpy, sys, threading, traceback
+limit = float(sys.argv[1])
+sys.argv = ["python -m unittest", *sys.argv[2:]]
+faulthandler.dump_traceback_later(limit, exit=True)
+code = 0
+try:
+    runpy.run_module("unittest", run_name="__main__", alter_sys=True)
+except SystemExit as exc:
+    code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+faulthandler.cancel_dump_traceback_later()
+# a thread a test started and never stopped keeps the interpreter alive after the results (Windows CI run
+# 52089774278: 'Ran 303 tests ... FAILED', then the step timed out after 40 min): name it, then exit anyway
+left = [t for t in threading.enumerate() if t is not threading.main_thread() and t.is_alive() and not t.daemon]
+if left:
+    frames = sys._current_frames()
+    sys.stderr.write("[run_tests] %d non-daemon thread(s) still running after the tests (a test did not stop "
+                     "them):\n" % len(left))
+    for t in left:
+        sys.stderr.write("--- %s\n%s" % (t.name, "".join(traceback.format_stack(frames.get(t.ident)))))
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(code)
+"""
 
 
 def unittest_cmd(args_list: list, timeout) -> list:

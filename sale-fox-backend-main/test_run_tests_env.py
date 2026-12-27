@@ -61,6 +61,13 @@ class TimeoutTests(unittest.TestCase):
         self.assertIn("test_probe.py", res.stderr)  # the stack shows where it hung
         self.assertIn("test_it", res.stderr)
 
+    def test_a_thread_left_running_is_named_and_does_not_hold_the_run(self):
+        # Windows CI run 52089774278: a test's non-daemon thread kept the process alive after 'Ran ... FAILED'
+        res = self.run_dir("import threading; threading.Thread(target=time.sleep, args=(60,), name='leaky').start()", 30)
+        self.assertEqual(res.returncode, 0, res.stderr)  # the tests passed: their result is kept
+        self.assertIn("1 non-daemon thread(s) still running", res.stderr)
+        self.assertIn("--- leaky", res.stderr)
+
     def test_a_normal_run_is_unchanged(self):
         res = self.run_dir("self.assertTrue(True)", 60)
         self.assertEqual(res.returncode, 0, res.stderr)

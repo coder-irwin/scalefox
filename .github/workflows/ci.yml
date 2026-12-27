@@ -126,7 +126,7 @@ jobs:
       - name: Tests
         env:
           RUN_TESTS_ARTIFACTS: ${{ runner.temp }}/test-artifacts
-        run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/4
+        run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/4 --timeout 2520
       - name: Upload test scratch (logs, screenshots) on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -197,7 +197,7 @@ jobs:
         timeout-minutes: 40      # below the job limit, so the artifacts below still upload
         env:
           RUN_TESTS_ARTIFACTS: ${{ runner.temp }}/test-artifacts
-        run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/${{ matrix.total }}
+        run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/${{ matrix.total }} --timeout 2280
       - name: Upload test scratch (logs, screenshots) on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
