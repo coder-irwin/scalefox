@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "automation"))
 import signin_prefill_vivo as sp  # noqa: E402
+import tests_support  # noqa: E402,F401  (ReplicaServer)
 
 SNAP = HERE / "tests_data" / "signin_prefill" / "vivo"
 NUMBER = "9000000001"
@@ -109,7 +110,7 @@ class VivoPrefillTests(unittest.TestCase):
         (root / "id_next.html").write_text(ID_NEXT)
         (root / "orders.html").write_text(ORDERS)
         handler = functools.partial(_Quiet, directory=str(root))
-        cls.srv = socketserver.TCPServer(("127.0.0.1", 0), handler)
+        cls.srv = tests_support.ReplicaServer(("127.0.0.1", 0), handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); o.add_argument("--window-size=1300,950")

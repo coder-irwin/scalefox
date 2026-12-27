@@ -45,7 +45,7 @@ class H(http.server.SimpleHTTPRequestHandler):
 class InvoiceGrabTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.srv = socketserver.TCPServer(("127.0.0.1", 0), H); threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.srv = tests_support.ReplicaServer(("127.0.0.1", 0), H); threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         from selenium import webdriver
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); cls.d = webdriver.Chrome(options=o)

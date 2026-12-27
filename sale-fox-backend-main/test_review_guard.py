@@ -8,6 +8,7 @@ from selenium.webdriver.common.action_chains import ActionChains  # noqa: E402
 from selenium.webdriver.common.by import By  # noqa: E402
 import review_guard  # noqa: E402
 from payment_systems.base_payment import BasePaymentSystem  # noqa: E402
+import tests_support  # noqa: E402,F401  (ReplicaServer)
 
 PAGE = (HERE / "tests_data" / "guard_checkout.html").as_uri()
 
@@ -124,7 +125,7 @@ class ReviewGuardBrowserTests(unittest.TestCase):
         import functools, http.server, socketserver
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(HERE / "tests_data"))
         handler.log_message = lambda *a: None
-        server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+        server = tests_support.ReplicaServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         self.driver.get(f"http://127.0.0.1:{server.server_address[1]}/guard_checkout.html")

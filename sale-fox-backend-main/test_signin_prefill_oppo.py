@@ -22,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "automation"))
 import signin_prefill_oppo as sp  # noqa: E402
+import tests_support  # noqa: E402,F401  (ReplicaServer)
 
 SNAP = HERE / "tests_data" / "signin_prefill" / "oppo"
 NUMBER = "9000000001"
@@ -101,7 +102,7 @@ class OppoPrefillTests(unittest.TestCase):
         (root / "popup_host.html").write_text(POPUP_HOST)
         (root / "id_next.html").write_text(ID_NEXT)
         (root / "orders.html").write_text(ORDERS)
-        cls.srv = socketserver.TCPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(root)))
+        cls.srv = tests_support.ReplicaServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(root)))
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); o.add_argument("--window-size=1300,950")

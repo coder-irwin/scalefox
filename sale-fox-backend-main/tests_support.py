@@ -20,6 +20,16 @@ os.environ.setdefault("SALEFOX_STORE_ANSWERS", os.path.join(tempfile.mkdtemp(pre
 os.environ.setdefault("SALEFOX_ADDRESSES", os.path.join(tempfile.mkdtemp(prefix="salefox_addresses_"), "addresses.json"))
 
 from flask.testing import FlaskClient  # noqa: E402
+import socketserver  # noqa: E402
+
+
+class ReplicaServer(socketserver.ThreadingTCPServer):
+    """Local server for saved store pages opened in headless Chrome (27 Dec 2026, Windows CI): one thread per
+    connection (a single-threaded server stalls on Chrome's idle preconnect socket: 'Timed out receiving message
+    from renderer'), daemon threads (closing never waits on such a socket), and no reverse DNS lookup of 127.0.0.1
+    at bind time (http.server.HTTPServer calls socket.getfqdn before it listens)."""
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 class AuthedClient(FlaskClient):

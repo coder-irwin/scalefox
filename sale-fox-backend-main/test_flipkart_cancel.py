@@ -42,7 +42,7 @@ class H(http.server.BaseHTTPRequestHandler):
 class FlipkartCancelTests(unittest.TestCase):
     def test_cancels_every_placed_phone_and_checks_its_own_page(self):
         import order_cancel
-        srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+        srv = tests_support.ReplicaServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         from selenium import webdriver
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); d = webdriver.Chrome(options=o)

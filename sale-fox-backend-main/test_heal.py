@@ -142,7 +142,7 @@ class CartToCheckoutHealTests(unittest.TestCase):
         (root / "jio.html").write_text("<h1>My Cart</h1><button onclick=\"location.href='/checkout/address.html'\">Proceed to Checkout</button>")
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
         handler.log_message = lambda *a, **k: None
-        cls.srv = socketserver.TCPServer(("127.0.0.1", 0), handler)
+        cls.srv = tests_support.ReplicaServer(("127.0.0.1", 0), handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); o.add_argument("--window-size=1200,900")
