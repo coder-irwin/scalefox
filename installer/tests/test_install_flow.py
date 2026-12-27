@@ -183,6 +183,8 @@ class InstallFlowTests(unittest.TestCase):
 
         # break things, add a newer tag, re-run: repair keeps v1.1.0
         S.add_release_tag(repo, "v1.2.0")
+        if S.IS_WIN:  # Windows cannot delete a venv whose python.exe is running: stop first (the repair's own stop
+            S.stop_all(self.env)  # of a RUNNING launcher is covered on macOS and by test_uninstall_keeps_data)
         shutil.rmtree(self.home / "venv-v1.1.0")
         shutil.rmtree(self.home / "launcher-venv")
         (self.home / "launcher.py").unlink()
