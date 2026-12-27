@@ -96,8 +96,10 @@ class RelianceCodTests(unittest.TestCase):
         system = ReliancePaymentSystem()
         driver, engine = FakeDriver(has_cod), FakeEngine()
         clicks = []
+        # 27 Dec 2026: CONFIRM ORDER needs a selected COD control; the fake page selects COD once its radio is clicked
         with patch.object(system, "click_element_hard", side_effect=lambda _d, el: clicks.append(el.name) or True), \
              patch.object(system, "watch_order_confirmation", return_value=(False, None)), \
+             patch("payment_systems.reliance_payment.cod_is_selected", lambda _d, **_k: "cod-radio" in clicks), \
              patch("payment_systems.reliance_payment.time.sleep"):
             result = system.process_payment(driver, engine, "Vivo T4 Lite", payment_method="cod")
         return result, clicks, engine

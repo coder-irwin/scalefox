@@ -15,7 +15,7 @@ import logging
 from typing import Dict, Any, Optional, Tuple
 from selenium.webdriver.common.by import By
 
-from .base_payment import (BasePaymentSystem, get_configured_card, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, card_has_full_details,
+from .base_payment import (COD_LABEL_RE, cod_is_selected, control_disabled, BasePaymentSystem, get_configured_card, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, card_has_full_details,
                            card_last4, card_not_saved_error, click_pay_button, cvv_length_anywhere,
                            decline_save_card_prompt, fill_cvv_anywhere, save_card_prompt_visible,
                            select_saved_card_generic, settle_after_pay, stop_if_card_check, wait_for_person_cvv)
@@ -102,18 +102,31 @@ class ReliancePaymentSystem(BasePaymentSystem):
                 " or normalize-space(.)='COD']"
             )
             try:
-                cod_selected = False
+                # 27 Dec 2026 (fail-open fix): a greyed COD row says why in the store's own words: stop with them.
+                import store_says
+                words = store_says.option_unavailable(driver, COD_LABEL_RE)
+                if words:
+                    raise RuntimeError(store_says.unavailable_message(engine, "Reliance Digital", "Cash on Delivery",
+                                                                      words, store_says.page_total(driver)))
+                clicked = selected = False
                 for r in driver.find_elements(By.XPATH, cod_xpath):
-                    if r.is_displayed():
-                        cod_selected = bool(self.click_element_hard(driver, r))
-                        if cod_selected:
-                            engine.log("Selected Cash on Delivery on Reliance Digital.", "SUCCESS")
+                    # the xpath also matches a DISABLED COD radio / its label: clicking it "works" but selects nothing
+                    if r.is_displayed() and not control_disabled(driver, r) and self.click_element_hard(driver, r):
+                        clicked = True
+                        if cod_is_selected(driver, wait=1.5):  # else try the next COD control (radio, then label)
+                            selected = True
                             break
-                if not cod_selected:
+                if not clicked:
                     # Do NOT go on to "Confirm Order": that would submit whatever method is selected.
                     raise RuntimeError(
                         "Reliance Digital did not show a Cash on Delivery option. Nothing was submitted."
                     )
+                if not selected:
+                    raise RuntimeError(
+                        "Reliance Digital did not offer Cash on Delivery as a selectable option (it was clicked but "
+                        "did not become selected), so CONFIRM ORDER was not pressed. Nothing was submitted."
+                    )
+                engine.log("Selected Cash on Delivery on Reliance Digital.", "SUCCESS")
 
                 time.sleep(1.5)
                 placed = False

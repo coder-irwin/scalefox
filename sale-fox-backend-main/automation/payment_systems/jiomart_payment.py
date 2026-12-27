@@ -15,7 +15,7 @@ import logging
 from typing import Dict, Any, Optional
 from selenium.webdriver.common.by import By
 
-from .base_payment import (save_card_prompt_visible, BasePaymentSystem, bank_names, card_has_full_details, card_last4, card_not_saved_error,
+from .base_payment import (cod_is_selected, save_card_prompt_visible, BasePaymentSystem, bank_names, card_has_full_details, card_last4, card_not_saved_error,
                            cvv_length_anywhere, fill_cvv_anywhere, get_configured_card, select_saved_card_generic,
                            stop_if_card_check, wait_for_person_cvv, click_pay_button, decline_save_card_prompt,
                            settle_after_pay, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE)
@@ -138,8 +138,19 @@ class JioMartPaymentSystem(BasePaymentSystem):
 
     def _pay_cod(self, driver, engine, product_name: str) -> bool:
         engine.log("Selecting Cash on Delivery on JioMart...", "ACTION")
+        # 27 Dec 2026 (fail-open fix): a greyed COD row was clicked "successfully" and Place Order then submitted the
+        # PRE-SELECTED method (UPI). Now: the store's own words when it marks COD unavailable, and a checked COD
+        # control before Place Order is pressed.
+        import store_says
+        words = store_says.option_unavailable(driver, r"cash on delivery")
+        if words:
+            raise RuntimeError(store_says.unavailable_message(engine, "JioMart", "Cash on Delivery", words,
+                                                              store_says.page_total(driver)))
         if not self._click_label(driver, "cash on delivery"):
-            raise RuntimeError("JioMart did not show a Cash on Delivery option.")
+            raise RuntimeError("JioMart did not show a Cash on Delivery option. Nothing was ordered.")
+        if not cod_is_selected(driver):
+            raise RuntimeError("JioMart did not offer Cash on Delivery as a selectable option (it was clicked but did not "
+                               "become selected), so Place Order was not pressed. Nothing was ordered.")
         engine.log("Cash on Delivery selected on JioMart.", "SUCCESS")
         time.sleep(1.2)
         if not (
