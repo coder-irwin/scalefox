@@ -149,7 +149,15 @@ class StoreHealthSchedulerTests(unittest.TestCase):
             def start(self):
                 pass
 
-        with patch.object(sh.time, "time", side_effect=lambda: clock["t"]), patch.object(sh.time, "sleep", side_effect=sleep), \
+        # 27 Dec 2026 (release run flake): fake the clock for store_health ONLY. Patching sh.time.sleep patched the
+        # GLOBAL time module, so a background thread left by an earlier test (same process) called the fake sleep,
+        # moved the clock and ended this loop early. A module-local stand-in for `time` cannot be touched by others.
+        import time as real_time
+        import types
+        fake_time = types.SimpleNamespace(**{k: getattr(real_time, k) for k in dir(real_time) if not k.startswith("__")})
+        fake_time.time = lambda: clock["t"]
+        fake_time.sleep = sleep
+        with patch.object(sh, "time", fake_time), \
                 patch.object(sh.threading, "Thread", InlineThread), \
                 patch.object(sh, "run_checks", side_effect=lambda: runs.append(clock["t"]) or {"stores": {}}):
             sh.start_scheduler(interval_h, enabled=enabled, first_delay_s=first_delay_s)
