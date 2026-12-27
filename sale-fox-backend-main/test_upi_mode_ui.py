@@ -20,7 +20,7 @@ E2E = os.environ.get("SALEFOX_E2E") == "1"
 PORT = 5096
 TMP = Path(tempfile.mkdtemp(prefix="salefox_upimode_"))
 HERE = Path(__file__).resolve().parent
-SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or (HERE / "logs" / "test_shots" / "upi_mode"))  # inside the repo (git-ignored)
+SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or (Path(tempfile.gettempdir()) / "salefox_test_shots" / "upi_mode"))  # outside the repo
 if E2E:
     os.environ.update({"SALEFOX_DB": str(TMP / "e2e.sqlite3"), "PRICE_WATCH_DIR": str(TMP / "watch"), "PORT": str(PORT),
                        "SALEFOX_API_TOKEN": "e2e-token", "SALEFOX_RATE_LIMIT": "0",
@@ -98,7 +98,9 @@ class UpiModeOrderWindow(unittest.TestCase):
         from selenium.webdriver.common.keys import Keys
         self.d.get(BASE)
         self.wait("return document.querySelectorAll('input').length > 0")
-        box = [e for e in self.d.find_elements(By.CSS_SELECTOR, "input") if e.is_displayed()][0]
+        # the top search box; the sidebar's "Approve each order myself" checkbox is an earlier <input> (27 Dec 2026)
+        box = [e for e in self.d.find_elements(By.CSS_SELECTOR, "input[type=text], input[type=search], input:not([type])")
+               if e.is_displayed()][0]
         box.clear()
         box.send_keys(query)
         box.send_keys(Keys.ENTER)
@@ -149,8 +151,22 @@ class UpiModeOrderWindow(unittest.TestCase):
         self.assertFalse(self.js("return document.querySelector('[data-testid=upi-id-input]').required"))
         self.d.save_screenshot(str(SHOTS / "samsung_upi_qr_optional.png"))
 
+    def advanced_options(self, on):
+        """Account Setup -> 'Show advanced options' (27 Dec 2026: owner tools such as Payment tests show only with it)."""
+        self.js("[...document.querySelectorAll('a,button,li,div,span')].find(x => x.childElementCount === 0 && "
+                "x.textContent.trim() === 'Account Setup').click()")
+        self.wait("return !!document.querySelector('[data-testid=advanced-toggle]')")
+        if self.js("return document.querySelector('[data-testid=advanced-toggle]').checked") != on:
+            self.js("document.querySelector('[data-testid=advanced-toggle]').click()")
+        self.wait(f"return document.querySelector('[data-testid=advanced-toggle]').checked === {'true' if on else 'false'}")
+
     def test_payment_tests_page_shows_each_stores_upi_way(self):
         self.d.get(BASE)
+        self.wait("return document.querySelectorAll('input').length > 0")
+        self.assertFalse(self.js("return [...document.querySelectorAll('a,button,li,div,span')].some(x => "
+                                 "x.childElementCount === 0 && x.textContent.trim() === 'Payment tests')"))
+        self.advanced_options(True)
+        self.addCleanup(self.advanced_options, False)
         self.wait("return [...document.querySelectorAll('a,button,li,div,span')].some(x => x.childElementCount === 0 && "
                   "x.textContent.trim() === 'Payment tests')")
         self.js("[...document.querySelectorAll('a,button,li,div,span')].find(x => x.childElementCount === 0 && "

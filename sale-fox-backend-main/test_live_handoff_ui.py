@@ -22,7 +22,7 @@ E2E = os.environ.get("SALEFOX_E2E") == "1"
 PORT = int(os.environ.get("PORT", "5098")) if E2E else 5098
 TMP = Path(tempfile.mkdtemp(prefix="salefox_handoff_"))
 HERE = Path(__file__).resolve().parent
-SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or (HERE / "logs" / "test_shots" / time.strftime("%Y-%m-%d")))  # inside the repo (git-ignored)
+SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or (Path(tempfile.gettempdir()) / "salefox_test_shots" / time.strftime("%Y-%m-%d")))  # outside the repo
 if E2E:
     os.environ.update({"SALEFOX_DB": str(TMP / "e2e.sqlite3"), "PRICE_WATCH_DIR": str(TMP / "watch"), "PORT": str(PORT),
                        "SALEFOX_API_TOKEN": "e2e-token", "SALEFOX_RATE_LIMIT": "0",
@@ -120,7 +120,9 @@ class LiveHandoffUI(unittest.TestCase):
         self.wait("return document.querySelectorAll('input').length > 0")
         from selenium.webdriver.common.by import By
         from selenium.webdriver.common.keys import Keys
-        box = [e for e in self.d.find_elements(By.CSS_SELECTOR, "input") if e.is_displayed()][0]
+        # the top search box; the sidebar's "Approve each order myself" checkbox is an earlier <input> (27 Dec 2026)
+        box = [e for e in self.d.find_elements(By.CSS_SELECTOR, "input[type=text], input[type=search], input:not([type])")
+               if e.is_displayed()][0]
         box.clear(); box.send_keys(q); box.send_keys(Keys.ENTER)
         self.wait("return [...document.querySelectorAll('.scraper-chip')].filter(c => /\\(/.test(c.innerText)).length >= 10", 40)
         self.wait("return !!document.querySelector('.mg-toggle')")
