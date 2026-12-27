@@ -562,9 +562,12 @@ class LocalGitSource:
 
 
 def make_source(repo: Optional[str] = None):
+    """--repo (a local git checkout or owner/name), else the published repo. SCALEFOX_GITHUB_REPO / SCALEFOX_GITHUB_API
+    are the same test hooks the installer honours (the Windows E2E job serves releases from a local fake GitHub)."""
     if repo and (Path(repo).exists() or repo.startswith((".", "/", "~")) or "\\" in repo):
         return LocalGitSource(Path(repo).expanduser())
-    return GitHubSource(repo or REPO)
+    return GitHubSource(repo or os.environ.get("SCALEFOX_GITHUB_REPO") or REPO,
+                        api=os.environ.get("SCALEFOX_GITHUB_API") or GITHUB_API)
 
 
 # -------------------------------------------------------------------------------------- commands / procs

@@ -840,6 +840,20 @@ class GitHubSourceTests(unittest.TestCase):
         self.assertIn("HTTP 500", ctx.exception.reason)
 
 
+class SourceOverrideTests(unittest.TestCase):
+    def test_same_github_hooks_as_the_installer(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in ("SCALEFOX_GITHUB_REPO", "SCALEFOX_GITHUB_API"):
+                os.environ.pop(k, None)
+            src = update.make_source()
+            self.assertEqual((src.repo, src.api), (update.REPO, update.GITHUB_API))
+        with mock.patch.dict(os.environ, {"SCALEFOX_GITHUB_REPO": "acme/scalefox",
+                                          "SCALEFOX_GITHUB_API": "http://127.0.0.1:5999/"}):
+            src = update.make_source()
+            self.assertEqual((src.repo, src.api), ("acme/scalefox", "http://127.0.0.1:5999"))
+            self.assertEqual(update.make_source("other/repo").repo, "other/repo")  # --repo still wins
+
+
 class AppDirTests(unittest.TestCase):
     def test_search_order_matches_launcher(self):
         self.assertEqual(update.APP_DIR_CANDIDATES, ("", "backend", "sale-fox-backend-main"))
