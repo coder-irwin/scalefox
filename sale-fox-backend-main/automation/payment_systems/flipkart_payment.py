@@ -17,7 +17,7 @@ from typing import Dict, Any, Optional
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
-from .base_payment import (card_form_visible, BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
+from .base_payment import (select_all_key, card_form_visible, BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
                            cvv_length_anywhere, get_configured_card, stop_if_card_check, wait_for_person_cvv,
                            PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, decline_save_card_prompt, save_card_prompt_visible)
 
@@ -1398,7 +1398,7 @@ class FlipkartPaymentSystem(BasePaymentSystem):
         except Exception:
             pass
         try:
-            element.send_keys(Keys.CONTROL, "a")
+            element.send_keys(select_all_key(), "a")
             element.send_keys(Keys.DELETE)
         except Exception:
             try:

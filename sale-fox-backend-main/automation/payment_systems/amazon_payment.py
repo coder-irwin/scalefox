@@ -19,7 +19,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 
-from .base_payment import (BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
+from .base_payment import (select_all_key, BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
                            get_configured_card, stop_if_card_check, wait_for_person_cvv,
                            click_pay_button, decline_save_card_prompt, save_card_prompt_visible, settle_after_pay)
 
@@ -957,7 +957,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
     def _type_card_number(self, driver, field, number: str, last4: str) -> bool:
         self.click_element_hard(driver, field)
         try:
-            field.send_keys(Keys.CONTROL, "a")
+            field.send_keys(select_all_key(), "a")
             field.send_keys(Keys.BACKSPACE)
             field.send_keys(number)
         except Exception:
@@ -966,7 +966,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
         if typed.endswith(last4):
             return True
         try:
-            field.send_keys(Keys.CONTROL, "a")
+            field.send_keys(select_all_key(), "a")
             field.send_keys(Keys.BACKSPACE)
             for digit in number:
                 field.send_keys(digit)
@@ -1524,7 +1524,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
     def _type_cvv(self, field, cvv: str) -> bool:
         try:
             field.click()
-            field.send_keys(Keys.CONTROL, "a")
+            field.send_keys(select_all_key(), "a")
             field.send_keys(Keys.BACKSPACE)
             for digit in cvv:
                 field.send_keys(digit)

@@ -102,6 +102,7 @@ from payment_systems import (
     get_configured_card,
     PAYMENT_METHODS_BY_PLATFORM,
 )
+from payment_systems.base_payment import select_all_key
 from bulk_quantity import MAX_BULK_QUANTITY, set_checkout_quantity
 from order_log import STATUS_LABELS, append_order, extract_order_id
 from accounts import MAX_ACCOUNTS, account_for, gst_registry, is_valid_gst, normalize_gst, profiles_for, setup_defaults
@@ -1204,7 +1205,7 @@ def _reliance_type_field(driver, el, tag: str, value: str) -> bool:
     try:
         # 17 Dec 2026 18:33 live (Reliance 'Building/Apartment', prefilled 'AB-40' by the map): a script-cleared React
         # field took its old value back and the typing was appended. Clear it like a person: select all, delete.
-        el.send_keys(Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL, "a")
+        el.send_keys(select_all_key(), "a")
         el.send_keys(Keys.BACKSPACE)
         if str(el.get_attribute("value") or ""):
             driver.execute_script(setter, el, "")
@@ -1260,7 +1261,7 @@ def _reliance_map_location(driver, engine, addr: dict) -> None:
     for query in queries:
         try:
             box.click()
-            box.send_keys(Keys.COMMAND, "a") if sys.platform == "darwin" else box.send_keys(Keys.CONTROL, "a")
+            box.send_keys(select_all_key(), "a")
             box.send_keys(Keys.BACKSPACE)
             box.send_keys(query)
         except Exception:  # noqa: BLE001
@@ -3320,7 +3321,7 @@ def run_croma_pipeline(
                 g = gst_fields[0]
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", g)
                 g.click()
-                g.send_keys(Keys.COMMAND, "a")
+                g.send_keys(select_all_key(), "a")
                 g.send_keys(Keys.BACKSPACE)
                 g.send_keys(gst_val)
                 g.send_keys(Keys.TAB)
@@ -3333,7 +3334,7 @@ def run_croma_pipeline(
             else:
                 for g in gst_fields:  # never carry a GSTIN into an order that did not ask for one
                     if (g.get_attribute("value") or "").strip():
-                        g.click(); g.send_keys(Keys.COMMAND, "a"); g.send_keys(Keys.BACKSPACE)
+                        g.click(); g.send_keys(select_all_key(), "a"); g.send_keys(Keys.BACKSPACE)
                         engine.log("Croma: cleared a GST number left in the field (this order has no GST invoice).", "INFO")
 
             # Click 'Proceed To Payment' button (Image 3)
@@ -3440,7 +3441,7 @@ def _flipkart_apply_gst(driver, engine, gstin: str, business_name: str) -> None:
         raise RuntimeError("Flipkart's GST invoice form (GSTIN / business name) was not found. Stopped before payment.")
     for field, value in ((g, gstin), (n, business_name)):
         real_click(field)
-        field.send_keys(Keys.COMMAND, "a")
+        field.send_keys(select_all_key(), "a")
         field.send_keys(Keys.BACKSPACE)
         field.send_keys(value)
         time.sleep(0.3)
@@ -3530,7 +3531,7 @@ def _flipkart_request_otp(driver, engine, login_id: str) -> None:
     for _attempt in range(2):
         # React inputs ignore .clear(); select everything and delete it so no leftover characters stay.
         field.click()
-        field.send_keys(Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL, "a")
+        field.send_keys(select_all_key(), "a")
         field.send_keys(Keys.BACKSPACE)
         field.send_keys(value)
         time.sleep(0.4)
@@ -4268,7 +4269,7 @@ def _flipkart_type(driver, element, text: str) -> None:
         element.click()
     except Exception:  # noqa: BLE001  (a floating label over the box takes the click; the box is focused already)
         driver.execute_script("arguments[0].focus();", element)
-    element.send_keys(Keys.COMMAND, "a")
+    element.send_keys(select_all_key(), "a")
     element.send_keys(Keys.BACKSPACE)
     element.send_keys(text)
 
@@ -4337,7 +4338,7 @@ def _croma_set_pin(driver, engine, croma_pin: str) -> bool:
     box = boxes[0]
     try:
         box.click()
-        box.send_keys(Keys.COMMAND, "a")
+        box.send_keys(select_all_key(), "a")
         box.send_keys(Keys.BACKSPACE)
         box.clear()
         box.send_keys(croma_pin)
@@ -4494,7 +4495,7 @@ def _croma_apply_chosen_address(driver, engine, addr: dict) -> None:
             el = els[0]
             if replace:
                 el.click()
-                el.send_keys(Keys.COMMAND, "a")
+                el.send_keys(select_all_key(), "a")
                 el.send_keys(Keys.BACKSPACE)
             el.send_keys(str(value))
 
@@ -4791,7 +4792,7 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
                 return
             el = driver.find_element(By.NAME, name)
             el.click()
-            el.send_keys(Keys.COMMAND, "a")
+            el.send_keys(select_all_key(), "a")
             el.send_keys(Keys.BACKSPACE)
             el.send_keys(value)
 
@@ -4981,7 +4982,7 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
                 return
             el = driver.find_element(By.ID, element_id)
             el.click()
-            el.send_keys(Keys.COMMAND, "a")
+            el.send_keys(select_all_key(), "a")
             el.send_keys(Keys.BACKSPACE)
             el.send_keys(value)
 
@@ -5427,7 +5428,7 @@ def _request_phone_otp(driver, engine, brand_name: str, phone: str) -> None:
         return
     field = fields[0]
     field.click()
-    field.send_keys(Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL, "a")
+    field.send_keys(select_all_key(), "a")
     field.send_keys(Keys.BACKSPACE)
     field.send_keys(phone)
     time.sleep(0.5)

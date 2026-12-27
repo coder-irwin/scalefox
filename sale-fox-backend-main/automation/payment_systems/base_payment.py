@@ -6,11 +6,13 @@ and payment gateway verification across all 5 e-commerce platforms.
 
 import os
 import re
+import sys
 import json
 import time
 import logging
 from typing import List, Dict, Any, Optional
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 
 logger = logging.getLogger("BasePaymentSystem")
 
@@ -34,6 +36,75 @@ class CardFormReached(Exception):
 CARD_INPUT_CSS = ("input[autocomplete='cc-number'], input[name*='cardnumber' i], input[name*='card_number' i], "
                   "input[name*='cardNumber'], input[id*='cardnumber' i], input[placeholder*='card number' i], "
                   "input[aria-label*='card number' i], input[name='addCreditCardNumber']")
+
+
+def select_all_key() -> str:
+    """The select-all modifier for send_keys(select_all_key(), "a"): Command on macOS, Control on Windows / Linux.
+
+    27 Dec 2026 (Windows fix): Command+A was hard-coded in the address / GST typing, so on Windows a prefilled field
+    was not cleared and the new text was typed after the old one; Control+A (flipkart _type_into, amazon card fields)
+    does not select on macOS. Read at call time, so a test can patch sys.platform."""
+    return Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL
+
+
+# 27 Dec 2026 (money safety, JioMart / Reliance COD fail-open): clicking a GREYED Cash on Delivery row "succeeds" (the
+# click lands) but selects nothing, and the order button then submits the PRE-SELECTED method (UPI). Before any COD
+# Place / Confirm press the page must show a checked, enabled COD control.
+COD_LABEL_RE = r"cash on delivery|pay on delivery|\bcod\b"
+_COD_SELECTED_JS = r"""
+const pat = /cash on delivery|pay on delivery|\bcod\b/i;
+const codId = /^cod|cod$|[^a-z]cod[^a-z]|cash.?on.?delivery|pay.?on.?delivery/i;
+const others = /\b(UPI|Credit|Debit|Card|Net ?Banking|EMI|Wallet|Gift Card|Pay Later)\b/i;
+const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+for (const i of document.querySelectorAll('input[type=radio], input[type=checkbox]')) {
+  if (!i.checked || i.disabled) continue;
+  if (codId.test(String(i.value || '')) || codId.test(String(i.id || '')) || codId.test(String(i.name || ''))) return true;
+  const lab = (i.labels && i.labels[0]) || i.closest('label');
+  if (lab && pat.test(lab.innerText || '')) return true;
+  let row = i.parentElement;
+  for (let k = 0; k < 3 && row; k++, row = row.parentElement) {
+    const t = row.innerText || '';
+    if (t.length < 200 && pat.test(t) && !others.test(t.replace(new RegExp(pat.source, 'gi'), ' '))) return true;
+  }
+}
+for (const e of document.querySelectorAll('[aria-checked=true], [aria-selected=true]')) {
+  if (vis(e) && pat.test((e.innerText || '').slice(0, 120)) && e.getAttribute('aria-disabled') !== 'true') return true;
+}
+return false;
+"""
+_CONTROL_DISABLED_JS = r"""
+const e = arguments[0];
+const t = e.tagName === 'LABEL' ? (e.control || e.querySelector('input')) : e;
+return !!((t && (t.disabled || t.getAttribute('aria-disabled') === 'true')) || e.getAttribute('aria-disabled') === 'true'
+          || e.closest('[aria-disabled=true], fieldset:disabled'));
+"""
+
+
+def cod_is_selected(driver, wait: float = 3.0) -> bool:
+    """True when the page shows a checked, enabled Cash on Delivery control (radio / checkbox by value, id, label or its
+    own row; or an aria-checked / aria-selected COD option). Waits up to `wait` seconds for the store's own script."""
+    end = time.time() + max(0.0, wait)
+    while True:
+        try:
+            if driver.execute_script(_COD_SELECTED_JS):
+                return True
+        except Exception:
+            pass
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
+
+
+def control_disabled(driver, el) -> bool:
+    """A disabled radio / input, or a label whose radio is disabled (a greyed payment option): never 'select' it."""
+    try:
+        return bool(driver.execute_script(_CONTROL_DISABLED_JS, el))
+    except Exception:
+        pass
+    try:
+        return el.is_enabled() is False
+    except Exception:
+        return False
 
 
 def card_form_visible(driver) -> bool:
