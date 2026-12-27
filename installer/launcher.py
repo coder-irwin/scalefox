@@ -58,6 +58,7 @@ BACKOFF_BASE = 5.0              # SCALEFOX_BACKOFF_BASE
 BACKOFF_MAX = 300.0             # SCALEFOX_BACKOFF_MAX
 STABLE_AFTER = 600.0            # SCALEFOX_STABLE_AFTER (healthy this long -> backoff resets)
 STOP_GRACE = 15.0               # seconds the app gets to exit after SIGTERM before it is killed
+PORT_FREE_WAIT = 15.0           # Windows: how long a stopped app may keep the port before starting anyway
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 5
 APP_LOG_MAX_BYTES = 10_000_000
@@ -302,13 +303,13 @@ def pid_alive(pid: int) -> bool:
 def kill_command(pid: int, force: bool, system: Optional[str] = None) -> List[str]:
     """Command that stops ONE process (tested with mocks).
 
-    Windows: always `taskkill /PID <pid> /F` and never /T. /T would also kill every child of the app: the Chrome
-    checkout windows (even mid-payment), the mailbox Chrome and chromedriver. A windowless python cannot be asked
-    to exit by a plain taskkill anyway, so there is no graceful step on Windows. macOS: SIGTERM, or SIGKILL when
-    forced; only the app process itself, like on Windows."""
+    Windows: `taskkill /PID <pid>` (a graceful close request) or with /F (forced), never /T. /T would also kill
+    every child of the app: the Chrome checkout windows (even mid-payment), the mailbox Chrome and chromedriver.
+    A windowless python usually ignores the graceful request, so terminate_pid forces it after a short wait.
+    macOS: SIGTERM, or SIGKILL when forced; only the app process itself, like on Windows."""
     system = system or system_name()
     if system == "Windows":
-        return ["taskkill", "/PID", str(pid), "/F"]
+        return ["taskkill", "/PID", str(pid), "/F"] if force else ["taskkill", "/PID", str(pid)]
     return ["kill", "-9" if force else "-15", str(pid)]
 
 
@@ -317,8 +318,15 @@ def terminate_pid(pid: int, grace: float = STOP_GRACE) -> bool:
     if not pid_alive(pid):
         return True
     if system_name() == "Windows":
-        # no graceful stop exists for a windowless process: force it once (this process only, no /T)
-        subprocess.run(kill_command(pid, force=True), capture_output=True)
+        # graceful first: `taskkill /PID` without /F (a close request; a windowless python usually ignores it), a
+        # short bounded wait, then forced - this process only, never /T (the app's Chrome windows survive)
+        subprocess.run(kill_command(pid, force=False), capture_output=True, creationflags=0x08000000)
+        soft = time.monotonic() + min(3.0, grace)
+        while time.monotonic() < soft:
+            if not pid_alive(pid):
+                return True
+            time.sleep(0.2)
+        subprocess.run(kill_command(pid, force=True), capture_output=True, creationflags=0x08000000)
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
             if not pid_alive(pid):
@@ -349,6 +357,11 @@ def read_pid(path: Path) -> int:
         return 0
 
 
+# PowerShell writes to a pipe in the OEM code page (cp437/cp850): 'Rāj Kumar Tëst' would come back as 'R?j Kumar
+# T?st' and an install under a non-English folder would never match its own command line. Force UTF-8 output.
+PS_UTF8 = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+
+
 def process_cmdline(pid: int) -> str:
     """Best-effort command line of a process ('' if unknown). Windows: the full command line via PowerShell/CIM;
     if that fails, the tasklist CSV row (image name only, e.g. '"pythonw.exe","1234",...')."""
@@ -356,26 +369,112 @@ def process_cmdline(pid: int) -> str:
         if system_name() == "Windows":
             no_window = {"creationflags": 0x08000000}  # CREATE_NO_WINDOW: no console flash under pythonw
             try:
-                out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_UTF8 +
                                       f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
-                                     capture_output=True, text=True, timeout=20, **no_window)
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+                                     **no_window)
                 if out.returncode == 0 and out.stdout.strip():
                     return out.stdout.strip()
             except (OSError, subprocess.SubprocessError):
                 pass
             out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                                 capture_output=True, text=True, timeout=10, **no_window).stdout
+                                 capture_output=True, text=True, errors="replace", timeout=10, **no_window).stdout
             return out.strip()
         out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                             timeout=10).stdout
+                             encoding="utf-8", errors="replace", timeout=10).stdout
         return out.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
-def is_app_cmdline(cmd: str) -> bool:
-    """app.pid check: the process is a python (or runs app.py)."""
-    return "python" in cmd.lower() or "app.py" in cmd
+def is_app_cmdline(cmd: str, install_root=None, system: Optional[str] = None) -> bool:
+    """Is this command line OUR app? A python running app.py - and, when `install_root` is known, a path inside that
+    install root (venv-<tag> and releases/<tag> live there). Windows: case-insensitive, / and \\ alike (NTFS
+    paths); macOS / Linux: exact (two folders may differ only in case). A recycled PID now naming another python
+    program, a bare tasklist row (image name only, no command line), Chrome or the launcher itself is never ours."""
+    if not cmd:
+        return False
+    win = (system or system_name()) == "Windows"
+    text = cmd.lower().replace("\\", "/") if win else cmd
+    if "app.py" not in text or "python" not in text.lower():
+        return False
+    if install_root:
+        root = str(install_root)
+        root = root.lower().replace("\\", "/").rstrip("/") if win else root.rstrip("/")
+        return (root + "/") in text
+    return True
+
+
+def is_our_app_cmdline(cmd: str, install_root, system: Optional[str] = None) -> bool:
+    """Strict check for a process found only by the port it listens on (no app.pid): is_app_cmdline WITH the
+    install root required. Another Scalefox copy or a developer checkout on the same port is never ours."""
+    return bool(install_root) and is_app_cmdline(cmd, install_root, system)
+
+
+def port_in_use(port: int, timeout: float = 1.0) -> bool:
+    """Something accepts connections on 127.0.0.1:<port>. CONNECT-based on purpose: a bind-based check is fooled by
+    a closed connection in TIME_WAIT on macOS / Linux (the port looks busy although the app could listen). The one
+    implementation for launcher + installer; updater/update.py port_open is the same rule (standalone file; a test
+    compares both)."""
+    import socket
+    try:
+        with socket.create_connection((HOST, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def wait_port_free(port: int, timeout: float, poll: float = 0.3) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if not port_in_use(port):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll)
+
+
+def listening_pids(port: int, runner=None) -> List[int]:
+    """Windows: PIDs LISTENING on <port> (netstat -ano). Empty on any error and on other systems."""
+    if system_name() != "Windows":
+        return []
+    runner = runner or subprocess.run
+    try:
+        out = runner(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace",
+                     timeout=30, creationflags=0x08000000).stdout or ""
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    pids: List[int] = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[1].rsplit(":", 1)[-1] == str(port) and parts[3].upper() == "LISTENING":
+            try:
+                pid = int(parts[4])
+            except ValueError:
+                continue
+            if pid > 0 and pid not in pids:
+                pids.append(pid)
+    return pids
+
+
+def stop_our_app_on_port(port: int, install_root, runner=None) -> List[int]:
+    """Windows: stop a Scalefox app of THIS install that still listens on <port> although no app.pid names it
+    (its launcher was ended by `schtasks /End`, which kills only the launcher: the app child survives). Each listener
+    is checked with is_our_app_cmdline; any other program is left alone. Stopped with terminate_pid (graceful
+    taskkill, then /F; never /T: the app's Chrome checkout windows survive). Returns the PIDs stopped."""
+    stopped: List[int] = []
+    for pid in listening_pids(port, runner=runner):
+        if pid == os.getpid():
+            continue
+        cmd = process_cmdline(pid)
+        if is_our_app_cmdline(cmd, install_root):
+            log.warning("stopping an orphaned Scalefox app on port %s: pid %s (%s)", port, pid, cmd[:200])
+            terminate_pid(pid)
+            stopped.append(pid)
+        else:
+            log.warning("port %s is held by pid %s, which is not this Scalefox app (%s); leaving it alone",
+                        port, pid, (cmd or "command line unknown")[:200])
+    return stopped
 
 
 def is_launcher_cmdline(cmd: str, system: Optional[str] = None) -> bool:
@@ -584,7 +683,7 @@ class Supervisor:
         pid = read_pid(self.app_pid_file)
         if pid and pid_alive(pid):
             cmd = process_cmdline(pid)
-            if is_app_cmdline(cmd):
+            if is_app_cmdline(cmd, self.install_root):
                 log.warning("stopping leftover app process %s (%s)", pid, cmd[:200])
                 terminate_pid(pid)
             else:
@@ -593,6 +692,15 @@ class Supervisor:
             self.app_pid_file.unlink()
         except OSError:
             pass
+        if system_name() == "Windows":
+            # `schtasks /End` (updater, installer, Task Scheduler) kills only the launcher: its app keeps the port.
+            # An app of THIS install still listening is stopped (verified command line), then the port must be free
+            # before the new app starts - otherwise the new/rolled-back version cannot bind it.
+            if port_in_use(self.port):
+                stop_our_app_on_port(self.port, self.install_root)
+                if not wait_port_free(self.port, PORT_FREE_WAIT):
+                    log.warning("port %s is still in use after %.0fs; the app will probably fail to start",
+                                self.port, PORT_FREE_WAIT)
 
     def start_child(self) -> Optional[subprocess.Popen]:
         release = current_release(self.install_root)
@@ -733,6 +841,17 @@ class Supervisor:
 
 # --------------------------------------------------------------------------- entry points
 
+def safe_stdio() -> None:
+    """Never crash on printing: a Windows console / pipe without UTF-8 uses the ANSI code page (cp1252), which cannot
+    encode text such as uv's '╰─▶' or a non-Latin folder name. Keep the stream's encoding, escape what it cannot
+    encode (as \\uXXXX, so diagnostics survive). pythonw has no streams (None): nothing to do."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def setup_logging(data_root: Path) -> None:
     logs = data_root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -749,8 +868,22 @@ def setup_logging(data_root: Path) -> None:
     log.propagate = False
 
 
-def stop_running(data_root: Path, timeout: float = 30.0) -> bool:
-    """Stop a running launcher (and its app). Used by --stop and by the installer. True = nothing left."""
+def stop_running(data_root: Path, timeout: float = 30.0, port: Optional[int] = None,
+                 install_root: Optional[Path] = None) -> bool:
+    """Stop a running launcher (and its app). Used by --stop and by the installer. True = nothing left.
+    Windows, when `port` and `install_root` are given: afterwards an app of THIS install still listening on the port
+    (left by `schtasks /End`, app.pid gone) is stopped too and the port must become free (else False)."""
+    ok = _stop_pids(data_root, timeout, install_root)
+    if system_name() == "Windows" and port and install_root:
+        if port_in_use(port):
+            stop_our_app_on_port(port, install_root)
+        if not wait_port_free(port, PORT_FREE_WAIT):
+            log.warning("port %s is still in use after stopping Scalefox", port)
+            return False
+    return ok
+
+
+def _stop_pids(data_root: Path, timeout: float, install_root: Optional[Path] = None) -> bool:
     rd = run_dir(data_root)
     pid = read_pid(rd / "launcher.pid")
     app_pid = read_pid(rd / "app.pid")
@@ -771,7 +904,7 @@ def stop_running(data_root: Path, timeout: float = 30.0) -> bool:
     except OSError:
         pass
     if app_pid and pid_alive(app_pid):
-        if is_app_cmdline(process_cmdline(app_pid)):
+        if is_app_cmdline(process_cmdline(app_pid), install_root):
             terminate_pid(app_pid)
         else:
             log.info("app.pid %s belongs to another program now; leaving it alone", app_pid)
@@ -785,15 +918,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--status", action="store_true", help="print whether the launcher/app are running")
     parser.add_argument("--wait-lock", action="store_true",
                         help="if another launcher is running, wait for it to exit instead of quitting")
+    # The Windows scheduled task passes both: a task does not carry the installer's environment, so without them a
+    # launcher installed outside the default folders (SCALEFOX_HOME / SCALEFOX_DATA_DIR) looked in the wrong place.
+    parser.add_argument("--home", help="install root (same as SCALEFOX_HOME; this wins)")
+    parser.add_argument("--data-dir", help="data root (same as SCALEFOX_DATA_DIR; this wins)")
     args = parser.parse_args(argv)
+    safe_stdio()
+    if args.home:
+        os.environ["SCALEFOX_HOME"] = args.home
+    if args.data_dir:
+        os.environ["SCALEFOX_DATA_DIR"] = args.data_dir
 
     install_root, data_root = resolve_roots()
     port = resolve_port(data_root)
     rd = run_dir(data_root)
 
     if args.stop:
-        ok = stop_running(data_root)
-        print("Scalefox stopped." if ok else "Scalefox may still be running; see logs.")
+        ok = stop_running(data_root, port=port, install_root=install_root)
+        print("Scalefox stopped." if ok else f"Scalefox may still be running, or another program uses port {port}; "
+              f"see {data_root / 'logs'}.")
         return 0 if ok else 1
     if args.status:
         pid = read_pid(rd / "launcher.pid")

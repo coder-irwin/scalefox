@@ -626,7 +626,14 @@ class WindowsLayoutTests(UpdaterTestCase):
         self.assertTrue(str(lay._python_in(Path("v"))).endswith(os.path.join("Scripts", "python.exe")))
 
     def test_task_scheduler_restarter_commands(self):
+        """Without a layout (no app.pid known): /End, then a listener on the port is stopped only when its command
+        line is a python running app.py - graceful taskkill first, then /F, never /T. (Full lifecycle with a
+        simulated Windows process table: test_windows_restart.py.)"""
         calls = []
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", self.port))
+        srv.listen(64)
+        alive = {4242}
 
         def runner(cmd, timeout=0, **_kw):
             calls.append(cmd)
@@ -634,17 +641,21 @@ class WindowsLayoutTests(UpdaterTestCase):
             if cmd[0] == "netstat":
                 out = (f"  TCP    0.0.0.0:135     0.0.0.0:0   LISTENING   900\n"
                        f"  TCP    127.0.0.1:{self.port}   0.0.0.0:0   LISTENING   4242\n")
+            elif cmd[0] == "powershell":
+                out = r'"C:\S\venv-v1\Scripts\python.exe" "C:\S\releases\v1\sale-fox-backend-main\app.py"'
+            elif cmd[0] == "tasklist":
+                out = '"python.exe","4242","Console"' if 4242 in alive else "INFO: No tasks"
+            elif cmd[0] == "taskkill" and "/F" in cmd:
+                alive.discard(4242)
+                srv.close()
             return subprocess.CompletedProcess(cmd, 0, out, "")
 
-        with socket.socket() as s:  # something still listens after /End -> stopped by PID
-            s.bind(("127.0.0.1", self.port))
-            s.listen(64)
-            r = update.TaskSchedulerRestarter(runner=runner, free_wait=0.5)
-            r.stop(self.port)
+        r = update.TaskSchedulerRestarter(runner=runner, free_wait=0.5)
+        r.stop(self.port)
         self.assertEqual(calls[0], ["schtasks", "/End", "/TN", "Scalefox"])
-        self.assertEqual(calls[1][0], "netstat")
-        self.assertEqual(calls[2], ["taskkill", "/PID", "4242", "/F"])
-        self.assertNotIn("/T", calls[2])  # live app: its Chrome windows must survive
+        kills = [c for c in calls if c[0] == "taskkill"]
+        self.assertEqual(kills, [["taskkill", "/PID", "4242"], ["taskkill", "/PID", "4242", "/F"]])
+        self.assertFalse(any("/T" in c for c in kills))  # live app: its Chrome windows must survive
         calls.clear()
         r.stop(self.port)  # port free: no netstat / taskkill
         self.assertEqual(calls, [["schtasks", "/End", "/TN", "Scalefox"]])

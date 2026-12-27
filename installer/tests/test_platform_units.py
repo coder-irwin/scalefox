@@ -210,19 +210,20 @@ class WindowsPathTests(unittest.TestCase):
                          ["icacls", r"C:\D\api_token", "/inheritance:r", "/grant:r", "LAPTOP-1\\asha:F"])
         self.assertEqual(I.windows_user(self.ENV), "LAPTOP-1\\asha")
         # never /T: that would also kill the app's Chrome checkout windows, mailbox Chrome and chromedriver
-        self.assertEqual(L.kill_command(12, False, "Windows"), ["taskkill", "/PID", "12", "/F"])
+        self.assertEqual(L.kill_command(12, False, "Windows"), ["taskkill", "/PID", "12"])  # graceful request
         self.assertEqual(L.kill_command(12, True, "Windows"), ["taskkill", "/PID", "12", "/F"])
         self.assertEqual(L.kill_command(12, False, "Darwin"), ["kill", "-15", "12"])
         self.assertEqual(L.kill_command(12, True, "Darwin"), ["kill", "-9", "12"])
 
     def test_windows_terminate_kills_only_that_process(self):
-        alive = iter([True, True, False])
+        alive = iter([True] * 3 + [False] * 5)  # ignores the graceful request: forced after the short wait
         with mock.patch.object(L, "system_name", return_value="Windows"), \
                 mock.patch.object(L, "pid_alive", side_effect=lambda pid: next(alive)), \
-                mock.patch.object(L.subprocess, "run") as run, mock.patch.object(L.time, "sleep"):
+                mock.patch.object(L.subprocess, "run") as run, mock.patch.object(L.time, "sleep"), \
+                mock.patch.object(L.time, "monotonic", side_effect=[float(i) for i in range(100)]):
             self.assertTrue(L.terminate_pid(4321, grace=5))
         cmds = [c.args[0] for c in run.call_args_list]
-        self.assertEqual(cmds, [["taskkill", "/PID", "4321", "/F"]])
+        self.assertEqual(cmds, [["taskkill", "/PID", "4321"], ["taskkill", "/PID", "4321", "/F"]])
         self.assertFalse(any("/T" in c for c in cmds))
 
     def test_desktop_and_shortcut(self):

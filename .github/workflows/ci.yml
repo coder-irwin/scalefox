@@ -139,6 +139,7 @@ jobs:
   backend-xos:
     # Windows audit 27 Dec 2026 (3.2): the FULL backend suite on Windows and macOS, not only the smoke modules.
     # release.yml runs this file in release mode, so these shards gate every release.
+    # Windows here (6 shards); macOS in backend-macos below with the SAME steps (YAML anchor backend-shard-steps).
     name: Backend full (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.total }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -152,17 +153,13 @@ jobs:
           - { os: windows-latest, total: 6, shard: 4 }
           - { os: windows-latest, total: 6, shard: 5 }
           - { os: windows-latest, total: 6, shard: 6 }
-          - { os: macos-latest, total: 4, shard: 1 }
-          - { os: macos-latest, total: 4, shard: 2 }
-          - { os: macos-latest, total: 4, shard: 3 }
-          - { os: macos-latest, total: 4, shard: 4 }
-    defaults:
+    defaults: &backend-shard-defaults
       run:
         shell: bash
-    env:
+    env: &backend-shard-env
       PYTHONFAULTHANDLER: "1"
       SCALEFOX_PORT: "5199"
-    steps:
+    steps: &backend-shard-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -206,6 +203,27 @@ jobs:
           path: ${{ runner.temp }}/test-artifacts
           if-no-files-found: ignore
           retention-days: 14
+
+  backend-macos:
+    # Same 4 shards and steps as before, but at most 2 at a time: GitHub's hosted macOS (arm64) capacity is short and
+    # a macOS job that gets no runner is cancelled with no steps ("The job was not acquired by Runner of type hosted
+    # even after multiple attempts", release run 52159737977: 2 jobs after ~35 min). With this cap a release run asks
+    # for at most 4 macOS runners at once (2 shards + cross-os + install gate) instead of 6. Coverage is unchanged.
+    name: Backend full (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.total }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { os: macos-latest, total: 4, shard: 1 }
+          - { os: macos-latest, total: 4, shard: 2 }
+          - { os: macos-latest, total: 4, shard: 3 }
+          - { os: macos-latest, total: 4, shard: 4 }
+    defaults: *backend-shard-defaults
+    env: *backend-shard-env
+    steps: *backend-shard-steps
 
   dashboard-e2e:
     name: Dashboard E2E (headless Chrome, mocked stores)

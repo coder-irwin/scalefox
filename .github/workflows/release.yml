@@ -4,19 +4,34 @@
 #   2. the full CI matrix passes (ci.yml in release mode: installer/updater tests required; the FULL backend
 #      suite on Linux, Windows (6 shards) and macOS (4 shards))
 #   3. on windows-latest AND macos-latest: a real clean install (installer/install.py --source . --no-autostart)
-#      starts and answers GET /health, an update from the previous tag keeps the data, a good update keeps the
-#      data, and three broken updates are refused or rolled back with the data intact
-#      (.github/workflows/support/release_e2e.py)
+#      starts and answers GET /health, an update from the newest PUBLISHED release keeps the data, a good update
+#      keeps the data, three broken updates are refused or rolled back the intended way with the data intact, a
+#      manual `update.py --rollback` works, macOS: the in-app Update button under the real LaunchAgent, and
+#      --uninstall removes code + autostart and keeps the data (.github/workflows/support/release_e2e.py)
 #   4. on windows-latest: the published-release install path end to end (.github/workflows/support/windows_e2e.py):
 #      bootstrap_windows.ps1 into a path with spaces + non-ASCII letters, API-seeded data, replica checkout tests
 #      with the INSTALLED interpreter, in-app update from the previous release, two broken releases refused /
 #      rolled back with the data intact, install_windows.bat repair and --uninstall (data kept)
 # Nothing in this workflow opens a browser or a store; all installs live in the runner's temp folder.
+#
+# Manual run (Actions -> Release -> Run workflow, on any branch): the SAME jobs 1-4 validate the branch head WITHOUT
+# publishing - the publish job runs only for a real tag push. Nothing is tagged on GitHub and VERSION is not changed:
+# the version under test is v<VERSION> of that branch (or the `tag` input, which must equal it), and every job that
+# installs it points a tag of that name at the checked-out commit INSIDE its own runner clone only (no credentials
+# are kept, so nothing can be pushed) - the installer/updater fetch versions by tag name.
+# A job that was cancelled (e.g. no macOS runner) blocks publishing exactly like a failed one (see `publish`).
 name: Release
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version to validate (vX.Y.Z, must equal v<VERSION> of the branch). Empty = v<VERSION>."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -28,13 +43,15 @@ concurrency:
 env:
   PYTHON_VERSION: "3.12"
   PYTHONUNBUFFERED: "1"
-  TAG: ${{ github.ref_name }}
 
 jobs:
   verify-tag:
     name: Tag, VERSION, lock, frontend-dist
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      prev: ${{ steps.prev.outputs.prev }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,12 +60,37 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Tag is a plain vX.Y.Z
+      - name: Version under test (tag push = the tag; manual run = input or v<VERSION>)
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG:-v$(tr -d '[:space:]' < VERSION)}"
+          else
+            TAG="$REF_NAME"
+          fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::$TAG is not a release tag (expected vX.Y.Z, e.g. v1.4.3)"; exit 1
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Validating $TAG ($EVENT, commit $GITHUB_SHA)"
+      - name: Newest published release (start point of the update-from-previous scenarios)
+        id: prev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # a tag whose release run failed was never offered to anyone: update scenarios start from what users have
+          prev=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)
+          [[ "$prev" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || prev=none
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
+          echo "newest published release: $prev"
       - name: Tag commit is on the default branch
+        if: github.event_name == 'push'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -71,6 +113,9 @@ jobs:
     needs: verify-tag
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    env:
+      TAG: ${{ needs.verify-tag.outputs.tag }}
+      PREV_TAG: ${{ needs.verify-tag.outputs.prev }}
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +128,9 @@ jobs:
         with:
           fetch-depth: 0          # all tags: the gate updates from the previous release
           persist-credentials: false
+      - name: Manual run - point the version tag at this commit (runner clone only, never pushed)
+        if: github.event_name == 'workflow_dispatch'
+        run: git tag -f "$TAG" "$GITHUB_SHA"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -93,7 +141,7 @@ jobs:
       - name: Real install, update and rollback
         run: >-
           python .github/workflows/support/release_e2e.py
-          --repo . --tag "$TAG" --port 5199
+          --repo . --tag "$TAG" --prev-tag "$PREV_TAG" --port 5199
           --work "$RUNNER_TEMP/scalefox-gate"
       - name: Upload gate logs
         if: always()
@@ -109,6 +157,9 @@ jobs:
     needs: verify-tag
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      TAG: ${{ needs.verify-tag.outputs.tag }}
+      PREV_TAG: ${{ needs.verify-tag.outputs.prev }}
     defaults:
       run:
         shell: bash
@@ -117,6 +168,9 @@ jobs:
         with:
           fetch-depth: 0          # all tags: the in-app update starts from the previous release
           persist-credentials: false
+      - name: Manual run - point the version tag at this commit (runner clone only, never pushed)
+        if: github.event_name == 'workflow_dispatch'
+        run: git tag -f "$TAG" "$GITHUB_SHA"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -124,7 +178,7 @@ jobs:
         timeout-minutes: 85
         run: >-
           python .github/workflows/support/windows_e2e.py
-          --repo . --tag "$TAG" --port 5199
+          --repo . --tag "$TAG" --prev-tag "$PREV_TAG" --port 5199
           --work "$RUNNER_TEMP/Rāj Kumar Tëst"
       - name: Upload Windows E2E logs
         if: always()
@@ -137,12 +191,27 @@ jobs:
 
   publish:
     name: Create GitHub Release
-    needs: [ci, install-gate, windows-e2e]
+    needs: [verify-tag, ci, install-gate, windows-e2e]
+    # A real tag push only: a manual run validates a branch and never publishes.
+    # success(): every job in `needs` (and every job inside the reusable `ci` workflow) succeeded. A needed job that
+    # was CANCELLED (e.g. a macOS job GitHub never found a runner for) or skipped is not a success, so this job is
+    # skipped and nothing is published; re-run the cancelled jobs, then this job runs. The first step re-checks it.
+    if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write          # only this job can write, and only after every gate passed
+    env:
+      TAG: ${{ github.ref_name }}
+      PUBLISHED_PREV: ${{ needs.verify-tag.outputs.prev }}
     steps:
+      - name: Every required job succeeded (none failed, cancelled or skipped)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          bad=$(printf '%s' "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"')
+          if [ -n "$bad" ]; then echo "::error::not publishing, required jobs did not succeed: $bad"; exit 1; fi
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key)=\(.value.result)"'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -172,7 +241,11 @@ jobs:
             echo "- Full test suite on Linux, Windows and macOS; installer and updater tests on macOS and Windows"
             echo "- Clean install on Windows and macOS, app healthy"
             echo "- Windows: installed from the published release into a folder with spaces and non-English letters, replica checkout tests run with the installed app, broken in-app updates refused or rolled back with data intact, uninstall keeps the data"
-            [ -n "$prev" ] && echo "- Update from $prev to $TAG with existing data: data intact"
+            # the update scenario starts from the newest PUBLISHED release (verify-tag), not from an unpublished tag
+            if [ "$PUBLISHED_PREV" != "none" ] && [ -n "$PUBLISHED_PREV" ]; then
+              echo "- Update from $PUBLISHED_PREV to $TAG with existing data: data intact"
+            fi
+            echo "- Manual rollback (update.py --rollback) and uninstall (code removed, data kept) on Windows and macOS"
             echo "- A deliberately broken update is refused or rolled back automatically: data intact"
             echo
             echo "Installed apps show **Update available**; the update backs up your data first and switches back on any problem."

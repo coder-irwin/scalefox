@@ -239,9 +239,29 @@ def windows_user(env: Optional[Dict[str, str]] = None) -> str:
     return f"{domain}\\{user}" if domain else user
 
 
-def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str) -> str:
-    """Task Scheduler 1.2 XML: at logon, restart on failure every minute, never time out, runs on battery."""
+def windows_task_arguments(launcher: str, install_root: str = "", data_root: str = "") -> str:
+    """Arguments of the task's action. A scheduled task does NOT carry the installer's environment, so the install
+    and data roots are passed explicitly (launcher.py --home / --data-dir); without them a launcher installed outside
+    the default folders (SCALEFOX_HOME / SCALEFOX_DATA_DIR, e.g. the release gate) looked in %LOCALAPPDATA% and
+    never started the app. Windows paths cannot contain '"'; trailing backslashes are doubled so they do not escape
+    the closing quote (Windows command-line rules: "C:\\" becomes "C:\\\\")."""
+    def q(path: str) -> str:
+        path = str(path)
+        trailing = len(path) - len(path.rstrip("\\"))
+        return f'"{path}{chr(92) * trailing}"'
+    args = f"{q(launcher)} --wait-lock"
+    if install_root:
+        args += f" --home {q(install_root)}"
+    if data_root:
+        args += f" --data-dir {q(data_root)}"
+    return args
+
+
+def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str, data_root: str = "") -> str:
+    """Task Scheduler 1.2 XML: at logon, restart on failure every minute, never time out, runs on battery.
+    `workdir` is the install root; with `data_root` both are passed to launcher.py (windows_task_arguments)."""
     e = xml_escape
+    arguments = windows_task_arguments(launcher, workdir if data_root else "", data_root)
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -287,7 +307,7 @@ def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str) -> st
   <Actions Context="Author">
     <Exec>
       <Command>"{e(pythonw)}"</Command>
-      <Arguments>"{e(launcher)}" --wait-lock</Arguments>
+      <Arguments>{e(arguments)}</Arguments>
       <WorkingDirectory>{e(workdir)}</WorkingDirectory>
     </Exec>
   </Actions>
@@ -703,7 +723,7 @@ class Installer:
             if remove_autostart:
                 self.run_system(cmds["delete"])
                 self.info("removed scheduled task %s", WINDOWS_TASK_NAME)
-        if L.stop_running(self.data_root):
+        if L.stop_running(self.data_root, port=self.port(), install_root=self.install_root):
             self.info("Scalefox stopped." if was_running else "no Scalefox launcher/app left running")
         else:
             self.warn("A Scalefox process may still be running.")
@@ -714,7 +734,8 @@ class Installer:
         pid, app_pid = L.read_pid(rd / "launcher.pid"), L.read_pid(rd / "app.pid")
         try:
             return bool((pid and L.pid_alive(pid) and L.is_launcher_cmdline(L.process_cmdline(pid)))
-                        or (app_pid and L.pid_alive(app_pid) and L.is_app_cmdline(L.process_cmdline(app_pid))))
+                        or (app_pid and L.pid_alive(app_pid) and L.is_app_cmdline(L.process_cmdline(app_pid),
+                                                                                  self.install_root)))
         except Exception:  # noqa: BLE001 - only picks the wording of a log line
             return False
 
@@ -1039,7 +1060,8 @@ class Installer:
         elif self.is_win:
             xml_path = self.install_root / "scalefox-task.xml"
             xml = windows_task_xml(str(L.venv_python(self.launcher_venv, system=self.system, windowed=True)),
-                                   str(self.install_root / "launcher.py"), str(self.install_root), windows_user())
+                                   str(self.install_root / "launcher.py"), str(self.install_root), windows_user(),
+                                   data_root=str(self.data_root))
             xml_path.write_text(xml, encoding="utf-16")
             cmds = schtasks_commands(str(xml_path))
             proc = self.run_system(cmds["create"])
@@ -1074,9 +1096,7 @@ class Installer:
             self.warn(f"Could not create the desktop link ({exc}). Bookmark {self.url()} instead.")
 
     def port_busy(self, port: int) -> bool:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(1)
-            return s.connect_ex(("127.0.0.1", port)) == 0
+        return L.port_in_use(port)  # one connect-based check shared with the launcher (TIME_WAIT never counts)
 
     def check_port(self, wait: float = 5.0) -> None:
         """Stop with a clear message when the app port cannot be used (another program, or reserved by Windows)."""
@@ -1375,6 +1395,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    L.safe_stdio()  # a Windows console / pipe without UTF-8 (cp1252) must not crash the installer on any message
     args = build_parser().parse_args(argv)
     if args.delete_data and not args.uninstall:
         print("--delete-data only works together with --uninstall")

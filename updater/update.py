@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import socket
 import sqlite3
 import subprocess
@@ -273,7 +274,16 @@ def _atomic_write(path: Path, text: str) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, str(path))
+        # Windows: a reader holding the file open (the app polling update_status.json for the dashboard, a test)
+        # makes the replace fail with PermissionError for a moment; retry instead of losing the final status
+        for attempt in range(20):
+            try:
+                os.replace(tmp, str(path))
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.1)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -864,11 +874,18 @@ class UvInstaller:
 
 # --------------------------------------------------------------------------------- launcher restarting
 class LaunchAgentRestarter:
-    """macOS: the launcher runs as LaunchAgent in.scalefox.user (KeepAlive). bootout stops it (and the app it
-    started, same process group); bootstrap starts it again."""
+    """macOS: the launcher runs as LaunchAgent in.scalefox.user (KeepAlive {SuccessfulExit: false}).
+    stop  = `launchctl bootout`: launchd sends the LAUNCHER SIGTERM; the launcher's handler (request_stop ->
+            stop_child) stops the app. launchd's process-group kill alone would NOT stop the app - the launcher starts
+            it in its own session (start_new_session) so a dying launcher never takes Chrome windows with it.
+    start = `launchctl bootstrap`, else `launchctl kickstart -k` (already loaded). If BOTH fail (launchd refuses,
+            broken plist, sandboxed session) and the install layout is known, the launcher is started directly like
+            DirectLauncherRestarter, so an update / rollback does not end with the app down ("ROLLBACK INCOMPLETE");
+            the next login starts the LaunchAgent again (its instance lock makes it wait for this launcher)."""
 
-    def __init__(self, label: str = LAUNCH_AGENT_LABEL, plist: Optional[Path] = None, runner=run_cmd):
-        self.label, self.runner = label, runner
+    def __init__(self, label: str = LAUNCH_AGENT_LABEL, plist: Optional[Path] = None, runner=run_cmd,
+                 layout: Optional["Layout"] = None, popen=subprocess.Popen, log: Callable = lambda *_a, **_k: None):
+        self.label, self.runner, self.layout, self.popen, self.log = label, runner, layout, popen, log
         self.plist = plist or launch_agent_plist(label)
 
     def describe(self) -> str:
@@ -882,35 +899,190 @@ class LaunchAgentRestarter:
 
     def start(self) -> None:
         out = self.runner(["launchctl", "bootstrap", self._domain(), str(self.plist)], timeout=60)
-        if out.returncode != 0:  # already loaded: kick it instead
-            out = self.runner(["launchctl", "kickstart", "-k", f"{self._domain()}/{self.label}"], timeout=60)
-            if out.returncode != 0:
-                raise UpdateError("restart", f"launchctl could not start {self.label}: {_tail(out.stderr)}")
+        if out.returncode == 0:
+            return
+        out = self.runner(["launchctl", "kickstart", "-k", f"{self._domain()}/{self.label}"], timeout=60)  # loaded
+        if out.returncode == 0:
+            return
+        reason = f"launchctl could not start {self.label}: {_tail(out.stderr)}"
+        if self.layout is None:
+            raise UpdateError("restart", reason)
+        self.log(f"{reason}; starting launcher.py directly instead", "WARNING")
+        DirectLauncherRestarter(self.layout, runner=self.runner, popen=self.popen, log=self.log).start()
+
+
+# ------------------------------------------------------------------ Windows: make sure the old app is really gone
+# `schtasks /End` kills ONLY the launcher: its app child (and that app's Chrome windows) survive - proven on a real
+# windows-latest runner (task_end_probe.py, release run 27 Dec). A surviving old app keeps the port and its files, so
+# the new (or rolled-back) version cannot start. These helpers stop exactly that app: the PID in <data>/run/app.pid
+# when its command line is a python/app.py (same check as launcher.is_app_cmdline), else a process LISTENING on the
+# port whose full command line runs app.py from THIS install root. Never /T (Chrome checkout windows survive), never
+# a foreign program. All commands go through `runner` (tests use fakes).
+def _is_app_cmdline(cmd: str, home=None, windows: Optional[bool] = None) -> bool:
+    """= installer/launcher.py is_app_cmdline: a python running app.py and, when `home` is known, a path inside this
+    install root (Windows: case-insensitive, / and \\ alike; POSIX: exact). A recycled PID naming another program
+    is never ours."""
+    if not cmd:
+        return False
+    win = (os.name == "nt") if windows is None else windows
+    text = cmd.lower().replace("\\", "/") if win else cmd
+    if "app.py" not in text or "python" not in text.lower():
+        return False
+    if home:
+        root = str(home)
+        root = root.lower().replace("\\", "/").rstrip("/") if win else root.rstrip("/")
+        return (root + "/") in text
+    return True
+
+
+def _is_our_app_cmdline(cmd: str, home, windows: Optional[bool] = None) -> bool:
+    """= installer/launcher.py is_our_app_cmdline (port-listener check: the install root is required)."""
+    return bool(home) and _is_app_cmdline(cmd, home, windows)
+
+
+def _win_pid_alive(pid: int, runner) -> bool:
+    try:
+        out = runner(["tasklist", "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return f'"{int(pid)}"' in (out.stdout or "")
+
+
+def _win_cmdline(pid: int, runner) -> str:
+    """Full command line via CIM ('' when unknown: then nothing is killed on the port-listener path)."""
+    try:
+        out = runner(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "  # non-English install folders
+                      f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"], timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (out.stdout or "").strip() if out.returncode == 0 else ""
+
+
+def _win_listeners(port: int, runner) -> List[int]:
+    try:
+        out = runner(["netstat", "-ano", "-p", "TCP"], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids: List[int] = []
+    for line in (out.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[1].rsplit(":", 1)[-1] == str(port) and parts[3].upper() == "LISTENING":
+            with contextlib.suppress(ValueError):
+                pid = int(parts[4])
+                if pid > 0 and pid not in pids:
+                    pids.append(pid)
+    return pids
+
+
+def _read_pid(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        return 0
+
+
+def _win_stop_pid(pid: int, runner, grace: float = 3.0) -> bool:
+    """Graceful first (`taskkill /PID` without /F: a close request), bounded wait, then `taskkill /PID /F`; never /T
+    (the app's Chrome checkout windows survive). True when the process is gone."""
+    runner(["taskkill", "/PID", str(pid)], timeout=30)
+    deadline = time.time() + grace
+    while time.time() < deadline:
+        if not _win_pid_alive(pid, runner):
+            return True
+        time.sleep(0.3)
+    runner(["taskkill", "/PID", str(pid), "/F"], timeout=30)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if not _win_pid_alive(pid, runner):
+            return True
+        time.sleep(0.3)
+    return not _win_pid_alive(pid, runner)
+
+
+def stop_leftover_app(port: int, runner=run_cmd, home=None, data=None, free_wait: float = 10,
+                      log: Callable = lambda *_a, **_k: None) -> bool:
+    """Windows: after the launcher is gone, stop the app it left behind and wait until `port` is free.
+    True = port free. A process on the port that is not this install's app is left alone (-> False)."""
+    killed = False
+    if data is not None:
+        app_pid = _read_pid(Path(data) / "run" / "app.pid")
+        if app_pid and _win_pid_alive(app_pid, runner):
+            cmd = _win_cmdline(app_pid, runner)
+            if _is_app_cmdline(cmd, home, windows=True):
+                log(f"stopping the old app (pid {app_pid} from app.pid) that outlived its launcher")
+                _win_stop_pid(app_pid, runner)
+                killed = True
+            else:
+                log(f"app.pid {app_pid} belongs to another program now; leaving it alone")
+    if wait_port_free(port, free_wait if killed else min(free_wait, 2.0)):
+        return True
+    for pid in _win_listeners(port, runner):
+        if pid == os.getpid():
+            continue
+        cmd = _win_cmdline(pid, runner)
+        ours = (_is_our_app_cmdline(cmd, home, windows=True) if home is not None
+                else _is_app_cmdline(cmd, windows=True))
+        if ours:
+            log(f"stopping the old app still listening on port {port} (pid {pid})")
+            _win_stop_pid(pid, runner)
+        else:
+            log(f"port {port} is held by pid {pid}, which is not this Scalefox app ({(cmd or 'unknown')[:160]}); "
+                "leaving it alone", "WARNING")
+    return wait_port_free(port, free_wait)
 
 
 class TaskSchedulerRestarter:
-    """Windows: the launcher is the scheduled task "Scalefox". /End stops it; a child app that survives is
-    stopped by PID (the process LISTENING on the live port); /Run starts the task again.
+    """Windows: the launcher is the scheduled task "Scalefox".
+    stop  = `launcher.py --stop` (the launcher stops its app; same verified PID checks as the installer), then
+            `schtasks /End` (ends a launcher that did not stop and puts the task back to Ready, so /Run is not
+            ignored by MultipleInstancesPolicy IgnoreNew), then stop_leftover_app: /End kills ONLY the launcher,
+            so an app
+            that survived is stopped by its verified PID and the port must be free.
+    start = stop_leftover_app again (nothing of the old version may hold the port), then `schtasks /Run`.
     The live app is killed WITHOUT /T: /T would also close every Chrome window it opened (mailbox, store search,
     open store windows). kill_tree (with /T) is only for the throwaway self-test app."""
 
-    def __init__(self, task: str = WINDOWS_TASK, runner=run_cmd, free_wait: float = 10):
-        self.task, self.runner, self.free_wait = task, runner, free_wait
+    STOP_TIMEOUT = 90
+
+    def __init__(self, task: str = WINDOWS_TASK, runner=run_cmd, free_wait: float = 10,
+                 layout: Optional["Layout"] = None, log: Callable = lambda *_a, **_k: None):
+        self.task, self.runner, self.free_wait, self.layout, self.log = task, runner, free_wait, layout, log
 
     def describe(self) -> str:
         return f"scheduled task {self.task}"
 
-    def stop(self, port: int) -> None:
-        self.runner(["schtasks", "/End", "/TN", self.task], timeout=60)
-        if wait_port_free(port, self.free_wait):
+    def _launcher_stop(self) -> None:
+        lay = self.layout
+        if lay is None:
             return
-        out = self.runner(["netstat", "-ano", "-p", "TCP"], timeout=30)
-        for line in (out.stdout or "").splitlines():
-            parts = line.split()
-            if len(parts) >= 5 and parts[1].endswith(f":{port}") and parts[3].upper() == "LISTENING":
-                self.runner(["taskkill", "/PID", parts[4], "/F"], timeout=30)  # no /T: keep its Chrome windows
+        python, launcher = lay.home / "launcher-venv" / "Scripts" / "python.exe", lay.home / "launcher.py"
+        if not (python.is_file() and launcher.is_file()):
+            return
+        env = _clean_env({"SCALEFOX_HOME": str(lay.home), "SCALEFOX_DATA_DIR": str(lay.data),
+                          "SCALEFOX_PORT": str(lay.port)})
+        try:
+            self.runner([str(python), str(launcher), "--stop"], timeout=self.STOP_TIMEOUT, cwd=str(lay.home),
+                        env=env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.log(f"launcher.py --stop did not finish ({exc}); ending the task instead", "WARNING")
+
+    def _leftovers(self, port: int) -> bool:
+        lay = self.layout
+        return stop_leftover_app(port, self.runner, home=lay.home if lay else None, data=lay.data if lay else None,
+                                 free_wait=self.free_wait, log=self.log)
+
+    def stop(self, port: int) -> None:
+        self._launcher_stop()
+        self.runner(["schtasks", "/End", "/TN", self.task], timeout=60)
+        if not self._leftovers(port):
+            raise UpdateError("restart", f"port {port} is still in use after stopping Scalefox: another program "
+                                         "holds it, or the old app could not be stopped (details in update.log)")
 
     def start(self) -> None:
+        if self.layout is not None and not self._leftovers(self.layout.port):
+            raise UpdateError("restart", f"port {self.layout.port} is still in use by another program; "
+                                         "Scalefox cannot start there")
         out = self.runner(["schtasks", "/Run", "/TN", self.task], timeout=60)
         if out.returncode != 0:
             raise UpdateError("restart", f"schtasks could not start {self.task}: {_tail(out.stderr or out.stdout)}")
@@ -925,8 +1097,9 @@ class DirectLauncherRestarter:
 
     STOP_TIMEOUT = 90  # launcher --stop waits up to 30 s for the launcher, then 5 s + 15 s grace for the app
 
-    def __init__(self, layout: Layout, runner=run_cmd, popen=subprocess.Popen):
-        self.layout, self.runner, self.popen = layout, runner, popen
+    def __init__(self, layout: Layout, runner=run_cmd, popen=subprocess.Popen,
+                 log: Callable = lambda *_a, **_k: None):
+        self.layout, self.runner, self.popen, self.log = layout, runner, popen, log
         self._started: List = []  # launchers we started: kept so they are reaped (poll) once stopped, not zombies
 
     def describe(self) -> str:
@@ -970,6 +1143,11 @@ class DirectLauncherRestarter:
         if out.returncode != 0:
             raise UpdateError("restart", "launcher.py --stop reports that Scalefox is still running: "
                                          f"{_tail(out.stdout or out.stderr, 3)}")
+        if self.layout.windows and not stop_leftover_app(port, self.runner, home=self.layout.home,
+                                                         data=self.layout.data, log=self.log):
+            # an app whose launcher was killed (not stopped) may still hold the port; a foreign one is never killed
+            raise UpdateError("restart", f"port {port} is still in use after stopping Scalefox: another program "
+                                         "holds it, or the old app could not be stopped (details in update.log)")
 
     def start(self) -> None:
         python = self.python(windowed=True)
@@ -1013,11 +1191,13 @@ def autostart_installed(layout: Layout, runner=run_cmd) -> bool:
         return False
 
 
-def default_restarter(layout: Layout, runner=run_cmd):
+def default_restarter(layout: Layout, runner=run_cmd, log: Callable = lambda *_a, **_k: None):
     """Autostart entry if there is one, else restart launcher.py directly (DirectLauncherRestarter)."""
     if not autostart_installed(layout, runner):
-        return DirectLauncherRestarter(layout, runner=runner)
-    return TaskSchedulerRestarter(runner=runner) if layout.windows else LaunchAgentRestarter(runner=runner)
+        return DirectLauncherRestarter(layout, runner=runner, log=log)
+    if layout.windows:
+        return TaskSchedulerRestarter(runner=runner, layout=layout, log=log)
+    return LaunchAgentRestarter(runner=runner, layout=layout, log=log)
 
 
 # ------------------------------------------------------------------------------------------ data backup
@@ -1139,6 +1319,8 @@ def _sqlite_backup_copy(src: Path, dst: Path) -> Tuple[int, str]:
                 if side == "-wal" and extra.stat().st_size:
                     raise sqlite3.Error("the copy still has a non-empty -wal file")
                 extra.unlink()
+        with contextlib.suppress(OSError):  # the copy is a new file (umask, e.g. 0644): give it the source's mode
+            shutil.copymode(str(src), str(tmp))
         os.replace(str(tmp), str(dst))
     except (sqlite3.Error, OSError) as exc:
         with contextlib.suppress(OSError):
@@ -1192,7 +1374,8 @@ def make_backup(layout: Layout, from_tag: Optional[str], to_tag: Optional[str], 
                 continue  # its database is copied consistently through the backup API (WAL content included)
             copy = _sqlite_backup_copy if rel in live_dbs else _stable_copy
             size, digest = copy(layout.data / rel, staging / "data" / rel)
-            entries.append({"path": rel, "size": size, "sha256": digest})
+            entries.append({"path": rel, "size": size, "sha256": digest,
+                            "mode": stat.S_IMODE((layout.data / rel).stat().st_mode)})  # restored as it was
             total += size
         manifest = {"created_by": BACKUP_MARK, "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "from_version": from_tag, "to_version": to_tag, "data_root": str(layout.data),
@@ -1265,6 +1448,8 @@ def restore_backup(layout: Layout, backup: Path, log: Callable) -> dict:
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(f".{dst.name}.restore-{os.getpid()}")
         shutil.copy2(str(backup / "data" / rel), str(tmp))
+        if isinstance(e.get("mode"), int) and not layout.windows:  # e.g. a 0600 database stays 0600
+            os.chmod(str(tmp), e["mode"])
         _retry_os(os.replace, str(tmp), str(dst))
         restored.append(rel)
     for rel, e in wanted.items():
@@ -1323,7 +1508,7 @@ class Updater:
     @property
     def restarter(self):
         if self._restarter is None:
-            self._restarter = default_restarter(self.layout)
+            self._restarter = default_restarter(self.layout, log=self.log)
         return self._restarter
 
     # ---------------------------------------------------------------- progress / status file
@@ -1834,6 +2019,18 @@ def spawn_detached_update(args: Optional[List[str]] = None, python: Optional[str
 
 
 # ------------------------------------------------------------------------------------------------- CLI
+def safe_stdio() -> None:
+    """= installer/launcher.py safe_stdio. A Windows console / pipe without UTF-8 uses the ANSI code page (cp1252,
+    cp437), which cannot encode uv's '╰─▶' or a non-Latin folder name: the release gate's run 27 Dec crashed the
+    updater at its final print (UnicodeEncodeError) after a correctly refused update. Keep the stream's encoding
+    (UTF-8 stays UTF-8), escape only what it cannot encode (\\uXXXX); the log file is always full UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_BROKEN, EXIT_CHECK = 0, 1, 2, 3, 4
 
 
@@ -1851,6 +2048,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
     ap.add_argument("--quiet", action="store_true", help="do not echo log lines to stderr")
     a = ap.parse_args(argv)
+    safe_stdio()
 
     def show(obj: dict, line: str) -> None:
         print(json.dumps(obj, indent=1) if a.json else line)
