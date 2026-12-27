@@ -27,6 +27,7 @@ TMP_ROOT = Path(os.environ.get("SCALEFOX_TEST_TMP") or (UPDATER_DIR.parent.paren
 REPO_DIR = TMP_ROOT / "repo with space"
 TOKEN = "test-token-7f3a"
 FORBIDDEN_PORT = 5077  # the owner's live app: never used by tests
+IS_WIN = os.name == "nt"
 
 TAGS = [("v1.0.0", "ok"), ("v1.0.1", "ok"), ("v1.1.0", "ok"),
         ("v1.2.0-broken", "broken"), ("v1.3.0-livefail", "livefail"),
@@ -164,8 +165,46 @@ def build_repo(path: Path = REPO_DIR) -> Path:
     return path
 
 
+def make_venv_python(venv_dir: Path, python_path: Path) -> None:
+    """A python at `python_path` that runs this interpreter. POSIX: a tiny sh wrapper (fast). Windows: a real
+    stdlib venv (`python -m venv --without-pip`), because a #!/bin/sh file cannot run there (WinError 193); it
+    also gives the pythonw.exe the launcher needs."""
+    if IS_WIN:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv_dir)], check=True,
+                       capture_output=True, timeout=300)
+        if not python_path.exists():
+            raise AssertionError(f"venv made no {python_path}")
+        return
+    python_path.parent.mkdir(parents=True, exist_ok=True)
+    python_path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python_path.chmod(0o755)
+
+
+def load_launcher():
+    """installer/launcher.py imported read-only (None if that folder is not there): pid / command-line helpers."""
+    src = UPDATER_DIR.parent / "installer" / "launcher.py"
+    if not src.exists():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scalefox_launcher_for_updater_tests", str(src))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def pid_alive(pid: int) -> bool:
+    """Never os.kill(pid, 0) on Windows: that TERMINATES the process."""
+    if IS_WIN:
+        return bool(load_launcher().pid_alive(pid))
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 class FakeInstaller:
-    """Stands in for uv: makes <venv>/bin/python (or Scripts/python.exe) a wrapper around this interpreter."""
+    """Stands in for uv: makes <venv>/bin/python (or Scripts/python.exe) run this interpreter."""
 
     def __init__(self, fail_for=()):
         self.fail_for, self.calls = set(fail_for), []
@@ -174,9 +213,7 @@ class FakeInstaller:
         self.calls.append((Path(venv_dir).name, Path(lock_file).name))
         if Path(venv_dir).name[len("venv-"):] in self.fail_for:
             raise update.UpdateError("install", "fake installer failure")
-        python_path.parent.mkdir(parents=True, exist_ok=True)
-        python_path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-        python_path.chmod(0o755)
+        make_venv_python(Path(venv_dir), Path(python_path))
 
 
 class FakeLauncher:
@@ -259,7 +296,7 @@ def tearDownModule():  # noqa: N802
 
 
 class UpdaterTestCase(unittest.TestCase):
-    windows = False
+    windows = IS_WIN  # the real layout of this OS (WindowsLayoutTests forces True to run the Windows paths on a Mac)
 
     def setUp(self):
         TMP_ROOT.mkdir(parents=True, exist_ok=True)

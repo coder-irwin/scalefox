@@ -37,6 +37,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -530,7 +531,8 @@ class LocalGitSource:
 
     def _git(self, *args, binary=False) -> bytes:
         try:
-            out = subprocess.run(["git", "-C", self.path, *args], capture_output=True, timeout=300)
+            out = subprocess.run(["git", "-C", self.path, *args], capture_output=True, timeout=300,
+                                 **_no_window_kw())
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise UpdateError("check", f"git failed: {exc}") from exc
         if out.returncode != 0:
@@ -584,9 +586,24 @@ def uv_env(install_root, base: Optional[Dict[str, str]] = None) -> Dict[str, str
     return env
 
 
+# 27 Dec 2026 (Windows audit P1-1): the in-app updater runs DETACHED (no console), so every console child (uv, git,
+# the self-test `python -m unittest` and server, schtasks, netstat, taskkill) would open its own visible console
+# window - and closing one aborted the update. CREATE_NO_WINDOW gives them a hidden console instead.
+CREATE_NO_WINDOW = 0x08000000
+
+
+def no_window_flags(flags: int = 0) -> int:
+    return flags | CREATE_NO_WINDOW if os.name == "nt" else flags
+
+
+def _no_window_kw() -> Dict[str, int]:
+    return {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 def run_cmd(cmd: List[str], timeout: int = 600, cwd=None, env=None) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout, cwd=str(cwd) if cwd else None, env=env)
+                          errors="replace", timeout=timeout, cwd=str(cwd) if cwd else None, env=env,
+                          **_no_window_kw())
 
 
 def _tail(text: str, lines: int = 12) -> str:
@@ -607,7 +624,7 @@ def _check_run(step: str, what: str, cmd: List[str], timeout: int, cwd=None, env
 
 def _popen_group(cmd, **kw) -> subprocess.Popen:
     if os.name == "nt":
-        kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+        kw["creationflags"] = no_window_flags(kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP)
     else:
         kw["start_new_session"] = True
     return subprocess.Popen([str(c) for c in cmd], **kw)
@@ -617,7 +634,7 @@ def kill_tree(proc: subprocess.Popen, timeout: float = 8) -> None:
     if proc.poll() is not None:
         return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, **_no_window_kw())
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout)
         return
@@ -1038,16 +1055,92 @@ def chrome_profile_list(layout: Layout) -> List[str]:
 
 
 def _stable_copy(src: Path, dst: Path, attempts: int = 5) -> Tuple[int, str]:
-    """Copy until source-before == copy == source-after (the app may be writing while we copy)."""
+    """Copy until source-before == copy == source-after (the app may be writing while we copy). A file another
+    program holds (Windows sharing violation, antivirus scan) is retried, then reported as a backup error."""
     dst.parent.mkdir(parents=True, exist_ok=True)
+    last_error: Optional[OSError] = None
     for _ in range(attempts):
-        before = _sha256(src)
-        shutil.copy2(str(src), str(dst))
-        copied = _sha256(dst)
-        if before == copied == _sha256(src):
-            return copied
+        try:
+            before = _sha256(src)
+            shutil.copy2(str(src), str(dst))
+            copied = _sha256(dst)
+            if before == copied == _sha256(src):
+                return copied
+        except OSError as exc:
+            last_error = exc
         time.sleep(0.3)
+    if last_error is not None:
+        raise UpdateError("backup", f"{src.name} could not be read for the backup ({last_error}); "
+                                    "try again when the app is idle")
     raise UpdateError("backup", f"{src.name} kept changing while it was being copied; try again when the app is idle")
+
+
+# 27 Dec 2026 (Windows audit P1-9): the app's database runs in WAL mode. While it is open, recent writes live in
+# <db>-wal and Windows locks byte ranges of <db>-shm, so a raw copy of the three files could fail (WinError 33) and
+# the copies were not consistent with each other. Such a database is copied with SQLite's online backup API into ONE
+# self-contained file; its -wal / -shm are not copied (on restore, the current ones are moved aside with the rest).
+SQLITE_SIDECARS = ("-wal", "-shm")
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def _is_sqlite(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(16) == _SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def live_sqlite_files(root: Path, files: List[str]) -> List[str]:
+    """Databases among `files` (relative paths) that have a -wal or -shm next to them, i.e. are or were open."""
+    present = set(files)
+    return sorted(rel for rel in files if any(rel + s in present for s in SQLITE_SIDECARS) and _is_sqlite(root / rel))
+
+
+def _sqlite_backup_copy(src: Path, dst: Path) -> Tuple[int, str]:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".sqlite-backup")
+    for leftover in (tmp, *(tmp.with_name(tmp.name + s) for s in SQLITE_SIDECARS + ("-journal",))):
+        with contextlib.suppress(FileNotFoundError):
+            leftover.unlink()
+    try:
+        source = sqlite3.connect(str(src), timeout=15)
+        try:
+            target = sqlite3.connect(str(tmp))
+            try:
+                source.backup(target)
+                mode = target.execute("PRAGMA journal_mode=DELETE").fetchone()  # one file; the app sets WAL again
+                target.commit()
+            finally:
+                target.close()
+        finally:
+            source.close()
+        if not mode or str(mode[0]).lower() != "delete":
+            raise sqlite3.Error(f"the copy stayed in journal mode {mode!r}")
+        # some SQLite builds (macOS) leave an empty -shm index behind; a -wal with content would be data
+        for side in SQLITE_SIDECARS + ("-journal",):
+            extra = tmp.with_name(tmp.name + side)
+            if extra.exists():
+                if side == "-wal" and extra.stat().st_size:
+                    raise sqlite3.Error("the copy still has a non-empty -wal file")
+                extra.unlink()
+        os.replace(str(tmp), str(dst))
+    except (sqlite3.Error, OSError) as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise UpdateError("backup", f"{src.name}: database backup failed ({exc}); try again when the app is idle")
+    return _sha256(dst)
+
+
+def _retry_os(fn: Callable, *args, attempts: int = 10, delay: float = 0.2):
+    """Windows: a file held for a moment by antivirus / the search indexer gives PermissionError; retry ~2 s."""
+    for i in range(attempts):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if os.name != "nt" or i == attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 def backup_dirs(layout: Layout) -> List[Path]:
@@ -1075,17 +1168,23 @@ def make_backup(layout: Layout, from_tag: Optional[str], to_tag: Optional[str], 
     shutil.rmtree(str(staging), ignore_errors=True)
     (staging / "data").mkdir(parents=True)
     files, skipped = _data_files(layout)
+    live_dbs = live_sqlite_files(layout.data, files)
+    sidecars = sorted(db + s for db in live_dbs for s in SQLITE_SIDECARS if db + s in set(files))
     entries, total = [], 0
     try:
         for rel in files:
-            size, digest = _stable_copy(layout.data / rel, staging / "data" / rel)
+            if rel in sidecars:
+                continue  # its database is copied consistently through the backup API (WAL content included)
+            copy = _sqlite_backup_copy if rel in live_dbs else _stable_copy
+            size, digest = copy(layout.data / rel, staging / "data" / rel)
             entries.append({"path": rel, "size": size, "sha256": digest})
             total += size
         manifest = {"created_by": BACKUP_MARK, "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "from_version": from_tag, "to_version": to_tag, "data_root": str(layout.data),
                     "excluded": list(BACKUP_EXCLUDE) + list(BACKUP_EXCLUDE_FILES), "file_count": len(entries),
                     "total_bytes": total,
-                    "files": entries, "skipped": skipped, "chrome_profiles": chrome_profile_list(layout)}
+                    "files": entries, "skipped": skipped, "chrome_profiles": chrome_profile_list(layout),
+                    "sqlite_backup_api": live_dbs, "sqlite_sidecars_not_copied": sidecars}
         _atomic_write(staging / "manifest.json", json.dumps(manifest, indent=1))
         verify_backup(staging)
         os.replace(str(staging), str(final))
@@ -1141,7 +1240,7 @@ def restore_backup(layout: Layout, backup: Path, log: Callable) -> dict:
         dst = quarantine / rel
         _guard_data_write(layout, dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
+        _retry_os(shutil.move, str(src), str(dst))
         moved.append(rel)
     for rel, e in wanted.items():
         dst = layout.data / rel
@@ -1151,7 +1250,7 @@ def restore_backup(layout: Layout, backup: Path, log: Callable) -> dict:
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(f".{dst.name}.restore-{os.getpid()}")
         shutil.copy2(str(backup / "data" / rel), str(tmp))
-        os.replace(str(tmp), str(dst))
+        _retry_os(os.replace, str(tmp), str(dst))
         restored.append(rel)
     for rel, e in wanted.items():
         if _sha256(layout.data / rel) != (e["size"], e["sha256"]):
@@ -1351,7 +1450,8 @@ class Updater:
         return _clean_env({"SALEFOX_DATA_DIR": str(data_dir), "SCALEFOX_DATA_DIR": str(data_dir),
                            "SALEFOX_TOKEN_FILE": str(data_dir / "api_token"), "PORT": str(port),
                            "SCALEFOX_PORT": str(port), "HOST": "127.0.0.1", "SALEFOX_SERVER": "waitress",
-                           "SCALEFOX_SELFTEST": "1", "PYTHONDONTWRITEBYTECODE": "1"})
+                           "SCALEFOX_SELFTEST": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                           "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})  # as launcher.py gives the app
 
     def self_test(self, tag: str, python: Path, backup: Optional[Path]) -> None:
         release = self.layout.release_dir(tag)

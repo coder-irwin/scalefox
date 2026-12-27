@@ -20,6 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import (REPO_DIR, TMP_ROOT, TOKEN, UPDATER_DIR, FakeInstaller, UpdaterTestCase, setUpModule,  # noqa: F401
                      snapshot, tearDownModule, update)
+from helpers import IS_WIN, load_launcher, make_venv_python, pid_alive  # noqa: E402
 
 
 class CheckTests(UpdaterTestCase):
@@ -66,8 +67,12 @@ class UpdateSuccessTests(UpdaterTestCase):
         self.assertEqual((res["from"], res["to"]), ("v1.0.0", "v1.1.0"))
         # switched
         self.assertEqual(self.layout.current_tag(), "v1.1.0")
-        self.assertTrue(self.layout.current_link.is_symlink())
-        self.assertEqual(os.readlink(str(self.layout.current_link)), os.path.join("releases", "v1.1.0"))
+        if self.layout.windows:
+            self.assertEqual(self.layout.current_txt.read_text().strip(), "v1.1.0")
+            self.assertFalse(os.path.lexists(str(self.layout.current_link)))
+        else:
+            self.assertTrue(self.layout.current_link.is_symlink())
+            self.assertEqual(os.readlink(str(self.layout.current_link)), os.path.join("releases", "v1.1.0"))
         self.assertEqual(self.layout.version_file.read_text().strip(), "v1.1.0")
         self.assertEqual(self.live_version(), (200, "v1.1.0"))
         self.assertEqual(json.loads(self.layout.state_file.read_text())["previous"], "v1.0.0")
@@ -442,7 +447,10 @@ class BackupTests(UpdaterTestCase):
     def test_symlinks_are_listed_not_followed(self):
         outside = self.tmp / "outside.txt"
         outside.write_text("secret elsewhere")
-        os.symlink(str(outside), str(self.data / "link.txt"))
+        try:
+            os.symlink(str(outside), str(self.data / "link.txt"))
+        except OSError as exc:  # Windows without the symlink right (not admin, no developer mode)
+            self.skipTest(f"cannot create a symlink here: {exc}")
         b = update.make_backup(self.layout, None, None, self.log)
         man = json.loads((b / "manifest.json").read_text())
         self.assertIn("link.txt", man["skipped"])
@@ -458,6 +466,117 @@ class BackupTests(UpdaterTestCase):
         update._guard_data_write(self.layout, self.home / "releases" / "x")
         with self.assertRaises(update.UpdateError):
             update.Layout(self.data / "inner", self.data, self.port)
+
+
+class LiveSqliteBackupTests(UpdaterTestCase):
+    """Windows audit P1-9: an open WAL database (recent rows only in <db>-wal, -shm locked on Windows) is backed up
+    with the sqlite3 backup API into one consistent file; its -wal / -shm are not copied."""
+
+    def log(self, *_a, **_k):
+        pass
+
+    def open_live_db(self):
+        db = self.data / "db" / "live.sqlite3"
+        con = sqlite3.connect(str(db))
+        self.addCleanup(con.close)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")  # keep the rows in the -wal file, like a busy app
+        con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+        con.executemany("INSERT INTO t (v) VALUES (?)", [(f"row {i}",) for i in range(50)])
+        con.commit()
+        self.assertTrue((self.data / "db" / "live.sqlite3-wal").exists())
+        self.assertTrue((self.data / "db" / "live.sqlite3-shm").exists())
+        return db, con
+
+    def rows(self, path):
+        con = sqlite3.connect(str(path))
+        try:
+            return con.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+        finally:
+            con.close()
+
+    def test_open_wal_database_is_backed_up_consistently(self):
+        db, con = self.open_live_db()
+        b = update.make_backup(self.layout, "v1.0.0", "v1.1.0", self.log)
+        man = json.loads((b / "manifest.json").read_text())
+        self.assertEqual(man["sqlite_backup_api"], ["db/live.sqlite3"])
+        self.assertEqual(man["sqlite_sidecars_not_copied"], ["db/live.sqlite3-shm", "db/live.sqlite3-wal"])
+        copied = b / "data" / "db" / "live.sqlite3"
+        self.assertFalse((b / "data" / "db" / "live.sqlite3-wal").exists())
+        self.assertFalse((b / "data" / "db" / "live.sqlite3-shm").exists())
+        self.assertEqual(update.verify_backup(b)[0], man["file_count"])
+        # a quiet database without -wal/-shm is still a plain byte copy
+        self.assertIn("db/salefox.sqlite3", [e["path"] for e in man["files"]])
+        self.assertEqual(self.rows(copied), 50)  # rows that only lived in the -wal are in the backup
+        self.assertEqual(sorted(p.name for p in copied.parent.iterdir() if p.name.startswith("live")),
+                         ["live.sqlite3"], "one self-contained file, no sidecars left in the backup")
+
+        # the failed version damages the db; restore brings the backup back and moves the sidecars aside
+        con.execute("DELETE FROM t")
+        con.commit()
+        con.close()
+        info = update.restore_backup(self.layout, b, self.log)
+        self.assertIn("db/live.sqlite3", info["restored"])
+        self.assertEqual(self.rows(db), 50)
+
+    def test_unreadable_file_is_a_backup_error_not_a_crash(self):
+        with mock.patch.object(update.shutil, "copy2", side_effect=PermissionError(13, "sharing violation")), \
+                mock.patch.object(update.time, "sleep"):
+            with self.assertRaises(update.UpdateError) as cm:
+                update.make_backup(self.layout, None, None, self.log)
+        self.assertEqual(cm.exception.step, "backup")
+        self.assertIn("could not be read", cm.exception.reason)
+        self.assertEqual(update.backup_dirs(self.layout), [])
+
+    def test_restore_retries_a_briefly_held_file_on_windows(self):
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError(32, "being used by another process")
+            return "ok"
+
+        with mock.patch.object(update.os, "name", "nt"), mock.patch.object(update.time, "sleep"):
+            self.assertEqual(update._retry_os(flaky, "a", "b"), "ok")
+        self.assertEqual(len(calls), 3)
+        with mock.patch.object(update.os, "name", "posix"):
+            with self.assertRaises(PermissionError):
+                update._retry_os(lambda: (_ for _ in ()).throw(PermissionError(13, "x")))
+
+
+class NoConsoleWindowTests(unittest.TestCase):
+    """Windows audit P1-1: the detached in-app updater must not open console windows for its children."""
+
+    def test_children_get_create_no_window_on_windows(self):
+        with mock.patch.object(update.os, "name", "nt"), mock.patch.object(update.subprocess, "run") as run:
+            update.run_cmd(["schtasks", "/Query"])
+        self.assertEqual(run.call_args.kwargs["creationflags"], update.CREATE_NO_WINDOW)
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        with mock.patch.object(update.os, "name", "nt"), \
+                mock.patch.object(update.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True), \
+                mock.patch.object(update.subprocess, "Popen") as popen:
+            update._popen_group(["python", "app.py"])
+        self.assertEqual(popen.call_args.kwargs["creationflags"], 0x200 | update.CREATE_NO_WINDOW)
+        self.assertNotIn("start_new_session", popen.call_args.kwargs)
+        source = update.LocalGitSource(REPO_DIR)  # (made before os.name is faked: Path would turn Windows)
+        with mock.patch.object(update.os, "name", "nt"), mock.patch.object(update.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b"v1.0.0\n", b"")
+            source._git("tag")
+        self.assertEqual(run.call_args.kwargs["creationflags"], update.CREATE_NO_WINDOW)
+
+    def test_posix_children_are_unchanged(self):
+        with mock.patch.object(update.os, "name", "posix"), mock.patch.object(update.subprocess, "run") as run:
+            update.run_cmd(["true"])
+        self.assertNotIn("creationflags", run.call_args.kwargs)
+        self.assertEqual(update.no_window_flags(4), 4)
+
+    def test_selftest_env_is_utf8_like_the_app(self):
+        lay = update.Layout(Path(tempfile.gettempdir()) / "h", Path(tempfile.gettempdir()) / "d", 5299, windows=True)
+        up = update.Updater(layout=lay, source=update.LocalGitSource(REPO_DIR), installer=FakeInstaller(),
+                            restarter=mock.Mock())
+        env = up._app_env(lay.data, 5299)
+        self.assertEqual((env["PYTHONUTF8"], env["PYTHONIOENCODING"]), ("1", "utf-8"))
 
 
 class WindowsLayoutTests(UpdaterTestCase):
@@ -485,7 +604,8 @@ class WindowsLayoutTests(UpdaterTestCase):
         with mock.patch.object(update.os, "name", "nt"), \
                 mock.patch.object(update.subprocess, "run") as run:
             update.kill_tree(proc)
-        run.assert_called_once_with(["taskkill", "/PID", "777", "/T", "/F"], capture_output=True)
+        run.assert_called_once_with(["taskkill", "/PID", "777", "/T", "/F"], capture_output=True,
+                                    creationflags=update.CREATE_NO_WINDOW)
         proc.wait.assert_called()
 
     def test_windows_failed_health_switches_current_txt_back(self):
@@ -536,6 +656,7 @@ class WindowsLayoutTests(UpdaterTestCase):
 
 
 class MacRestarterTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "macOS launchctl domain uses os.getuid")
     def test_launch_agent_commands(self):
         calls = []
 
@@ -704,7 +825,7 @@ class GitHubSourceTests(unittest.TestCase):
 
     def test_placeholder_repo_and_network_errors(self):
         with self.assertRaises(update.UpdateError) as ctx:
-            update.GitHubSource(update.REPO).latest()
+            update.GitHubSource("OWNER/scalefox").latest()
         self.assertIn("not configured", ctx.exception.reason)
 
         def down(req, timeout=0):
@@ -765,7 +886,7 @@ class RealUvTests(UpdaterTestCase):
         self.assertTrue(res["ok"], res)
         res = self.updater(installer=inst).apply()
         self.assertTrue(res["ok"], res)
-        py = self.home / "venv-v1.1.0" / "bin" / "python"
+        py = self.layout.venv_python("v1.1.0")
         self.assertTrue((self.home / "venv-v1.1.0" / "pyvenv.cfg").exists())
         ver = subprocess.run([str(py), "-c", "import sys; print(sys.version_info[:2])"], capture_output=True, text=True)
         self.assertEqual(ver.stdout.strip(), "(3, 12)")
@@ -815,7 +936,6 @@ else:
 """
 
 
-@unittest.skipIf(os.name == "nt", "fake uv is a POSIX script")
 class UvEnvironmentTests(UpdaterTestCase):
     """The updater's uv calls use exactly the installer's uv environment and the install root's managed Python."""
 
@@ -854,6 +974,7 @@ class UvEnvironmentTests(UpdaterTestCase):
         self.assertEqual(update.uv_env(self.home), L.uv_env(self.home))
         self.assertEqual(update.UvInstaller().env(self.layout), L.uv_env(self.home))
 
+    @unittest.skipIf(os.name == "nt", "fake uv is a POSIX script (POSIX managed-Python layout)")
     def test_update_builds_venv_on_install_root_python_only(self):
         res = self.updater(installer=update.UvInstaller()).apply(target_tag="v1.0.0")
         self.assertTrue(res["ok"], res)
@@ -884,6 +1005,7 @@ class UvEnvironmentTests(UpdaterTestCase):
         self.assertEqual([c["args"][:2] for c in self.calls()],
                          [["python", "find"], ["venv", "--python"], ["pip", "install"]])
 
+    @unittest.skipIf(os.name == "nt", "fake uv is a POSIX script")
     def test_python_outside_install_root_is_refused(self):
         log = []
         with mock.patch.dict(os.environ, {"FAKE_UV_OFFER": sys.executable}):
@@ -1115,15 +1237,16 @@ class DirectLauncherRestarterTests(unittest.TestCase):
 
         mac, win = self.layout(), self.layout(windows=True)
         with mock.patch.dict(os.environ, {"SCALEFOX_LAUNCHAGENTS_DIR": str(agents)}):
-            # macOS, no plist: direct, launchctl never asked
-            self.assertIsInstance(update.default_restarter(mac, runner(0)), update.DirectLauncherRestarter)
-            self.assertEqual(calls, [])
-            (agents / "in.scalefox.user.plist").write_text("<plist/>")
-            self.assertIsInstance(update.default_restarter(mac, runner(0)), update.LaunchAgentRestarter)
-            self.assertEqual(calls[-1], ["launchctl", "print", f"gui/{os.getuid()}/in.scalefox.user"])
-            # plist present but not loaded in launchd (registration failed): direct
-            self.assertIsInstance(update.default_restarter(mac, runner(113)), update.DirectLauncherRestarter)
-            self.assertEqual(update.LaunchAgentRestarter().plist, agents / "in.scalefox.user.plist")
+            if os.name != "nt":  # the macOS part asks launchctl for gui/<uid> (os.getuid does not exist on Windows)
+                # macOS, no plist: direct, launchctl never asked
+                self.assertIsInstance(update.default_restarter(mac, runner(0)), update.DirectLauncherRestarter)
+                self.assertEqual(calls, [])
+                (agents / "in.scalefox.user.plist").write_text("<plist/>")
+                self.assertIsInstance(update.default_restarter(mac, runner(0)), update.LaunchAgentRestarter)
+                self.assertEqual(calls[-1], ["launchctl", "print", f"gui/{os.getuid()}/in.scalefox.user"])
+                # plist present but not loaded in launchd (registration failed): direct
+                self.assertIsInstance(update.default_restarter(mac, runner(113)), update.DirectLauncherRestarter)
+                self.assertEqual(update.LaunchAgentRestarter().plist, agents / "in.scalefox.user.plist")
         # Windows: install-state says autostart off -> direct without asking schtasks
         calls.clear()
         (win.home / "install-state.json").write_text(json.dumps({"autostart": None}))
@@ -1139,10 +1262,10 @@ class DirectLauncherRestarterTests(unittest.TestCase):
         self.assertFalse(update.autostart_installed(win, broken))
 
 
-@unittest.skipIf(os.name == "nt", "POSIX launcher wrapper")
 class DirectRestartWithRealLauncherTests(UpdaterTestCase):
     """--no-autostart: update, failed update (recovery) and rollback restart the REAL installer/launcher.py directly
-    (temp install root, stub app on a test port; no launchd, no scheduled task)."""
+    (temp install root, stub app on a test port; no launchd, no scheduled task). On Windows the launcher-venv is a
+    real stdlib venv, so this is WINDOWS_TEST_PLAN item 19 (pythonw launcher started detached, stopped by --stop)."""
 
     def setUp(self):
         super().setUp()
@@ -1151,10 +1274,8 @@ class DirectRestartWithRealLauncherTests(UpdaterTestCase):
             self.skipTest("installer/launcher.py not present")
         self.home.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(src), str(self.home / "launcher.py"))
-        py = self.home / "launcher-venv" / "bin" / "python"
-        py.parent.mkdir(parents=True)
-        py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-        py.chmod(0o755)
+        venv = self.home / "launcher-venv"
+        make_venv_python(venv, venv / ("Scripts/python.exe" if self.layout.windows else "bin/python"))
         env = mock.patch.dict(os.environ, {
             "SCALEFOX_KEEP_AWAKE": "0", "SCALEFOX_HEALTH_INTERVAL": "1", "SCALEFOX_HEALTH_TIMEOUT": "1",
             "SCALEFOX_HEALTH_FAILS": "2", "SCALEFOX_BACKOFF_BASE": "0.5", "SCALEFOX_BACKOFF_MAX": "2",
@@ -1167,9 +1288,15 @@ class DirectRestartWithRealLauncherTests(UpdaterTestCase):
     def _stop_everything(self):
         with contextlib.suppress(Exception):
             self.restarter.stop(self.port)
+        launcher = load_launcher()
         for name in ("launcher.pid", "app.pid"):
             with contextlib.suppress(Exception):
                 pid = int((self.data / "run" / name).read_text().strip())
+                if IS_WIN:  # only a process of THIS test (its command line names our temp folders / app.py)
+                    cmd = launcher.process_cmdline(pid) or ""
+                    if pid_alive(pid) and (str(self.home) in cmd or str(self.data) in cmd or "app.py" in cmd):
+                        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30)
+                    continue
                 cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True,
                                      text=True).stdout
                 if str(self.home) in cmd or str(self.data) in cmd or "app.py" in cmd:
@@ -1194,8 +1321,7 @@ class DirectRestartWithRealLauncherTests(UpdaterTestCase):
         self.assertEqual(self.live_version(), (200, "v1.1.0"))
         second = self.launcher_pid()
         self.assertNotEqual(first, second)  # the launcher itself was restarted
-        with self.assertRaises(OSError):
-            os.kill(first, 0)
+        self.assertFalse(pid_alive(first))
         # new version fails its live health: launcher stopped directly, switched back, data restored, old restarted
         res = self.up(live_health_timeout=8).apply(target_tag="v1.3.0-livefail")
         self.assertFalse(res["ok"], res)
