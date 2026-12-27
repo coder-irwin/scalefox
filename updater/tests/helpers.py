@@ -154,8 +154,26 @@ def git_env():
     return env
 
 
+def _force_rmtree(path: Path) -> None:
+    """rmtree that also removes READ-ONLY files: git marks its object files read-only, and on Windows a plain
+    rmtree(ignore_errors=True) then silently leaves the folder behind (CI run 52180174086: the next module's
+    build_repo hit FileExistsError on 'repo with space')."""
+    def clear_readonly(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(str(path), onexc=clear_readonly)
+    else:
+        shutil.rmtree(str(path), onerror=clear_readonly)
+
+
 def build_repo(path: Path = REPO_DIR) -> Path:
-    shutil.rmtree(str(path), ignore_errors=True)
+    _force_rmtree(path)
+    if path.exists():
+        raise RuntimeError(f"could not remove the old test repository {path} (a file is still in use?)")
     path.mkdir(parents=True)
     env = git_env()
 
@@ -304,7 +322,8 @@ def setUpModule():  # noqa: N802 - unittest hook, called from the test module
 
 
 def tearDownModule():  # noqa: N802
-    shutil.rmtree(str(TMP_ROOT), ignore_errors=True)
+    if TMP_ROOT.exists():
+        _force_rmtree(TMP_ROOT)
     try:
         TMP_ROOT.parent.rmdir()  # only if no other helper's tests left anything there
     except OSError:
