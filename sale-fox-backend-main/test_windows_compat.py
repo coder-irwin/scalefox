@@ -130,9 +130,12 @@ class RestrictToCurrentUserTests(unittest.TestCase):
                 self.assertFalse(oscompat.restrict_to_current_user(self.file))
 
     def test_posix_chmod_0600_and_no_subprocess(self):
-        with MAC, mock.patch.object(oscompat.subprocess, "run", side_effect=AssertionError("no icacls on POSIX")):
+        with MAC, mock.patch.object(oscompat.subprocess, "run", side_effect=AssertionError("no icacls on POSIX")), \
+                mock.patch.object(oscompat.os, "chmod", wraps=os.chmod) as chmod:
             self.assertTrue(oscompat.restrict_to_current_user(self.file))
-        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        chmod.assert_called_once_with(str(self.file), 0o600)
+        if os.name != "nt":  # on a Windows host os.chmod only sets the read-only flag: no POSIX mode bits to read back
+            self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
 
     def test_missing_file_is_false(self):
         with WIN, mock.patch.object(oscompat.subprocess, "run", side_effect=AssertionError("nothing to protect")):

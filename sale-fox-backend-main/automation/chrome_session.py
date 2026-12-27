@@ -19,6 +19,7 @@ import json
 import logging
 import ntpath
 import os
+import posixpath
 import re
 import signal
 import socket
@@ -707,7 +708,7 @@ def chrome_candidates(system: Optional[str] = None, env: Optional[dict] = None, 
         app = "Google Chrome.app/Contents/MacOS/Google Chrome"
         out += [f"/Applications/{app}"]
         if env.get("HOME"):
-            out.append(str(Path(env["HOME"]) / "Applications" / app))
+            out.append(posixpath.join(env["HOME"], "Applications", app))  # POSIX path on any host (tests on Windows)
     elif system == "Windows":
         for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA", "PROGRAMW6432"):
             base = env.get(var)

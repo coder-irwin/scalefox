@@ -151,6 +151,9 @@ class ChromeDiscoveryTests(unittest.TestCase):
         self.assertEqual(self.cs.find_chrome_binary("Windows", env, exists=lambda c: c == local), local)
 
     def test_linux(self):
+        if os.name == "nt":  # shutil.which on Windows only finds names with a PATHEXT extension (.exe ...)
+            self.assertIn("/usr/bin/google-chrome", self.cs.chrome_candidates("Linux", {"PATH": ""}))
+            self.skipTest("PATH lookup of an extension-less Linux binary is POSIX-only")
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / "google-chrome-stable"
             exe.write_text("#!/bin/sh\n")

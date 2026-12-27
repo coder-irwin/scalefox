@@ -85,15 +85,21 @@ class RelianceSearchLaunchTests(unittest.TestCase):
                 mock.patch("subprocess.Popen") as popen, mock.patch.object(rs.time, "sleep"), \
                 mock.patch("selenium.webdriver.Chrome", side_effect=RuntimeError("no browser in tests")):
             self.assertEqual(s.scrape_via_checkout_browser("vivo"), [])
-        popen.assert_called_once()
-        cmd = popen.call_args.args[0]
+        # on Windows chrome_session lists processes through PowerShell (subprocess.run -> Popen): count Chrome launches
+        launches = [c for c in popen.call_args_list
+                    if c.args and isinstance(c.args[0], (list, tuple)) and any("--user-data-dir=" in str(a) for a in c.args[0])]
+        self.assertEqual(len(launches), 1, popen.call_args_list)
+        cmd = launches[0].args[0]
         for flag in FLAGS + ("--headless=new", "--window-size=1440,1000", "--no-first-run",
                              f"--remote-debugging-port={chrome_session.debug_port('reliance-digital', 1)}"):
             self.assertIn(flag, cmd)
         self.assertIn(f"--user-data-dir={profile}", cmd)
         self.assertTrue(any(a.startswith("--user-agent=") for a in cmd))
         self.assertEqual(cmd[-1], rs.BASE_URL)
-        self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
+        # detached from this server: start_new_session on macOS / Linux, DETACHED_PROCESS | new group on Windows
+        detached = chrome_session.oscompat.detached_kwargs()
+        self.assertTrue(detached)
+        self.assertEqual({k: launches[0].kwargs.get(k) for k in detached}, detached)
 
 
 # ---------------------------------------------------------------- 1b. guard: no plain Chrome on a store profile
@@ -138,7 +144,7 @@ def chrome_launches(root: Path):
             if "user-data-dir" not in text and "launch_profile_cmd" not in text:
                 continue
             kind = "mailbox" if "mailbox" in (text + scope_src).lower() else "store"
-            found.append((str(rel), node.lineno, kind, text))
+            found.append((rel.as_posix(), node.lineno, kind, text))
     return found
 
 
