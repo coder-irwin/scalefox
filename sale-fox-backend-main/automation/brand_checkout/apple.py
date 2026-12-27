@@ -80,6 +80,22 @@ return [...document.querySelectorAll('[data-autom=bag-item-name]')].map(n => {
 });"""
 
 
+# 28 Dec 2026 (H9 F14): "Your bag total is ₹79,900.00." - the amount without the sentence's full stop, and totals
+# compared as numbers (₹79,900.00 == ₹79900.00 == ₹79,900).
+BAG_TOTAL_RX = re.compile(r"Your bag total is\s*(₹\s?\d[\d,]*(?:\.\d+)?)")
+
+
+def _amount(text: Any) -> Optional[float]:
+    """'₹79,900.00.' -> 79900.0; None when there is no number."""
+    m = re.search(r"\d[\d,]*(?:\.\d+)?", str(text or ""))
+    if not m:
+        return None
+    try:
+        return float(m.group(0).replace(",", ""))
+    except ValueError:
+        return None
+
+
 def _norm(s: Any) -> str:
     s = str(s or "").lower().replace("apple ", " ")
     return re.sub(r"[^a-z0-9]", "", s)
@@ -607,7 +623,7 @@ class AppleAdapter(BrandAdapter):
         if not seen:
             return self.result(step, PAGE_CHANGED, "Apple's bag shows neither items nor 'Your bag is empty'.")
         lines = self.lines()
-        total = re.search(r"Your bag total is\s*(₹[\d,.]+)", self.body_text())
+        total = BAG_TOTAL_RX.search(self.body_text())
         alert = self.bag_alert()
         self._bag_total = total.group(1) if total else ""
         return self.result(step, OK, (f"Bag: {len(lines)} line(s)" + (f", total {total.group(1)}" if total else "")
@@ -691,7 +707,7 @@ class AppleAdapter(BrandAdapter):
                                    quantity=total, lines=len(mine))
             if total == q:
                 self._qty = q
-                tot = re.search(r"Your bag total is\s*(₹[\d,.]+)", self.body_text())
+                tot = BAG_TOTAL_RX.search(self.body_text())
                 self._bag_total = tot.group(1) if tot else self._bag_total
                 return self.result(step, OK, f"{title}: {q} in the bag ({len(mine)} line(s)).", store_words=alert,
                                    quantity=total, lines=len(mine), max=mx, open_ended=open_ended)
@@ -1359,12 +1375,12 @@ class AppleAdapter(BrandAdapter):
         got_qty = sum(i["quantity"] for i in mine)
         if mine and got_qty != want_qty:
             bad.append(f"quantity: Apple shows {got_qty}, expected {want_qty}")
-        if self._bag_total and info.get("total") and info["total"] != self._bag_total:
+        page_total, bag_total = _amount(info.get("total")), _amount(self._bag_total)
+        if bag_total is not None and page_total is not None and abs(page_total - bag_total) > 0.005:
             bad.append(f"total: Apple shows {info['total']}, the bag said {self._bag_total}")
         want_max = self.req.get("max_total")
-        if want_max and info.get("total"):
-            amount = float(re.sub(r"[^\d.]", "", info["total"]) or 0)
-            if amount > float(want_max):
+        if want_max and page_total is not None:
+            if page_total > float(want_max):
                 bad.append(f"total {info['total']} is above the allowed {want_max}")
         if (self._gstin or "") != (info.get("gstin") or ""):
             bad.append(f"GSTIN: Apple shows '{info.get('gstin') or 'none'}', expected '{self._gstin or 'none'}'")

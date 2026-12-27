@@ -501,13 +501,41 @@ def list_cards() -> List[Dict[str, Any]]:
         out.append({"label": c.get("label", ""), "last4": number[-4:] if number else str(c.get("last4", ""))[-4:],
                     "name": c.get("name", ""), "expiry": c.get("expiry", "") if number else "",
                     "bank": c.get("bank", ""), "network": c.get("brand", ""), "emi": bool(c.get("emi")),
-                    "full_details": bool(number), "cvv_saved": bool(card_cvv(c))})
+                    "full_details": bool(number), "cvv_saved": bool(card_cvv(c)),
+                    "test_only": bool(card_test_notice(c)), "test_notice": card_test_notice(c)})
     return out
+
+
+# 28 Dec 2026 (H9 F6): the card networks' published test numbers (and a card whose name says "test card" / "dummy" /
+# "synthetic") are kept for test runs only: the order window never offers them (unified_automation._is_test_card, the
+# same rule). Account Setup now says so instead of showing them like a real card ("filled in by the app").
+NETWORK_TEST_NUMBERS = frozenset({"4111111111111111", "4012888888881881", "4222222222222", "5555555555554444",
+                                  "5105105105105100", "378282246310005", "371449635398431", "6011111111111117",
+                                  "3530111333300000"})
+_TEST_LABEL_RX = re.compile(r"\b(synthetic|dummy|test (?:card|number|only))\b", re.I)
+TEST_NUMBER_NOTICE = ("This is a published test card number: it is kept for test runs only and is not offered for "
+                      "real orders.")
+TEST_LABEL_NOTICE = ("This card's name marks it as a test card (\"test card\", \"dummy\" or \"synthetic\"): it is kept "
+                     "for test runs only and is not offered for real orders. Rename it if it is a real card.")
+
+
+def card_test_notice(card: Dict[str, Any]) -> str:
+    """Why the order window will not offer this card ('' = it is offered)."""
+    number = re.sub(r"\D", "", str(card.get("number") or ""))
+    if number in NETWORK_TEST_NUMBERS:
+        return TEST_NUMBER_NOTICE
+    if _TEST_LABEL_RX.search(str(card.get("label") or "")):
+        return TEST_LABEL_NOTICE
+    return ""
+
+
+def cards_test_notice(cards: List[Dict[str, Any]]) -> str:
+    return " ".join(f"Card ending {c['last4']}: {c['test_notice']}" for c in cards if c.get("test_notice"))
 
 
 def cvv_missing_notice(cards: List[Dict[str, Any]]) -> str:
     """A short note when a card the app can type has no CVV saved ('' when every such card has one)."""
-    missing = [c["last4"] for c in cards if c.get("full_details") and not c.get("cvv_saved")]
+    missing = [c["last4"] for c in cards if c.get("full_details") and not c.get("cvv_saved") and not c.get("test_only")]
     if not missing:
         return ""
     ends = ", ".join(missing)
@@ -556,7 +584,7 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
         os.environ["AUTOMATION_CARDS_FILE"] = str(CARDS_LOCAL)  # live now; load_saved_settings() sets it again on restart
     shown = list_cards()
     out: Dict[str, Any] = {"saved": len(clean), "cards": shown}
-    notice = cvv_missing_notice(shown)
+    notice = " ".join(n for n in (cards_test_notice(shown), cvv_missing_notice(shown)) if n)
     if notice:
         out["notice"] = notice
     return out

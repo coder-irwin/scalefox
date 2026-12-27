@@ -119,7 +119,9 @@ RULES = [
                                    r"advance (?:payment|online)", _I)),
     ("gst_not_accepted", re.compile(r"\bGST(?:IN)?\b[^.]{0,80}(?:not|no |did not|refused|needs|rejected|eligible)|"
                                     r"(?:no|not|did not accept|refused)[^.]{0,40}\bGST(?:IN)?\b|gst invoice form", _I)),
-    ("card_not_saved", re.compile(r"is not saved on this|could not enter the cvv|did not add the card|"
+    # 27 Dec 2026 (H9 F4): 'is not saved on this' alone also caught ADDRESS errors (vivo / Mi 'The chosen address is not
+    # saved on this vivo account'); anchored to the card like bulk_fill.CARD_NOT_SAVED
+    ("card_not_saved", re.compile(r"card ending (?:in )?\d{4} is not saved on this|could not enter the cvv|did not add the card|"
                                   r"did not open the bank page for the card ending|use this payment method stayed unavailable|"
                                   r"add-card popup|billing address, but use this address was not accepted", _I)),
     # the profile itself is not ready
@@ -129,6 +131,7 @@ RULES = [
     ("no_email", re.compile(r"asks for an email|needs an email|no (?:contact )?email|set this profile's email|"
                             r"email (?:is )?(?:missing|not set)", _I)),
     ("no_address", re.compile(r"does not show the chosen address|no saved (?:delivery )?address|no default address|"
+                              r"\baddress\b[^.]{0,80}?\bis not saved on this|"
                               r"delivery address could not be set|add-address form|address (?:is )?(?:missing|not set)|"
                               r"could not be switched to|order review does not show the chosen address", _I)),
     ("store_not_answering", re.compile(r"not answering|grey placeholders|cart page did not finish loading|"
@@ -157,6 +160,47 @@ _PRE_PAY_CODES = {"store_refused_stock", "not_deliverable", "quantity_limit", "c
                   "user_stopped", "upi_limit"}
 _BANK_REFUSED_CODES = {"insufficient_balance", "bank_declined", "card_not_enabled_online", "otp_wrong", "otp_expired",
                        "otp_not_received", "upi_expired", "upi_pin"}
+
+
+# 27 Dec 2026 (H9 F12): raw Selenium text ("Message: element not interactable\n  (Session info: chrome=...); For
+# documentation on this error, please visit: https://www.selenium.dev/...") reached bulk rows and the order window.
+# The person gets a plain sentence; the raw text stays in the app log only (logger.exception in the engine).
+_RAW_BROWSER_RE = re.compile(r"\(Session info:|selenium\.dev/documentation|selenium\.common\.exceptions|"
+                             r"^\s*Message:\s|\bStacktrace:\s*$", re.I | re.M)
+_RAW_START_RE = re.compile(r"(?:selenium\.common\.exceptions\.\w+:\s*)?Message:\s|\(Session info:|Stacktrace:", re.I)
+
+
+def raw_browser_error(text: Any) -> bool:
+    """The text is (or carries) a raw Selenium / chromedriver error."""
+    return bool(_RAW_BROWSER_RE.search(str(text or "")))
+
+
+def plain_browser_error(text: Any, store: Any = "", nothing_ordered: bool = True) -> str:
+    """A plain sentence for a raw Selenium error (other text is returned unchanged). `nothing_ordered`: add 'Nothing was
+    ordered; start again.' (only where the caller knows no final button was pressed; the engine's after-press rule
+    removes it again when one was)."""
+    raw = str(text or "")
+    if not raw_browser_error(raw):
+        return raw
+    lowered = raw.lower()
+    name = store_name(store)
+    if any(k in lowered for k in ("not interactable", "click intercepted", "not clickable", "element is not attached")):
+        what = "a button or box on the page could not be used (it was hidden or covered by something else)"
+    elif "no such element" in lowered or "unable to locate element" in lowered:
+        what = "a button or box the app expected was missing from the page"
+    elif "invalid element state" in lowered:
+        what = "a box on the page would not accept typing"
+    elif "javascript error" in lowered:
+        what = "the page's own script answered with an error"
+    else:
+        what = "the browser reported an unexpected problem on the page"
+    m = _RAW_START_RE.search(raw)
+    prefix = raw[:m.start()].strip().rstrip(":;,- ") if m else ""
+    page = f"The {name} page" if name != "the store" else "The store's page"
+    plain = f"{prefix}: {what}." if prefix and not raw_browser_error(prefix) else f"{page} did not respond as expected: {what}."
+    if nothing_ordered and "nothing was ordered" not in plain.lower():
+        plain += " Nothing was ordered; start again."
+    return plain
 
 
 def store_name(store: Any) -> str:

@@ -13,7 +13,8 @@ Events ("event" field):
 Every record goes through `redact_obj` (the single redaction function `redact` for every string) BEFORE it is written:
 no passwords, OTPs, full card numbers (Luhn 12-19 digits -> ****1234), CVV, UPI / ATM PIN, API tokens, cookies or
 Authorization headers; phones become 98******11, emails ab***@domain, street lines "[street hidden]" (the 6-digit PIN
-code is kept: it is needed to diagnose delivery problems). Amounts (₹ / Rs / INR) and store order IDs are never masked.
+code is kept: it is needed to diagnose delivery problems), GSTINs 07********1Z5. Amounts (₹ / Rs / INR) and store
+order IDs (also a number labelled as an order number / order id / orderNo, even when it passes Luhn) are never masked.
 
 Retention: files older than 30 days are deleted, then the oldest files until the folder is under 200 MB (on app start
 and once a day). A single day stops growing at 50 MB.
@@ -87,8 +88,11 @@ _OTP_REV_RE = re.compile(r"(?i)(?<![\d₹])(?<!\d[,.])(\d{4,8})(\s+(?:is|as)\s+(
 _NOT_OTP_BEFORE = re.compile(r"(?i)\b(pin|postal|zip|status|error|http|response|exit|return|area|country|product|item|"
                              r"hsn|sac|ifsc|swift|coupon|promo|offer|sku|model|order|bank|qr)\s*$")
 _CARD_RE = re.compile(r"(?<![\w*])(?:\d{12,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{4,5})(?![\w*])")
+# 28 Dec 2026 (H9 F11): also "orderNo" / "order_id" / "orderId" and a JSON or query value ('"order_id": "', 'order=')
 _ID_BEFORE = re.compile(r"(?i)\b(order|invoice|awb|tracking|shipment|consignment|imei|serial|utr|txn|transaction|"
-                        r"ref(?:erence)?|batch|request)\s*(?:id|no\.?|number|#)?\s*[:#=-]?\s*$")
+                        r"ref(?:erence)?|batch|request)[\s_-]*(?:id|no\.?|num(?:ber)?|#)?[\"']?\s*[:#=-]?\s*[\"']?\s*$")
+# 28 Dec 2026 (H9 F11): a GSTIN (15 chars: 2-digit state code, PAN, entity, Z, check) -> state code + last 3 kept
+_GSTIN_RE = re.compile(r"(?i)(?<![A-Z0-9])(\d{2})[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z([0-9A-Z])(?![A-Z0-9])")
 _EMAIL_RE = re.compile(r"(?<![\w.+-])([A-Za-z0-9._%+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
 _PHONE_RE = re.compile(r"(?<![\w*])((?:\+91|91|0)[\s-]?)?([6-9]\d{4})([\s-]?)(\d{5})(?![\w*])")
 _PIN_CODE_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
@@ -98,6 +102,8 @@ _STREET_WORDS = re.compile(r"(?i)\b(flat|house|h\.?\s?no|plot|floor|road|rd|stre
                            r"apts?|tower|colony|marg|layout|cross|society|villa|bldg|building|near|opp)\b")
 _STREET_INLINE_RE = re.compile(r"(?<![\w])((?:[^\n,'\":;]{1,60},\s*){1,8}[^\n,'\":;]{0,60}?)(?<!\d)([1-9]\d{5})(?!\d)")
 
+_ORDER_ID_KEYS = {"orderid", "orderno", "ordernumber", "ordernum", "order", "storeorderid", "orderids"}
+_ORDER_ID_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{5,29}")
 _SECRET_WORDS = {"password", "passwd", "pwd", "passcode", "secret", "token", "cookie", "cookies", "cvv", "cvv2", "cvc",
                  "cvc2", "csc",
                  "otp", "mpin", "csrf", "xsrf", "signature", "apikey", "authorization", "credential", "credentials",
@@ -152,6 +158,15 @@ def _luhn(digits: str) -> bool:
         total += d
         alt = not alt
     return total % 10 == 0
+
+
+def _mask_gstin(m: "re.Match") -> str:
+    g = m.group(0)
+    return g[:2] + "********" + g[-3:]
+
+
+def _is_order_id_key(key: str) -> bool:
+    return "".join(_key_words(key)) in _ORDER_ID_KEYS
 
 
 def _mask_email(m: "re.Match") -> str:
@@ -410,6 +425,7 @@ def _redact(s: str) -> str:
     s = _QUERY_SECRET_RE.sub(lambda m: m.group(1) + REDACTED, s)
     s = _redact_kv(s)
     s = _PROSE_PASSWORD_RE.sub(lambda m: m.group(1) + m.group(2) + REDACTED, s)
+    s = _GSTIN_RE.sub(_mask_gstin, s)
     # order IDs and amounts are kept as they are
     vault: List[str] = []
     s = _protect(s, _ORDER_ID_RE, vault)
@@ -517,6 +533,9 @@ def redact_obj(obj: Any, _depth: int = 0) -> Any:
                     address_record and "_".join(_key_words(key)) in ("label", "address_label", "title")
                     and v.strip().lower() not in _GENERIC_ADDRESS_LABELS)):
                 out[key] = v if v.startswith("[street hidden]") else _street(v)
+            elif _is_order_id_key(key) and (isinstance(v, int) and not isinstance(v, bool) or isinstance(v, str)
+                                            and _ORDER_ID_VALUE_RE.fullmatch(v.strip())):
+                out[key] = v  # 28 Dec 2026 (H9 F11): a store order number (Mi's pass Luhn) is not a card number
             elif _is_name_key(key) and isinstance(v, str) and v.strip():
                 out[key] = mask_name(redact(v))
             else:

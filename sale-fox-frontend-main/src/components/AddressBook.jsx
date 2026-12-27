@@ -6,7 +6,9 @@ import { pickDefaultAddress, readLast } from "../utils/orderUx";
 // The bot selects this address on the store account at checkout, or adds it through the store's own form when the
 // account does not have it, and checks it again on the final page.
 
-const EMPTY = { label: "", name: "", mobile: "", house: "", area: "", landmark: "", city: "", state: "", pincode: "", type: "Home" };
+const EMPTY = { label: "", name: "", mobile: "", house: "", floor: "", area: "", landmark: "", city: "", state: "", pincode: "", type: "Home" };
+// 28 Dec 2026 (H9 F10): optional floor (Samsung's form requires one); same rule as delivery_addresses.FLOOR_RX
+const FLOOR_RX = /^\s*(?:(?:floor|flr)\.?\s*(?:no\.?\s*)?)?(\d{1,3}|ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:st|nd|rd|th)?\s*(?:floor|flr)?\.?\s*$/i;
 
 async function api(path, options = {}) {
   const res = await fetch(`${UNIFIED_API_BASE}${path}`, {
@@ -30,6 +32,9 @@ export function addressProblems(a) {
   if ((a.city || "").trim().length < 2) out.city = "City";
   if (!a.state) out.state = "Choose the state";
   if (!/^[1-9]\d{5}$/.test(String(a.pincode || "").replace(/\D/g, ""))) out.pincode = "6-digit PIN code";
+  const floor = String(a.floor || "").trim();
+  const fm = floor ? FLOOR_RX.exec(floor) : null;
+  if (floor && (!fm || (/^\d+$/.test(fm[1]) && Number(fm[1]) > 100))) out.floor = "A number from 0 to 100 (e.g. 2 or 2nd) or Ground, or leave it empty";
   return out;
 }
 
@@ -89,6 +94,7 @@ export function AddressForm({ initial, states, onSaved, onCancel }) {
         {field("name", "Receiver's full name")}
         {field("mobile", "Mobile number", { inputMode: "numeric", placeholder: "10 digits" })}
         {field("house", "Flat / house no. / building", { placeholder: "e.g. Flat 4B, Green Towers" })}
+        {field("floor", "Floor (optional)", { placeholder: "e.g. 2nd or Ground (Samsung asks for it)", maxLength: 20 })}
         {field("area", "Area / street / sector", { placeholder: "e.g. Park Street, Sector 5" })}
         {field("landmark", "Landmark (optional)")}
         {field("city", "City")}

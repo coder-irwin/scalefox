@@ -640,6 +640,16 @@ class AutomationEngine:
                        "Nothing was ordered; start again (a bulk run retries this once by itself).")
         else:
             message = message.split("\nStacktrace:")[0].strip()
+            # 27 Dec 2026 (H9 F12): any other raw Selenium text ("Message: element not interactable (Session info:
+            # chrome=...)") becomes a plain sentence; the raw text is in the app log (logger.exception above)
+            try:
+                from selenium.common.exceptions import WebDriverException as _WDE
+            except Exception:  # noqa: BLE001
+                _WDE = ()
+            import outcomes as _outcomes
+            if (_WDE and isinstance(error, _WDE)) or _outcomes.raw_browser_error(message):
+                message = _outcomes.plain_browser_error(message if _outcomes.raw_browser_error(message)
+                                                        else f"Message: {message}", self.brand)
         message = self._after_final_press(error, message)
         cod_missing = ("cash on delivery" in message.lower() and any(
             k in message.lower() for k in ("did not show", "unavailable", "not available", "not offered")))
@@ -6950,7 +6960,13 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
             raise CheckoutRequestError("The chosen delivery address was not found; pick it again in the order window.")
     else:
         require_chosen_address(brand_key, data)
-    gst_number =normalize_gst(data.get("gst_number")) or profile.get("gst_number", "")
+    # 27 Dec 2026 (H9 F3): the order window's 'GST invoice: No GST invoice' (gst_number "", or gst_invoice: false) wins
+    # over a GSTIN saved on the profile; the profile's GSTIN is used only when the request says nothing about GST (API /
+    # scheduled callers) or asks for it explicitly (gst_invoice: true with no number).
+    gst_invoice = data.get("gst_invoice")
+    no_gst = gst_invoice is False or str(gst_invoice).strip().lower() in ("false", "0", "no", "off") or (
+        gst_invoice is None and "gst_number" in data and not str(data.get("gst_number") or "").strip())
+    gst_number = "" if no_gst else (normalize_gst(data.get("gst_number")) or profile.get("gst_number", ""))
     if gst_number and not is_valid_gst(gst_number):
         raise CheckoutRequestError(f"'{gst_number}' is not a valid 15-character GSTIN.")
     gst_business_name = (

@@ -615,7 +615,9 @@ export function CardsStep({ overview, reload }) {
             <CardImage card={c} small />
             <div style={{ flex: 1 }}><strong>{c.label || `Card ${c.last4}`}</strong> <span className="tag">{c.network || "Card"}</span><br />
               <small>•••• {c.last4}{c.name ? ` · ${c.name}` : ""}{c.expiry ? ` · exp ${c.expiry}` : ""}
-                {c.full_details ? " · filled in by the app" : " · only last 4 digits: works only where the store already has this card saved"}</small><br />
+                {c.test_only ? " · test runs only" : c.full_details ? " · filled in by the app" : " · only last 4 digits: works only where the store already has this card saved"}</small><br />
+              {/* 28 Dec 2026 (H9 F6): a published test number is never offered in the order window: say so here */}
+              {c.test_only && <><small data-testid="card-test-only" role="note" style={{ color: "#b45309", fontWeight: 600 }}>{c.test_notice}</small><br /></>}
               {c.cvv_saved ? <small data-testid="cvv-saved" style={{ color: "#15803d", fontWeight: 600 }}>CVV saved ✓</small>
                 : <small data-testid="cvv-missing" style={{ color: "#b45309", fontWeight: 600 }}>No CVV saved{c.full_details ? ": the store's page will wait for you to type it" : ""}</small>}
               {editCvv === i && (

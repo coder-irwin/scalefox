@@ -300,6 +300,23 @@ def _card_gone(engine, req: Dict[str, Any]) -> str:
             f"the Buy started). Nothing was ordered on profile {req.get('account')}; choose another card for it.")
 
 
+def record_unstarted(engine, batch: Dict[str, Any], index: int, account: Any, quantity: int, detail: str,
+                     payment_method: str = "") -> None:
+    """27 Dec 2026 (H9 F8): an order the app refused before opening the store (e.g. the chosen card was removed from
+    Account Setup after Buy) still gets its FAILED bulk row with the reason. Never raises."""
+    detail = str(detail or "")
+    try:
+        _save_job(batch)  # parent row first (bulk_items.job_id is a foreign key)
+        _ensure_items(batch, [{"_index": index, "account": account, "quantity": quantity}])
+        _set_item(batch["id"], index, status="FAILED", detail=detail[:500])
+    except Exception:  # noqa: BLE001
+        pass
+    batch.setdefault("results", []).append({
+        "index": index, "account": account, "quantity": quantity, "status": "not_started", "state": "FAILED",
+        "detail": detail, "time": _now(),
+        **outcome_fields(detail, "FAILED", payment_method or batch.get("payment_method") or "")})
+
+
 def _signed_out_detail(engine, req: Dict[str, Any], detail: str) -> str:
     """The order's detail, saying 'sign in again' when the profile was signed out during its checkout."""
     if not detail or not SIGNED_OUT_MID.search(detail) or "sign in again" in detail.lower():
@@ -664,6 +681,9 @@ def run_batch(
                     done.set()
                 notification = engine.state.get("notification") or {}
                 detail = notification.get("reason") or engine.state.get("error") or ""
+                # 27 Dec 2026 (H9 F12): never raw Selenium text on a bulk row / in the window (the engine already words
+                # its own failures; this catches any other path). No 'nothing was ordered' claim here: unknown.
+                detail = outcomes().plain_browser_error(detail, getattr(engine, "brand", ""), nothing_ordered=False)
                 state = _classify(engine, status, stop_event.is_set(), pause_event.is_set())
                 unpaid = _unpaid_detail(engine, detail) if state not in ("CONFIRMED", "SUBMITTED", "REHEARSED") else {}
                 detail = unpaid.get("detail", detail)
@@ -900,6 +920,19 @@ def run_batch(
                 if stop_event.is_set():
                     batch.update(status="stopped", message=f"Stopped by user during order {idx}.")
                     _cancel_rest(batch, order_reqs[position + 1:])
+                elif state == "REQUIRES_REVIEW" and unpaid and "may exist" not in (detail or "").lower():
+                    # 27 Dec 2026 (H9 F13): the store itself said its order exists UNPAID (vivo / OPPO / Mi, said in words
+                    # only, so _classify held it for review). The window said "may have been submitted ... My Orders
+                    # could not be read" while the row said "Unpaid order left on vivo"; and reading My Orders here could
+                    # take that unpaid order for a confirmed one. The sentence now says what the row says.
+                    got = unpaid.get("unpaid_store_order") or {}
+                    store = got.get("store") or getattr(engine, "brand", "") or "the store"
+                    oid = f" ({got['order_id']})" if got.get("order_id") else ""
+                    batch.update(status="requires_review", message=(
+                        f"Unpaid order left on {store}{oid} (order {idx}); nothing was paid and it closes by itself. "
+                        f"Check {store}'s My Orders (pay it there or let it lapse), then mark it on the Bulk panel. "
+                        "No further orders were placed."))
+                    _release_engine(engine, "error")
                 elif state == "REQUIRES_REVIEW":
                     # 16 Dec 2026 18:27 (Flow 1, Flipkart profile 4): the final step was reached but not confirmed; the
                     # whole batch stopped and the engine stayed 'awaiting_confirmation' (it even refused a cancel later).

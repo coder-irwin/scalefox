@@ -1275,3 +1275,32 @@
 .run-outcome-note { color: #cbd5e1; }
 /* 24 Dec 2026: Buy / Test switched off (e.g. OPPO UPI without a UPI ID) must look off */
 .btn-start-bot:disabled, .btn-start-bot:disabled:hover { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }
+/* 28 Dec 2026 (H9 F5): the order window's refusal / settings message (store switched off, card or bank missing, a
+   refused Buy) had no style: plain text glued to the window's bottom edge. Now a red bar, readable on the dark window. */
+.bulk-config-error {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 24px;
+  background: #3f1d24;
+  border-top: 2px solid #ef4444;
+  color: #fee2e2;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+.bulk-config-error::before {
+  content: "!";
+  flex: 0 0 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ef4444;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 22px;
+  text-align: center;
+}

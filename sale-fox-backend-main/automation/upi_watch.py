@@ -15,7 +15,7 @@ import re
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from selenium.webdriver.common.by import By
 
@@ -25,8 +25,53 @@ POLL_SECONDS = 2.5
 
 # Store order-success pages (Flipkart /orderresponse, Amazon /gp/buy/thankyou, JioMart / Reliance / Croma order-success
 # or order-confirmation pages). A URL alone is enough; failure wording on the same page wins over it.
-PAID_URL_RE = re.compile(r"thank-?you|order-?success|order-?confirm|orderresponse|order-?placed|payment-?success|"
-                         r"order-status\?(?:[^#]*&)?success=true\b", re.I)
+# 27 Dec 2026 (H9 dashboard E2E, F1, P1): these words were searched in the WHOLE address, query string included, so a bank
+# OTP page whose URL carried the store's return address ('?ret=...orderConfirmation...') was taken as paid before any
+# OTP was typed. Now only the PATH counts, and only on a store's own host (PAID_STORE_DOMAINS); a bank / gateway host
+# is never 'paid'. The JioMart / Reliance gateway return '/cart/order-status?success=true' is the one store rule that
+# reads the query, and only on the store's host.
+_PAID_PATH_RE = re.compile(r"thank-?you|order-?success|order-?confirm|orderresponse|order-?placed|payment-?success", re.I)
+_ORDER_STATUS_PATH_RE = re.compile(r"/order-status/?$", re.I)
+_SUCCESS_TRUE_RE = re.compile(r"(?:^|&)success=true(?:&|$)", re.I)
+# unified_automation.STORE_DOMAINS (every ordering store; test_h9_fix_a_paid_url keeps the two lists in step)
+PAID_STORE_DOMAINS = ("amazon.in", "apple.com", "croma.com", "flipkart.com", "jiomart.com", "reliancedigital.in",
+                      "samsung.com", "vivo.com", "mi.com", "oppo.com")
+
+
+def store_host(host: str) -> bool:
+    """The host is one of the ordering stores' own (www.flipkart.com, shop.samsung.com, secure8.store.apple.com), or a
+    local test replica (tests serve the store's pages from 127.0.0.1). Never a bank / payment gateway."""
+    host = (host or "").lower().rstrip(".")
+    if host and _local_host(host):
+        return True
+    return any(host == d or host.endswith("." + d) for d in PAID_STORE_DOMAINS)
+
+
+def paid_page(url: str) -> bool:
+    """The address is a store's own order-success page (host + path only; the query string never counts, except the
+    store's '/order-status?success=true' gateway return)."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    if not (store_host(parts.hostname or "") or (parts.scheme or "").lower() == "file"):  # (file:// = a saved test page)
+        return False
+    path = parts.path or ""
+    if _PAID_PATH_RE.search(path):
+        return True
+    return bool(_ORDER_STATUS_PATH_RE.search(path) and _SUCCESS_TRUE_RE.search(parts.query or ""))
+
+
+class _PaidUrl:
+    """PAID_URL_RE kept for callers that do PAID_URL_RE.search(url) (croma_payment): it answers paid_page(url)."""
+    pattern = "store host + order-success path (upi_watch.paid_page)"
+
+    @staticmethod
+    def search(url: str):
+        return url if paid_page(url) else None
+
+
+PAID_URL_RE = _PaidUrl()
 # 17 Dec 2026 (Reliance Digital / JioMart, same platform + JioOnePay): the gateway returns to
 # /cart/order-status?success=true&status=complete&order_id=JM6B18543401ECF970C8 (JioMart, seen live 9 Dec) or
 # success=false on a failed payment. The order id is in the URL; the page text may carry none.
@@ -177,7 +222,8 @@ def classify(url: str, text: str, qr_visible: bool, start_url: str = "") -> Tupl
         return "unpaid_order", awaiting_order(url, text)[1]
     if FAILED_URL_RE.search(url or ""):
         return "failed", "payment not successful (the store's order-status page says success=false)"
-    in_url = url_order_id(url) if PAID_URL_RE.search(url or "") else ""
+    paid_url = paid_page(url)
+    in_url = url_order_id(url) if paid_url else ""
     order_id = extract_order_id(text or "") or in_url
     moved = _page(url) != _page(start_url)
     # 9 Dec 2026: Amazon's "Scan and Pay with UPI" creates the order first and shows the QR on an order/thank-you
@@ -185,7 +231,9 @@ def classify(url: str, text: str, qr_visible: bool, start_url: str = "") -> Tupl
     # is still due is never "paid", whatever the address says.
     if qr_visible or UNPAID_TEXT_RE.search(text or ""):
         return "waiting", ""
-    if PAID_URL_RE.search(url or "") or (moved and (PAID_TEXT_RE.search(text or "") or ORDER_ID_RE.search(text or ""))):
+    if not store_host(urlparse(url or "").hostname or "") and urlparse(url or "").hostname:
+        return "waiting", ""  # 27 Dec 2026 (H9 F1): a bank / gateway page is never 'paid', whatever it says
+    if paid_url or (moved and (PAID_TEXT_RE.search(text or "") or ORDER_ID_RE.search(text or ""))):
         return "paid", order_id
     return "waiting", ""
 
@@ -1023,7 +1071,7 @@ def _paid_order_id(engine, driver) -> str:
             # 17 Dec 2026 (owner: post-payment on every store): JioMart / Reliance return to
             # '/order-status?success=true&order_id=…' and the page text may carry no ID
             url = driver.current_url or ""
-            in_url = url_order_id(url) if PAID_URL_RE.search(url) else ""
+            in_url = url_order_id(url) if paid_page(url) else ""  # (H9 F1: never from a bank URL's query)
             if in_url:
                 return in_url
             time.sleep(1.5)

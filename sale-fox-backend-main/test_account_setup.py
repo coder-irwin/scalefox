@@ -310,7 +310,7 @@ class FullCardTests(unittest.TestCase):
         self.assertNotIn("cvv", stored)
         # 27 Dec 2026 (owner, Phase B): a CVV sent with a full card is saved; the dashboard only learns cvv_saved
         out = a.save_cards([{"label": "Renamed", "name": "TEST USER", "number": "4111111111111111", "expiry": "12/30", "cvv": "321"}])
-        self.assertNotIn("notice", out)
+        self.assertNotIn("No CVV saved", out.get("notice", ""))  # 28 Dec 2026 (H9 F6): 4111 now carries the test-number notice
         shown = a.list_cards()[0]
         self.assertTrue(shown["cvv_saved"]); self.assertNotIn("cvv", shown)
         a.save_cards([{"label": "Again", "last4": "1111", "name": "TEST USER"}])  # resaved from the list: CVV kept

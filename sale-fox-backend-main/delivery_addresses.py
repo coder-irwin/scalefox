@@ -28,7 +28,13 @@ STATES = [
     "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh", "Uttarakhand", "West Bengal",
 ]
 TYPES = ("Home", "Work")
-LIMITS = {"label": 40, "name": 60, "house": 120, "area": 120, "landmark": 80, "city": 40}
+LIMITS = {"label": 40, "name": 60, "house": 120, "area": 120, "landmark": 80, "city": 40, "floor": 20}
+# 28 Dec 2026 (H9 F10): optional floor. Samsung's address form requires one (dropdown 'Ground Floor' ... '100th Floor')
+# and has no neutral choice, so the app never guesses it: the floor comes from this field or from the house line
+# ('2nd Floor, ...'). Accepted: the forms Samsung's adapter reads (brand_checkout/samsung.FLOOR_FIELD_RX), 0-100.
+_FLOOR_WORD = r"ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth"
+FLOOR_RX = re.compile(r"^\s*(?:(?:floor|flr)\.?\s*(?:no\.?\s*)?)?(?P<n>\d{1,3}|" + _FLOOR_WORD +
+                      r")(?:st|nd|rd|th)?\s*(?:floor|flr)?\.?\s*$", re.I)
 
 
 class AddressError(ValueError):
@@ -70,6 +76,9 @@ def validate(data: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
         errors.append("Enter a 6-digit PIN code.")
     if not kind:
         errors.append("Type must be Home or Work.")
+    floor = FLOOR_RX.match(a["floor"]) if a["floor"] else None
+    if a["floor"] and (not floor or (floor.group("n").isdigit() and int(floor.group("n")) > 100)):
+        errors.append("Write the floor as a number from 0 to 100 (e.g. 2 or 2nd) or Ground, or leave it empty.")
     a.update(mobile=mobile, pincode=pincode, state=state, type=kind or "Home")
     if not a["label"]:
         # QA 16 Dec: never cut a word ("Testapuri" became "Testapur"); keep whole words up to 30 characters

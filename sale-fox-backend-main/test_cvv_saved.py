@@ -28,7 +28,9 @@ VISA = "4242424242424242"   # public test numbers (scan_secrets TEST_CARDS); CVV
 AMEX = "378282246310005"
 CVV = "999"
 AMEX_CVV = "1234"
-CVV_TOKEN = re.compile(r"(?<![\d.:])999(?!\d)")  # the planted CVV as a number of its own (not a timestamp's .999)
+# The planted CVV as a token of its own: not a timestamp's .999 and not inside an id (28 Dec 2026: a random run id such as
+# "xf04c999e6f" made the log test flaky). Every real leak form is still caught: cvv=999, 'cvc': '999', "999", typed 999.
+CVV_TOKEN = re.compile(r"(?<![\w.])(?<!\d:)999(?!\w)")
 
 
 class TempCards(unittest.TestCase):
@@ -434,7 +436,11 @@ class LogTests(TempCards):
         engine._journal_path = None
         engine._activity_run = None
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):                  # stdout = data/logs/app.log under the launcher
+        # 28 Dec 2026: the run id is pinned to one that contains the CVV's digits ("xf04c999e6f" once made this test
+        # flaky); an id is not a leak, so the check must pass with it every time
+        import uuid
+        pinned = uuid.UUID("f04c999e-6f00-4000-8000-000000000000")
+        with contextlib.redirect_stdout(out), patch.object(al.uuid, "uuid4", return_value=pinned):
             for line in self.plants():
                 engine.log(line, "ERROR")
         engine._journal_path = None

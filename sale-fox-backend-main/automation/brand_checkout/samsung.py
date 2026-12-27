@@ -1159,12 +1159,13 @@ class SamsungAdapter(BrandAdapter):
                 return self.result(step, PAGE_CHANGED if "not found" in err else FAILED, f"Contact details: {err}.")
         floor, floor_words = self._floor_from(a)
         if not floor:
+            # 28 Dec 2026 (H9 F10): plain words (no internal keys); Samsung's form has no neutral floor, so none is guessed
             if self.AMBIGUOUS_FLOOR_RX.search(house):
-                return self.result(step, FAILED, "Samsung requires a Floor and the house line's floor is unclear "
-                                   f"('{self.AMBIGUOUS_FLOOR_RX.search(house).group(0)}'): write it as '3rd Floor' or "
-                                   "'Floor 3', or fill the address's floor.")
-            return self.result(step, FAILED, "Samsung requires a Floor (Ground Floor ... 100th Floor): give "
-                               "address['floor'] or put it in the house line (e.g. 'Second Floor, ...').")
+                return self.result(step, FAILED, "Samsung needs the floor and the house line's floor is unclear "
+                                   f"('{self.AMBIGUOUS_FLOOR_RX.search(house).group(0)}'): add the floor to this address "
+                                   "in Account Setup (Floor), or write it in the house line as '3rd Floor' or 'Floor 3'.")
+            return self.result(step, FAILED, "Samsung needs the floor: add it to this address in Account Setup (Floor), "
+                               "or write it in the house line (e.g. 'Second Floor, ...').")
         line1 = house
         if floor_words:   # the floor goes in its own dropdown; the house line keeps the rest (only that one phrase)
             cut = re.sub(r"\s+,", ",", " ".join(house.replace(floor_words, " ", 1).split()))
@@ -1295,7 +1296,9 @@ class SamsungAdapter(BrandAdapter):
     def _continue_to_payment(self, step: str, a: Dict[str, Any], what: str, extra: Dict[str, Any]) -> StepResult:
         """Shared end of the address step (guest, signed-in new or saved address): GSTIN (or clearing an old one),
         'Continue to delivery options', the preset delivery option, 'Continue to payment'."""
-        gst = str(self.req.get("gst_number") or a.get("gst_number") or "").strip()
+        # 27 Dec 2026 (H9 F3 follow-up): the order request always carries the GST decision made in the order window
+        # ("No GST invoice" = ""), so an address's own saved GSTIN is used only when the request carries no decision
+        gst = str(self.req["gst_number"] if "gst_number" in self.req else a.get("gst_number") or "").strip()
         gst_res = None
         if gst:   # preferred: the GSTIN goes on this step, before 'Continue to delivery options' (seen 19 Dec)
             gst_res = self._apply_gst(step, gst, str(self.req.get("gst_business_name") or a.get("gst_business_name") or ""))

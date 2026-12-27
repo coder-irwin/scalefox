@@ -14,7 +14,7 @@ and scanned too. Exit code 0 = clean, 1 = at least one finding, 2 = usage error.
 Rules (each finding prints file:line, the rule name and a MASKED value; real values are never printed):
   private-key, aws-key, github-token, slack-token, google-api-key, stripe-key, jwt, bearer-token,
   assigned-secret (password/token/api_key/secret = "<literal>"), smtp-app-password,
-  card-number (Luhn-valid 13-19 digits, public test numbers allowed), cvv (cvv = <digits> other than test values),
+  card-number (Luhn-valid 13-19 digits, public test numbers and labelled order numbers allowed), cvv (cvv = <digits> other than test values),
   upi-id, phone-in (Indian mobile 6-9 + 9 digits, placeholder numbers allowed), email (non-example addresses),
   gstin (Indian GST number), tunnel-url (cloudflared / ngrok / localtunnel ...), denylist (literal terms),
   owner-path (absolute home-directory paths such as /Users/<name>/; a warning unless --strict).
@@ -109,6 +109,9 @@ ASSIGNED_SAFE = re.compile(r"(?i)^(\$\{.*\}|<.*>|\{\{.*\}\}|changeme.*|change-me
                            r"tok[-_].*|token[-_].*|e2e[-_].*|secret[-_].*|abc.*|xyz.*|[a-z]+[-_](pw|pass|pwd)([-_]?\d+)?)$")
 SMTP_APP_PW = re.compile(r"(?i)(smtp|app[_ -]?pass|mail[_ -]?pass)[^\n]{0,40}[\"']([a-z]{4}\s?[a-z]{4}\s?[a-z]{4}\s?[a-z]{4})[\"']")
 CARD = re.compile(r"(?<![\w.\-/])((?:\d[ -]?){12,18}\d)(?![\w\-/])")
+# A number right after an order label is a store order id, not a card (Mi order numbers are 16 digits and some pass
+# Luhn): "order number 5…", "Order ID: 5…", "orderNo 5…", "Order #5…", "?order=5…", '"order_id": "5…"'.
+ORDER_BEFORE = re.compile(r"""(?i)\border[\s_-]*(?:id|no\.?|num(?:ber)?|#)?["']?\s*[:#=]?\s*["']?\s*$""")
 CVV = re.compile(r"""(?i)\b(?:cvv|cvc|cvv2|card_?code|security_?code)\b["']?\s*[:=]\s*["']?(\d{3,4})\b""")
 UPI = re.compile(r"(?<![\w.\-])([\w.\-]{2,})@(" + UPI_HANDLES + r")\b(?![.\-@]\w)", re.I)
 PHONE = re.compile(r"(?<![\w.\-/#])(?:\+?91[ \-]?)?([6-9]\d{4}[ \-]?\d{5})(?![\w\-/])")
@@ -211,6 +214,8 @@ def scan_text(rel: str, text: str, deny: list[str], strict: bool):
                     continue  # Mastercard 2-series only; long numeric ids / nonces are not cards
                 if len(set(d)) <= 2 or d in TEST_CARDS or not luhn_ok(d) or synthetic_card(d):
                     continue
+                if ORDER_BEFORE.search(chunk[max(0, m.start() - 24):m.start()]):
+                    continue  # a labelled store order number
                 seen.add(("card-number", d))
             for m in CVV.finditer(chunk):
                 if m.group(1) not in TEST_CVV:
@@ -340,6 +345,12 @@ def self_test() -> int:
             check(code == 1 and len(fails) == 4, f"main({argv[:-1]}) exit {code}, {len(fails)} findings (want 4)")
             check(token not in out.getvalue() + err.getvalue(), "a raw value was printed")
             check("5 files" in err.getvalue(), f"main({argv[:-1]}) summary: {err.getvalue().strip()}")
+        # a Luhn-valid number after an order label is an order id; the same number after "card" is a card
+        num = next(p + c for p in ["526122700100000"] for c in "0123456789" if luhn_ok(p + c))
+        for line, want in ((f"(order number {num})", []), (f'"order_id": "{num}"', []), (f"?order={num}&x=1", []),
+                           (f"card {num}", ["card-number"])):
+            got = [f[2] for f in scan_text("t.txt", line, [], True)[0]]
+            check(got == want, f"order-label rule: {got} for a {line.split(num)[0]!r} line (want {want})")
     finally:
         shutil.rmtree(str(tmp), ignore_errors=True)
         with contextlib.suppress(OSError):

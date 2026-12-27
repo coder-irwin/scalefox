@@ -114,6 +114,13 @@ def next_quantity(detail: str, quantity: int) -> Optional[int]:
 LASTING_FAILURE = re.compile(r"did not show its OTP screen|is not logged in|log in once|asks for an email|"
                              r"add-address form has no field|delivery address could not be set|"
                              r"does not show the chosen address", re.I)
+# 27 Dec 2026 (H9 F7): an ADDRESS refusal belongs to (profile, address), not to the profile: the skip after "Amazon's
+# checkout does not show the chosen address (Home Delhi)" carried over to the next Buy with another address. Those
+# blocks now carry the address and skip the profile only when the next Buy sends it to the SAME address. The profile
+# reasons (signed out, no contact email for the store's address form) still skip it for every address.
+PROFILE_LASTING = re.compile(r"did not show its OTP screen|is not logged in|log in once|asks for an email", re.I)
+ADDRESS_LASTING = re.compile(r"add-address form has no field|delivery address could not be set|"
+                             r"does not show the chosen address", re.I)
 BLOCK_HOURS = 3.0
 # 18 Dec 2026 (demo prep): Croma profiles 1-2 were signed out since 15 Dec and cost ~1 min each on EVERY Croma run (a
 # 3-hour skip ran out between runs). Signed out does not fix itself: 12 hours, cleared at once by a successful sign-in
@@ -137,14 +144,46 @@ def _load_blocks() -> Dict[str, Any]:
         return {}
 
 
-def _skip_known_blocked(brand_key: str, profiles: List[int], log: List[str]) -> List[int]:
+def address_key(req: Optional[Dict[str, Any]]) -> str:
+    """Which delivery address an order request uses ('' = none chosen / unknown): the address-book id, else its
+    label + PIN; 'own' for the profile's own saved address on the store."""
+    req = req or {}
+    a = req.get("delivery_address")
+    if isinstance(a, dict) and a:
+        return str(a.get("id") or "") or f"{a.get('label') or a.get('name') or ''}|{a.get('pincode') or ''}"
+    if req.get("own_address") or str(req.get("address_mode") or "") == "own":
+        return "own"
+    return str(req.get("address_id") or "")
+
+
+def _address_label(req: Optional[Dict[str, Any]]) -> str:
+    try:
+        import delivery_addresses
+        return delivery_addresses.choice_label((req or {}).get("delivery_address"), bool((req or {}).get("own_address")))
+    except Exception:  # noqa: BLE001
+        a = (req or {}).get("delivery_address")
+        return str(a.get("label") or "") if isinstance(a, dict) else ""
+
+
+def _skip_known_blocked(brand_key: str, profiles: List[int], log: List[str],
+                        address_of: Optional[Callable[[int], Optional[str]]] = None,
+                        skipped_out: Optional[List[str]] = None) -> List[int]:
+    """Profiles without a live block. A block for an ADDRESS refusal (H9 F7) skips the profile only when
+    address_of(profile) is that same address; an unknown address never skips (tried rather than guessed)."""
     import time as _t
     blocks = _load_blocks()
     now = _t.time()
     keep, skipped = [], []
     for profile in profiles:
         b = blocks.get(f"{brand_key}:{profile}")
-        if b and float(b.get("until", 0)) > now:
+        live = bool(b) and float(b.get("until", 0)) > now
+        if live and b.get("address"):
+            try:
+                current = address_of(profile) if address_of else None
+            except Exception:  # noqa: BLE001
+                current = None
+            live = bool(current) and current == b["address"]
+        if live:
             skipped.append((profile, b))
         else:
             keep.append(profile)
@@ -152,8 +191,11 @@ def _skip_known_blocked(brand_key: str, profiles: List[int], log: List[str]) -> 
         return list(profiles)
     for profile, b in skipped:
         until = _t.strftime("%H:%M", _t.localtime(float(b["until"])))
-        log.append(f"profile {profile} skipped: it failed at {b.get('at', '?')} ({str(b.get('reason', ''))[:90]}); "
+        where = f" with the address {b['address_label']}" if b.get("address_label") else ""
+        log.append(f"profile {profile} skipped: it failed{where} at {b.get('at', '?')} ({str(b.get('reason', ''))[:90]}); "
                    f"it is tried again after {until}.")
+        if skipped_out is not None:
+            skipped_out.append(f"profile {profile}{where} (failed at {b.get('at', '?')}; tried again after {until})")
     return keep
 
 
@@ -173,22 +215,33 @@ def clear_block(brand_key: str, profile: int, why: str = "") -> bool:
         return False
 
 
-def _record_blocks(brand_key: str, log: List[str]) -> None:
+def _record_blocks(brand_key: str, log: List[str], addresses: Optional[Dict[Any, str]] = None,
+                   address_labels: Optional[Dict[Any, str]] = None) -> None:
+    """addresses: profile -> address_key of the order that failed (H9 F7). An address refusal is recorded only with
+    its address (unknown address = not recorded); a profile reason (signed out, no email) blocks every address."""
     import json, os, time as _t
     if os.environ.get("SALEFOX_PROFILE_BLOCKS_OFF"):
         return
+    addresses = {str(k): v for k, v in (addresses or {}).items()}
+    address_labels = {str(k): v for k, v in (address_labels or {}).items()}
     found = {}
     for line in log:
         m = re.match(r"order \d+: profile (\d+)\b(.*)", line)
-        if m and LASTING_FAILURE.search(m.group(2)):
-            found[m.group(1)] = m.group(2).strip(" :;")[:200]
+        if not m:
+            continue
+        reason = m.group(2).strip(" :;")[:200]
+        if PROFILE_LASTING.search(m.group(2)):
+            found[m.group(1)] = (reason, "", "")
+        elif ADDRESS_LASTING.search(m.group(2)) and addresses.get(m.group(1)):
+            found[m.group(1)] = (reason, addresses[m.group(1)], address_labels.get(m.group(1), ""))
     if not found:
         return
     blocks = _load_blocks()
     now = _t.time()
-    for profile, reason in found.items():
+    for profile, (reason, address, label) in found.items():
         hours = SIGNED_OUT_BLOCK_HOURS if SIGNED_OUT.search(reason) else BLOCK_HOURS
-        blocks[f"{brand_key}:{profile}"] = {"reason": reason, "at": _t.strftime("%H:%M"), "until": now + hours * 3600}
+        blocks[f"{brand_key}:{profile}"] = {"reason": reason, "at": _t.strftime("%H:%M"), "until": now + hours * 3600,
+                                            **({"address": address, "address_label": label} if address else {})}
     try:
         path = _blocks_path(); path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(blocks, indent=1), encoding="utf-8")
@@ -291,6 +344,49 @@ def _card_decision(engine, batch: Dict[str, Any], req: Dict[str, Any], state: st
     return "switched" if refusal["switched"] else "stop"
 
 
+def _note_address(batch: Dict[str, Any], profile: int, req: Dict[str, Any]) -> None:
+    """The address this profile's order used (H9 F7: an address refusal is remembered with its address)."""
+    batch.setdefault("_fill_addresses", {})[profile] = address_key(req)
+    batch.setdefault("_fill_address_labels", {})[profile] = _address_label(req)
+
+
+def _not_started(engine, batch: Dict[str, Any], index: int, profile: int, quantity: int, exc: Exception,
+                 method: str = "") -> None:
+    """H9 F8: the order request was refused before the store was opened (e.g. the chosen card was removed from Account
+    Setup after Buy): a FAILED bulk row with the reason, and the end message names it."""
+    detail = str(exc).strip() or type(exc).__name__
+    batch["orders_planned"] = max(int(batch.get("orders_planned") or 0), index)
+    bulk_runner.record_unstarted(engine, batch, index, profile, quantity, detail, method)
+    batch.setdefault("_fill_not_started", []).append((profile, detail))
+
+
+_PLACED_STATES = ("CONFIRMED", "REHEARSED", "SUBMITTED")
+
+
+def _not_started_note(batch: Dict[str, Any]) -> str:
+    """' Not ordered on profile 2: <reason>.' for the orders refused before the store was opened ('' when none)."""
+    placed = {r.get("account") for r in batch.get("results") or [] if str(r.get("state") or "").upper() in _PLACED_STATES}
+    seen, parts = set(), []
+    for profile, detail in batch.get("_fill_not_started") or []:
+        if profile in seen or profile in placed:
+            continue
+        seen.add(profile)
+        detail = re.sub(rf"^profile {profile}:\s*", "", detail, flags=re.I)  # (make_req's own 'Profile N: ' prefix)
+        parts.append(f"profile {profile}: {detail.rstrip('. ')[:180]}")
+    return (" Not ordered on " + "; ".join(parts) + ".") if parts else ""
+
+
+def _shortfall_advice(batch: Dict[str, Any]) -> str:
+    """The end of a 'not all units placed' message: when every profile that did not order was refused before the
+    store was opened (H9 F8: a removed card), 'sign in more profiles' is not the answer."""
+    not_started = {p for p, _ in batch.get("_fill_not_started") or []}
+    tried = {r.get("account") for r in batch.get("results") or [] if r.get("status") != "not_started"}
+    placed = {r.get("account") for r in batch.get("results") or [] if str(r.get("state") or "").upper() in _PLACED_STATES}
+    if not_started and not (tried - placed - not_started):
+        return " Fix that and press Buy again for the rest."
+    return " Sign in more profiles or choose another payment method."
+
+
 def run_fill_batch(engine, brand_key: str, batch: Dict[str, Any], profiles: List[int], total_units: int,
                    start_quantity: int, make_req: Callable[..., Dict[str, Any]],
                    max_orders_per_profile: int = 5, run_batch: Callable[..., Dict[str, Any]] = bulk_runner.run_batch,
@@ -302,19 +398,36 @@ def run_fill_batch(engine, brand_key: str, batch: Dict[str, Any], profiles: List
     methods: payment methods in order of preference (15 Dec 2026): when a profile refuses one, the same profile is tried
     with the next before the batch moves on. UPI / net banking still stop for a person to pay."""
     log: List[str] = []
-    profiles = _skip_known_blocked(brand_key, list(profiles), log)
+
+    def address_of(profile: int) -> Optional[str]:
+        """The address this Buy sends the profile's order to (only asked for a profile with an address block)."""
+        return address_key(make_req(profile, 1, 0)) or None
+
+    skipped: List[str] = []
+    profiles = _skip_known_blocked(brand_key, list(profiles), log, address_of=address_of, skipped_out=skipped)
     batch["fill"] = {"profiles": profiles, "log": log, "remaining": total_units}
     batch["_fill_active"] = True
     try:
         if tries_per_profile:
-            return _fill_probe(engine, brand_key, batch, profiles, total_units, make_req, run_batch, methods,
-                               second_by_method or {}, log, tries_per_profile, probe_max or start_quantity,
-                               max_orders_per_profile)
-        return _fill(engine, brand_key, batch, profiles, total_units, start_quantity, make_req, max_orders_per_profile,
-                     run_batch, methods, start_by_method, log)
+            out = _fill_probe(engine, brand_key, batch, profiles, total_units, make_req, run_batch, methods,
+                              second_by_method or {}, log, tries_per_profile, probe_max or start_quantity,
+                              max_orders_per_profile)
+        else:
+            out = _fill(engine, brand_key, batch, profiles, total_units, start_quantity, make_req, max_orders_per_profile,
+                        run_batch, methods, start_by_method, log)
+        if skipped and batch.get("status") not in ("running", "paused"):
+            # H9 F7: the end message names the profiles left out because they failed before
+            batch["message"] = (f"{batch.get('message') or ''} Skipped because they failed before: "
+                                f"{'; '.join(skipped)}.").strip()
+            try:
+                bulk_runner._save_job(batch)
+            except Exception:  # noqa: BLE001
+                pass
+        return out
     except Exception as exc:  # noqa: BLE001  16 Dec 2026 (owner): never leave the run "RUNNING" after an app error
+        why = bulk_runner.outcomes().plain_browser_error(str(exc), getattr(engine, "brand", ""), nothing_ordered=False)
         batch.update(status="failed", current=None,
-                     message=(f"The run stopped on an app error ({str(exc)[:160]}). Orders already placed are in the "
+                     message=(f"The run stopped on an app error ({why[:160]}). Orders already placed are in the "
                               "Orders table; press Buy again for the rest."))
         try:
             engine.log(f"Bulk fill error: {exc!r}", "ERROR")
@@ -323,7 +436,7 @@ def run_fill_batch(engine, brand_key: str, batch: Dict[str, Any], profiles: List
         return batch
     finally:
         try:
-            _record_blocks(brand_key, log)
+            _record_blocks(brand_key, log, batch.get("_fill_addresses"), batch.get("_fill_address_labels"))
         except Exception:  # noqa: BLE001
             pass
         batch["_fill_active"] = False
@@ -367,8 +480,10 @@ def _fill(engine, brand_key, batch, profiles, total_units, start_quantity, make_
                 req = make_req(profile, quantity, index, method=method) if methods else make_req(profile, quantity, index)
             except Exception as exc:  # noqa: BLE001  (e.g. profile not set up)
                 note(f"profile {profile} skipped: {exc}")
+                _not_started(engine, batch, index, profile, quantity, exc, method)
                 break
             req = _with_card(batch, req)
+            _note_address(batch, profile, req)
             batch["orders_planned"] = index
             before = len(batch["results"])
             batch["max_retries"] = 1; run_batch(engine, brand_key, batch, [{**req, "_index": index}])
@@ -463,6 +578,10 @@ def _fill(engine, brand_key, batch, profiles, total_units, start_quantity, make_
         word = _all_word(batch)
         batch.update(status="rehearsed" if batch.get("rehearsal") else "completed",
                      message=f"All {total_units} units {word} over {len({r.get('account') for r in batch['results'] if r.get('account')}) or 1} profile(s).")
+    elif batch.get("_fill_not_started"):
+        # H9 F8: a profile refused before the store was opened (e.g. its card was removed) was not 'used up'
+        batch.update(status="failed", message=(f"{_done_text(batch, total_units, remaining)} ({remaining} left)."
+                                                f"{_not_started_note(batch)}{_shortfall_advice(batch)}"))
     else:
         batch.update(status="failed", message=(f"{_done_text(batch, total_units, remaining)}; every ticked profile was used up "
                                                 f"({remaining} left). Tick more profiles or another payment method."))
@@ -581,9 +700,11 @@ def _fill_probe(engine, brand_key, batch, profiles, total_units, make_req, run_b
                     req = make_req(profile, quantity, index, method=method) if methods else make_req(profile, quantity, index)
                 except Exception as exc:  # noqa: BLE001
                     note(f"profile {profile} skipped: {exc}")
+                    _not_started(engine, batch, index, profile, quantity, exc, method)
                     tries = tries_per_profile
                     break
                 req = _with_card(batch, req)
+                _note_address(batch, profile, req)
                 batch["orders_planned"] = index
                 before = len(batch["results"])
                 batch["max_retries"] = 1; run_batch(engine, brand_key, batch, [{**req, "_index": index}])
@@ -785,6 +906,10 @@ def _fill_probe(engine, brand_key, batch, profiles, total_units, make_req, run_b
         return end("rehearsed" if batch.get("rehearsal") else "completed",
                    f"All {total_units} units {word}, one order per profile on {used} profile(s).{gst_note}")
     gst_note = (f" Skipped for the GST invoice: profile(s) {', '.join(map(str, gst_skipped))}." if gst_skipped else "")
+    if batch.get("_fill_not_started"):
+        # H9 F8: a profile refused before the store was opened (e.g. its card was removed after Buy) was not 'tried'
+        return end("failed", f"{_done_text(batch, total_units, remaining)} ({remaining} left).{gst_note}"
+                             f"{_not_started_note(batch)}{_shortfall_advice(batch)}")
     return end("failed", f"{_done_text(batch, total_units, remaining)}; every profile was tried ({remaining} left).{gst_note} "
                          "Sign in more profiles or choose another payment method.")
 
