@@ -1,0 +1,33 @@
+# Same bytes on every OS (27 Dec 2026, Windows audit P1-10). Without this, a Windows checkout (core.autocrlf=true,
+# the default there and on windows-latest runners) turns LF into CRLF: test fixtures, requirements.txt (its sha256
+# is in requirements.lock) and the code an installed app runs would differ from Linux/macOS.
+* text=auto eol=lf
+
+# cmd.exe needs CRLF in batch files (labels / goto misbehave with LF)
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Frontend sources and the committed prebuilt dashboard: never converted, so a checkout on any OS has exactly the
+# committed bytes (CI checks that frontend-dist/ matches a fresh build of the sources).
+sale-fox-frontend-main/** -text
+frontend-dist/** -text
+
+# Binary files: never converted, never diffed as text
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.whl binary
+*.exe binary
+*.sqlite3 binary
+*.db binary
+*.xlsx binary
