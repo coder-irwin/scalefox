@@ -19,17 +19,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 E2E = os.environ.get("SALEFOX_E2E") == "1"
-PORT = int(os.environ.get("PORT", "5098")) if E2E else 5098
+# its own variable: tests_support sets PORT=5077 (the live app's port) when another module imported it first, and
+# a full shard with SALEFOX_E2E=1 then served this test on 5077 (27 Dec 2026)
+PORT = int(os.environ.get("SALEFOX_LIVE_HANDOFF_PORT", "5098"))
 TMP = Path(tempfile.mkdtemp(prefix="salefox_handoff_"))
 HERE = Path(__file__).resolve().parent
 SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or (Path(tempfile.gettempdir()) / "salefox_test_shots" / time.strftime("%Y-%m-%d")))  # outside the repo
-if E2E:
-    os.environ.update({"SALEFOX_DB": str(TMP / "e2e.sqlite3"), "PRICE_WATCH_DIR": str(TMP / "watch"), "PORT": str(PORT),
-                       "SALEFOX_API_TOKEN": "e2e-token", "SALEFOX_RATE_LIMIT": "0",
-                       "AUTOMATION_ORDERS_LOG": str(TMP / "orders.csv")})
-    (TMP / "accounts.json").write_text('{"flipkart": [{"account": 1, "email": "e2e@example.com"}]}', encoding="utf-8")
-    os.environ["AUTOMATION_ACCOUNTS_FILE"] = str(TMP / "accounts.json")
-    os.environ["SALEFOX_ADDRESSES"] = str(TMP / "addresses.json")
 import sys  # noqa: E402
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "automation"))
 import tests_support  # noqa: F401,E402
@@ -63,13 +58,20 @@ def fake_run_scraper(slug, payload, progress_callback=None):
 class LiveHandoffUI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # the test's own data and port, only while this class runs (was set at import: other modules in the same
+        # process then saw this database / port)
+        (TMP / "accounts.json").write_text('{"flipkart": [{"account": 1, "email": "e2e@example.com"}]}', encoding="utf-8")
+        cls.env = patch.dict(os.environ, {
+            "SALEFOX_DB": str(TMP / "e2e.sqlite3"), "PRICE_WATCH_DIR": str(TMP / "watch"), "PORT": str(PORT),
+            "SALEFOX_API_TOKEN": "e2e-token", "SALEFOX_RATE_LIMIT": "0", "AUTOMATION_ORDERS_LOG": str(TMP / "orders.csv"),
+            "AUTOMATION_ACCOUNTS_FILE": str(TMP / "accounts.json"), "SALEFOX_ADDRESSES": str(TMP / "addresses.json")})
+        cls.env.start()
         from werkzeug.serving import make_server
         from selenium import webdriver
         import app as appmod
         import order_log
         cls.appmod = appmod
-        appmod.DATA_DIR = TMP / "data"
-        cls.patches = [patch.object(appmod, "run_scraper", fake_run_scraper)]
+        cls.patches = [patch.object(appmod, "run_scraper", fake_run_scraper), patch.object(appmod, "DATA_DIR", TMP / "data")]
         for p in cls.patches:
             p.start()
         order_log.append_order({"store": "Flipkart", "account": "1", "login_email": "9000000002", "product_name": "vivo T4 Lite 5G",
@@ -97,6 +99,7 @@ class LiveHandoffUI(unittest.TestCase):
         cls.d.quit(); cls.store.quit(); cls.server.shutdown()
         for p in cls.patches:
             p.stop()
+        cls.env.stop()
         shutil.rmtree(TMP, ignore_errors=True)
 
     # helpers (as in test_frontend_e2e)
