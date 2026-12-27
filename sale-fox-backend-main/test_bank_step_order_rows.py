@@ -3,19 +3,21 @@ typed, and the dashboard said 'Confirmed' for an unpaid order. While a bank paym
 'Payment pending' / 'Awaiting bank OTP' (never 'Confirmed'), and the hourly tracking must map the stores' unpaid-card
 wording to the right status. No store is contacted: a fake run_order and fixed My Orders card texts."""
 import os, sys, threading, time, unittest
+import tempfile
 from pathlib import Path
 from unittest import mock
 
 import tests_support
 
 HERE = Path(__file__).resolve().parent
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_bank_step_order_rows_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "automation"))
 import bulk_runner  # noqa: E402
 import order_log  # noqa: E402
 import order_tracking as ot  # noqa: E402
 from unified_automation import ENGINES  # noqa: E402
 
-TEST_LOG = HERE / "data" / "test_bank_step_orders.csv"
+TEST_LOG = TEST_DATA / "test_bank_step_orders.csv"
 
 
 class BulkBankStepRowTests(unittest.TestCase):
@@ -180,7 +182,7 @@ class TrackingUnpaidCardWordingTests(unittest.TestCase):
                 for oid, status in [("OD1", "Awaiting bank login"), ("OD2", "Awaiting bank login"), ("OD3", "Payment pending"),
                                     ("OD4", "Payment pending"), ("OD5", "Payment pending"), ("OD6", "Payment pending")]]
         updates = []
-        with mock.patch.object(ot, "_path", return_value=Path(HERE / "data" / "test_bank_step_tracking.json")), \
+        with mock.patch.object(ot, "_path", return_value=Path(TEST_DATA / "test_bank_step_tracking.json")), \
                 mock.patch.object(order_log, "update_order", side_effect=lambda r, s, c: updates.append((r, c))):
             ot.refresh(lambda store, account: cards, rows)
         got = {r: c for r, c in updates}
@@ -191,7 +193,7 @@ class TrackingUnpaidCardWordingTests(unittest.TestCase):
         self.assertEqual(got["rOD4"]["status"], "Confirmed")             # shipped = paid outside the app's view
         self.assertNotIn("rOD5", got)                                    # a delivery date alone is not proof of payment
         self.assertNotIn("rOD6", got)                                    # already 'Payment pending': nothing to change
-        Path(HERE / "data" / "test_bank_step_tracking.json").unlink(missing_ok=True)
+        Path(TEST_DATA / "test_bank_step_tracking.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

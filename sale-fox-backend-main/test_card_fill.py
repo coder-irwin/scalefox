@@ -2,14 +2,15 @@
 forms (field attributes read on 16 Dec from Flipkart's and JioMart's live card forms, nothing typed there); a synthetic
 test card (4111 1111 1111 1111). Nothing is contacted; screenshots in analysis/card_fill_2026-12-16/."""
 import os, sys, unittest
+import tempfile
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 import tests_support  # noqa: F401,E402
 
-# screenshots stay inside the repo (git-ignored logs/) unless SALEFOX_E2E_SHOTS points elsewhere
-SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or Path(__file__).resolve().parent / "logs" / "test_shots") / "card_fill_2026-12-16"
+# screenshots go to TMPDIR (outside the repo) unless SALEFOX_E2E_SHOTS points elsewhere
+SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or Path(tempfile.gettempdir()) / "salefox_test_shots") / "card_fill_2026-12-16"
 FLIPKART = """<html><body style='font-family:sans-serif'><h3>Credit / Debit / ATM Card</h3>
 <label for=cc-input>Card Number</label><br><input id=cc-input autocomplete=cc-number maxlength=19 placeholder='XXXX XXXX XXXX XXXX'
  oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/(.{4})(?=.)/g,'$1 ')"><br>

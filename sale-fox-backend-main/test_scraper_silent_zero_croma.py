@@ -3,8 +3,10 @@
 clear status; a real 'no results' answer is still []. No network: the HTTP client is mocked."""
 import sys, unittest
 from pathlib import Path
+import tempfile
 from unittest import mock
 HERE = Path(__file__).resolve().parent
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_scraper_silent_zero_croma_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "scrapers/brand_scrapers/croma"))
 import tests_support  # noqa: F401,E402
 import scraper_registry  # noqa: E402
@@ -44,7 +46,7 @@ class CromaSilentZeroTests(unittest.TestCase):
             if "/searchB" in url:
                 return answer(html)
             raise AssertionError(f"unexpected URL {url}")
-        s = cs.CromaScraper(data_dir=str(HERE / "data" / "croma"))
+        s = cs.CromaScraper(data_dir=str(TEST_DATA / "croma"))
         s._save_results = lambda _p: None
         with mock.patch.object(cs, "HAS_CURL_CFFI", True), mock.patch.object(cs, "cffi_requests", mock.Mock(get=get), create=True), \
                 mock.patch.object(cs.time, "sleep"):

@@ -1,6 +1,7 @@
 """Bulk state machine (Phase 6): retries, idempotency, reconciliation, pause/resume, restart recovery, review.
 All tests use fake order runs (no store is contacted, nothing is ordered)."""
 import os
+import tempfile
 import sys
 import threading
 import unittest
@@ -9,7 +10,8 @@ from pathlib import Path
 import tests_support
 
 HERE = Path(__file__).resolve().parent
-TEST_LOG = HERE / "data" / "_test_bulk_state.csv"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_bulk_state_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_LOG = TEST_DATA / "_test_bulk_state.csv"
 os.environ["AUTOMATION_ORDERS_LOG"] = str(TEST_LOG)
 sys.path.insert(0, str(HERE / "automation"))
 import bulk_runner  # noqa: E402

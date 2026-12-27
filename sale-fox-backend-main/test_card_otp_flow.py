@@ -2,6 +2,7 @@
 saved card typed -> 'Add Address & Pay' -> billing form filled from the delivery address -> Pay -> bank OTP page (in an
 iframe) -> OTP typed in OUR dashboard (/bank-otp) -> the bot enters it + Submit -> order-success page -> run 'paid'."""
 import os, sys, threading, time, unittest
+import tempfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 import tests_support  # noqa: F401,E402
 
-# screenshots stay inside the repo (git-ignored logs/) unless SALEFOX_E2E_SHOTS points elsewhere
-SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or Path(__file__).resolve().parent / "logs" / "test_shots") / "card_fill_2026-12-16"
+# screenshots go to TMPDIR (outside the repo) unless SALEFOX_E2E_SHOTS points elsewhere
+SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or Path(tempfile.gettempdir()) / "salefox_test_shots") / "card_fill_2026-12-16"
 PAY = """<html><body style='font-family:sans-serif'><h3>Complete Payment</h3><div>Credit / Debit / ATM Card</div>
 <label for=cc-input>Card Number</label><input id=cc-input autocomplete=cc-number maxlength=19 placeholder='XXXX XXXX XXXX XXXX'><br>
 <label>Valid Thru</label><input autocomplete=cc-exp maxlength=7 placeholder='MM / YY'><br>

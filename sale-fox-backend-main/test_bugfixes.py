@@ -2,6 +2,7 @@
 
 import tests_support  # noqa: F401  (API token for the Flask test client)
 import os
+import tempfile
 import re
 import sys
 import unittest
@@ -11,7 +12,8 @@ from unittest.mock import patch
 from lxml import html as lxml_html
 
 HERE = Path(__file__).resolve().parent
-os.environ["AUTOMATION_ORDERS_LOG"] = str(HERE / "data" / "orders" / "_test_orders_bugfixes.csv")
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_bugfixes_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+os.environ["AUTOMATION_ORDERS_LOG"] = str(TEST_DATA / "orders" / "_test_orders_bugfixes.csv")
 sys.path.insert(0, str(HERE / "automation"))
 
 from payment_systems.reliance_payment import ReliancePaymentSystem  # noqa: E402
@@ -165,7 +167,7 @@ class CromaCsvTests(unittest.TestCase):
         sys.path.insert(0, str(HERE / "scrapers" / "brand_scrapers" / "croma"))
         from croma_scraper import CromaScraper
 
-        out = HERE / "data" / "_test_croma"
+        out = TEST_DATA / "_test_croma"
         shutil.rmtree(out, ignore_errors=True)
         try:
             scraper = CromaScraper(data_dir=str(out))

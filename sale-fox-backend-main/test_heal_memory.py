@@ -7,8 +7,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "automation"))
-(ROOT / "data").mkdir(exist_ok=True)
-_TMP = tempfile.mkdtemp(prefix="_test_heal_memory_", dir=str(ROOT / "data"))
+_TMP = tempfile.mkdtemp(prefix="salefox_test_heal_memory_")
 atexit.register(shutil.rmtree, _TMP, True)
 os.environ["SALEFOX_HEAL_MEMORY"] = os.path.join(_TMP, "process.json")
 

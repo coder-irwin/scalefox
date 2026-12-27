@@ -1,8 +1,10 @@
 """Order tracking parser + refresh logic with fake My Orders cards (real card texts from Flipkart, 6 Dec 2026)."""
 import os, shutil, unittest
+import tempfile
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
-TMP = HERE / "data" / "_test_tracking"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_order_tracking_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TMP = TEST_DATA / "_test_tracking"
 os.environ["ORDER_TRACKING_FILE"] = str(TMP / "tracking.json")
 import order_tracking as ot  # noqa: E402
 

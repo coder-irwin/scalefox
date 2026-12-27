@@ -84,8 +84,7 @@ class RelianceCardSettleTests(unittest.TestCase):
         from selenium import webdriver
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); o.add_argument("--window-size=1400,1000")
         cls.d = webdriver.Chrome(options=o)
-        (HERE / "logs").mkdir(exist_ok=True)
-        cls.dir = Path(tempfile.mkdtemp(prefix="reliance_card_", dir=HERE / "logs"))
+        cls.dir = Path(tempfile.mkdtemp(prefix="salefox_reliance_card_"))
         (cls.dir / "acs.html").write_text(ACS, encoding="utf-8")
         (cls.dir / "order-status.html").write_text(STATUS, encoding="utf-8")
 

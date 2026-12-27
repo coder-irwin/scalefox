@@ -1,6 +1,7 @@
 """UPI QR hand-off (8 Dec 2026): the QR is shown in our window, the store page is watched for paid / failed / expired,
 the order log follows the real outcome, and bulk goes on by itself after a paid order."""
 import os
+import tempfile
 import sys
 import threading
 import time
@@ -10,13 +11,14 @@ from pathlib import Path
 import tests_support
 
 HERE = Path(__file__).resolve().parent
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_upi_watch_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
 sys.path.insert(0, str(HERE / "automation"))
 import upi_watch  # noqa: E402
 import bulk_runner  # noqa: E402
 import order_log  # noqa: E402
 from unified_automation import ENGINES  # noqa: E402
 
-TEST_LOG = Path(__file__).resolve().parent / "data" / "test_upi_orders.csv"
+TEST_LOG = TEST_DATA / "test_upi_orders.csv"
 
 
 class ClassifyTests(unittest.TestCase):

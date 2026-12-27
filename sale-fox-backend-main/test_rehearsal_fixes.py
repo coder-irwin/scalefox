@@ -1,6 +1,7 @@
 """Fixes from the 10 Dec 2026 rehearsal report (analysis/rehearsal_2026-12-10/REPORT.md), B1-B11.
 Store texts below are the ones seen live that day. No store is contacted."""
 import os
+import tempfile
 import sys
 import threading
 import unittest
@@ -70,7 +71,7 @@ class B2CardCheckInBulkTests(unittest.TestCase):
         import tests_support
         import bulk_runner
         import unified_automation as ua
-        log = Path(__file__).resolve().parent / "data" / "orders" / "_test_orders_cardcheck.csv"
+        log = Path(tempfile.mkdtemp(prefix="salefox_cardcheck_")) / "orders" / "_test_orders_cardcheck.csv"
         with patch.dict(os.environ, {"AUTOMATION_ORDERS_LOG": str(log)}):
             tests_support.reset_order_store(log)
             engine = ua.ENGINES["flipkart"]

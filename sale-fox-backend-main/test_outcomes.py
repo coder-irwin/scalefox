@@ -3,6 +3,7 @@ Orders rows (+ the one-off reclassify), the status fixes (Rehearsed, units await
 stale 'Payment pending') and the bulk rule 'a card the bank refused is never tried again in the batch'.
 No store, browser or real database is touched: fake order runs and a test database under data/."""
 import os
+import tempfile
 import sqlite3
 import sys
 import threading
@@ -15,7 +16,8 @@ from unittest import mock
 import tests_support
 
 HERE = Path(__file__).resolve().parent
-TEST_LOG = HERE / "data" / "_test_outcomes.csv"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_outcomes_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_LOG = TEST_DATA / "_test_outcomes.csv"
 os.environ["AUTOMATION_ORDERS_LOG"] = str(TEST_LOG)
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "automation"))
 import bulk_fill  # noqa: E402

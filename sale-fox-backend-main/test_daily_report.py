@@ -2,6 +2,7 @@
 Temp folders inside the backend (data/_test_daily_report); order log mocked; no network."""
 import json
 import os
+import tempfile
 import shutil
 import sys
 import unittest
@@ -9,11 +10,12 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_daily_report_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "automation"))
 import tests_support  # noqa: F401,E402
 import daily_report as dr  # noqa: E402
 
-TMP = HERE / "data" / "_test_daily_report"
+TMP = TEST_DATA / "_test_daily_report"
 DAY = "2026-12-18"
 
 ROWS = [

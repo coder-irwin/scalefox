@@ -4,13 +4,15 @@ FAIL the test if they are ever called, so no browser is opened and no order can 
 import tests_support  # noqa: F401  (API token for the Flask test client)
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-TEST_LOG = HERE / "data" / "orders" / "_test_orders_bulk.csv"
-TEST_ACCOUNTS = HERE / "data" / "_test_accounts_bulk.json"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_bulk_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_LOG = TEST_DATA / "orders" / "_test_orders_bulk.csv"
+TEST_ACCOUNTS = TEST_DATA / "_test_accounts_bulk.json"
 os.environ["AUTOMATION_ORDERS_LOG"] = str(TEST_LOG)
 
 from app import app  # noqa: E402

@@ -2,14 +2,15 @@
 Card number, Nickname, Expiry date month/year dropdowns, Enter CVV) and Croma's Juspay card form (cc-number
 'Enter card number here', cc-exp 'MM/YY', cc-csc 'CVV'). Synthetic test card; nothing is contacted."""
 import os, sys, unittest
+import tempfile
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 import tests_support  # noqa: F401,E402
 
-# screenshots stay inside the repo (git-ignored logs/) unless SALEFOX_E2E_SHOTS points elsewhere
-SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or Path(__file__).resolve().parent / "logs" / "test_shots") / "card_fill_2026-12-16"
+# screenshots go to TMPDIR (outside the repo) unless SALEFOX_E2E_SHOTS points elsewhere
+SHOTS = Path(os.environ.get("SALEFOX_E2E_SHOTS") or Path(tempfile.gettempdir()) / "salefox_test_shots") / "card_fill_2026-12-16"
 AMAZON = """<html><body style='font-family:sans-serif'><div id=pop style='border:1px solid #999;padding:12px;width:600px'>
 <h4>Add a new credit or debit card</h4>
 <table><tr><td><label>Card number</label></td><td><input name=addCreditCardNumber style='width:200px'></td></tr>

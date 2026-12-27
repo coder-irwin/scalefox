@@ -14,7 +14,6 @@ from app import app  # noqa: E402
 import app as appmod  # noqa: E402
 import order_log  # noqa: E402
 
-DATA = Path(__file__).resolve().parent / "data"
 CLIENT1 = {"username": "client1", "role": "client"}
 CLIENT2 = {"username": "client2", "role": "client"}
 ADMIN = {"username": "admin", "role": "admin"}
@@ -22,8 +21,7 @@ ADMIN = {"username": "admin", "role": "admin"}
 
 class OrderTimelineTests(unittest.TestCase):
     def setUp(self):
-        DATA.mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
-        self.tmp = tempfile.mkdtemp(prefix="_test_timeline_", dir=str(DATA))
+        self.tmp = tempfile.mkdtemp(prefix="salefox_test_timeline_")
         self.env = patch.dict(os.environ, {"SALEFOX_DB": os.path.join(self.tmp, "timeline.sqlite3"),
                                            "AUTOMATION_ORDERS_LOG": os.path.join(self.tmp, "orders.csv")})
         self.env.start()

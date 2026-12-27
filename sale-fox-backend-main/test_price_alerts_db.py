@@ -1,6 +1,7 @@
 """Price alerts on SQLite (Phase 7): thresholds, duplicate prevention, history, notification history.
 Uses a fake scraper (no store contacted); prices below are simulated observations in a test database."""
 import os
+import tempfile
 import shutil
 import unittest
 from pathlib import Path
@@ -8,7 +9,8 @@ from pathlib import Path
 import tests_support  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
-TEST_DIR = HERE / "data" / "_test_price_alerts_db"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_price_alerts_db_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_DIR = TEST_DATA / "_test_price_alerts_db"
 os.environ["PRICE_WATCH_DIR"] = str(TEST_DIR)
 import price_watch  # noqa: E402
 

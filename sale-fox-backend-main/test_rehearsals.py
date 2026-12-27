@@ -19,7 +19,7 @@ PRODUCT = {"product_name": "Portronics Type C Cable 1 m", "product_url": "https:
 
 def _tmpdir():
     # inside the project folder (never /tmp); removed after each test
-    return tempfile.TemporaryDirectory(dir=str(HERE), prefix="_test_rehearsals_")
+    return tempfile.TemporaryDirectory(prefix="salefox_test_rehearsals_")
 
 
 class FakeStores:

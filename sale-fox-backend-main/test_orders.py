@@ -2,12 +2,14 @@
 
 import tests_support  # noqa: F401  (API token for the Flask test client)
 import os
+import tempfile
 os.environ.setdefault("AUTOMATION_CHECKOUT_DISABLED", "")  # tests also cover Croma's checkout code
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-TEST_LOG = Path(__file__).resolve().parent / "data" / "orders" / "_test_orders.csv"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_orders_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_LOG = TEST_DATA / "orders" / "_test_orders.csv"
 os.environ["AUTOMATION_ORDERS_LOG"] = str(TEST_LOG)
 
 from app import app  # noqa: E402  (env var must be set first)
@@ -155,9 +157,7 @@ class OrderUpdateTests(unittest.TestCase):
     def test_update_sets_order_id_and_cancelled(self):
         import tempfile
         from order_log import append_order, read_orders, update_order
-        data = Path(__file__).resolve().parent / "data"
-        data.mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
-        with tempfile.TemporaryDirectory(dir=str(data)) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"AUTOMATION_ORDERS_LOG": os.path.join(tmp, "o.csv")}):
                 row = order_log.append_order({"store": "Flipkart", "status": "Awaiting confirmation", "product_name": "x"})
                 order_log.update_order(row["recorded_at"], "Flipkart", {"order_id": "OD339341159126302100", "status": "Confirmed"})
@@ -176,9 +176,7 @@ class CancelApiTests(unittest.TestCase):
         from app import app
         from order_log import append_order
         client = tests_support.use_authed_client(app).test_client()
-        data = Path(__file__).resolve().parent / "data"
-        data.mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
-        with tempfile.TemporaryDirectory(dir=str(data)) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"AUTOMATION_ORDERS_LOG": os.path.join(tmp, "o.csv")}):
                 ok = order_log.append_order({"store": "Flipkart", "order_id": "OD339341159126302100", "status": "Confirmed", "account": "1"})
                 done = order_log.append_order({"store": "Flipkart", "order_id": "OD123456789012345678", "status": "Cancelled", "account": "1",

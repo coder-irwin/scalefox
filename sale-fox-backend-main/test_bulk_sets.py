@@ -18,10 +18,9 @@ FLIPKART_UNSET = "Flipkart did not expose a quantity control that could be set a
 
 
 class LocalTmp:
-    """Temp folders inside the project's data/ (never /tmp)."""
+    """Temp folders outside the repo (TMPDIR)."""
     def setUp(self):
-        (HERE / "data").mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
-        self.tmp = tempfile.TemporaryDirectory(dir=HERE / "data", prefix="_test_sets_")
+        self.tmp = tempfile.TemporaryDirectory(prefix="salefox_test_sets_")
         self.env = mock.patch.dict(os.environ, {"SALEFOX_STORE_ANSWERS": os.path.join(self.tmp.name, "answers.json"),
                                                 "SALEFOX_PROFILE_BLOCKS": os.path.join(self.tmp.name, "blocks.json")})
         self.env.start()

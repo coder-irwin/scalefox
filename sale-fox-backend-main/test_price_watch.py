@@ -2,13 +2,15 @@
 
 import tests_support  # noqa: F401  (API token for the Flask test client)
 import os
+import tempfile
 import shutil
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-TEST_DIR = HERE / "data" / "_test_price_watch"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_price_watch_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_DIR = TEST_DATA / "_test_price_watch"
 os.environ["PRICE_WATCH_DIR"] = str(TEST_DIR)
 
 from app import app  # noqa: E402

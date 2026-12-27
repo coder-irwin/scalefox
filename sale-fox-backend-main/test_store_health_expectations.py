@@ -1,6 +1,7 @@
 """18 Dec 2026: store_health EXPECTATIONS - known-good queries must keep returning at least N products, so a store
-change raises an alert instead of a silent 'not sold'. Fake search only (no network); temp folder in data/."""
+change raises an alert instead of a silent 'not sold'. Fake search only (no network); temp folder outside the repo (TMPDIR)."""
 import os
+import tempfile
 import shutil
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import tests_support  # noqa: F401
 import store_health as sh
 
-TMP = Path(__file__).resolve().parent / "data" / "_test_store_health_expect"
+TMP = Path(tempfile.mkdtemp(prefix="salefox_store_health_expect_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
 
 
 def items(n):

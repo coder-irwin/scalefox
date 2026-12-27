@@ -3,14 +3,16 @@
 import tests_support  # noqa: F401  (API token for the Flask test client)
 import json
 import os
+import tempfile
 os.environ.setdefault("AUTOMATION_CHECKOUT_DISABLED", "")  # tests also cover Croma's checkout code
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-TEST_ACCOUNTS = HERE / "data" / "_test_accounts.json"
-TEST_LOG = HERE / "data" / "orders" / "_test_orders_accounts.csv"
+TEST_DATA = Path(tempfile.mkdtemp(prefix="salefox_accounts_"))  # scratch outside the repo (TMPDIR); data/ is git-ignored and missing in a fresh checkout
+TEST_ACCOUNTS = TEST_DATA / "_test_accounts.json"
+TEST_LOG = TEST_DATA / "orders" / "_test_orders_accounts.csv"
 os.environ["AUTOMATION_ACCOUNTS_FILE"] = str(TEST_ACCOUNTS)
 os.environ["AUTOMATION_ORDERS_LOG"] = str(TEST_LOG)
 

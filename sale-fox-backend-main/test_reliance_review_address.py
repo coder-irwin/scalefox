@@ -93,8 +93,7 @@ class RelianceReviewTests(unittest.TestCase):
         from selenium import webdriver
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); o.add_argument("--window-size=1400,1000")
         cls.d = webdriver.Chrome(options=o)
-        (HERE / "logs").mkdir(exist_ok=True)
-        cls.dir = Path(tempfile.mkdtemp(prefix="reliance_review_", dir=HERE / "logs"))
+        cls.dir = Path(tempfile.mkdtemp(prefix="salefox_reliance_review_"))
 
     @classmethod
     def tearDownClass(cls):
@@ -202,8 +201,7 @@ class RelianceHeaderLocationTests(unittest.TestCase):
         from selenium import webdriver
         o = webdriver.ChromeOptions(); o.add_argument("--headless=new"); o.add_argument("--window-size=1400,1000")
         cls.d = webdriver.Chrome(options=o)
-        (HERE / "logs").mkdir(exist_ok=True)
-        cls.dir = Path(tempfile.mkdtemp(prefix="reliance_location_", dir=HERE / "logs"))
+        cls.dir = Path(tempfile.mkdtemp(prefix="salefox_reliance_location_"))
 
     @classmethod
     def tearDownClass(cls):

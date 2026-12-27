@@ -1,5 +1,5 @@
 """People across stores, profile name + contact email, ready matrix, orders enrichment, keep-alive status / manual
-check (18 Dec 2026). Temporary files inside data/_test_people_*; no store and no browser is opened."""
+check (18 Dec 2026). Temporary files outside the repo (TMPDIR); no store and no browser is opened."""
 import json
 import os
 import shutil
@@ -43,8 +43,7 @@ def _accounts():
 
 class Base(unittest.TestCase):
     def setUp(self):
-        (HERE / "data").mkdir(exist_ok=True)
-        self.tmp = Path(tempfile.mkdtemp(prefix="_test_people_", dir=HERE / "data"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="salefox_test_people_"))
         (self.tmp / "accounts.json").write_text(json.dumps(_accounts()))
         self.env = patch.dict(os.environ, {
             "AUTOMATION_ACCOUNTS_FILE": str(self.tmp / "accounts.json"),
