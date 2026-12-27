@@ -342,8 +342,8 @@ def records(app: App) -> dict:
     ov = app.get_json("/api/setup/overview")
     addresses = app.get_json("/api/setup/addresses").get("addresses") or []
     people = app.get_json("/api/setup/people").get("people") or []
-    return {"profiles": int((ov.get("steps") or {}).get("profiles") or 0),
-            "cards": int((ov.get("steps") or {}).get("cards") or 0),
+    return {"profiles": int((ov.get("progress") or ov.get("steps") or {}).get("profiles") or 0),
+            "cards": int((ov.get("progress") or ov.get("steps") or {}).get("cards") or 0),
             "addresses": sorted(a.get("id", "") for a in addresses),
             "people": sorted(p.get("id", "") for p in people)}
 
