@@ -1,0 +1,31 @@
+/* 27 Dec 2026 (public app step 10): "Send logs to developer" - sidebar entry + dialog above the sidebar (1000),
+   navbar (1200) and the first-run wizard (1300). */
+.sendlogs-entry { padding: 4px 10px 8px; border-top: 1px solid #e5e7eb; }
+.sendlogs-overlay { position: fixed; inset: 0; z-index: 1400; background: rgba(15, 23, 42, .45); display: flex;
+  align-items: flex-start; justify-content: center; overflow-y: auto; padding: 48px 16px; text-align: left; }
+.sendlogs { width: 100%; max-width: 560px; background: #fff; color: #0f172a; border-radius: 14px; padding: 20px 22px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, .25); font-size: 14px; }
+.sendlogs-head { display: flex; justify-content: space-between; align-items: center; }
+.sendlogs-head h3 { margin: 0; font-size: 19px; }
+.sendlogs-x { background: none; border: none; font-size: 18px; cursor: pointer; color: #64748b; }
+.sendlogs-lead { color: #475569; margin: 8px 0 14px; line-height: 1.5; }
+.sendlogs-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.sendlogs-row label { font-weight: 600; }
+.sendlogs-row select { padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; font-size: 14px; }
+.sendlogs-check { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 12px; line-height: 1.4; }
+.sendlogs-check small { color: #64748b; }
+.sendlogs-box { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: #f8fafc; }
+.sendlogs-box ul { margin: 6px 0 0 18px; padding: 0; line-height: 1.6; }
+.sendlogs-safe { background: #f0fdf4; border-color: #bbf7d0; line-height: 1.5; }
+.sendlogs-safe strong { color: #166534; display: block; margin-bottom: 2px; }
+.sendlogs-dim { color: #64748b; }
+.sendlogs-msg { border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; line-height: 1.5; }
+.sendlogs-msg.good { background: #eff6ff; border: 1px solid #bfdbfe; }
+.sendlogs-msg.bad { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+.sendlogs-path { word-break: break-all; background: #e2e8f0; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+.sendlogs-actions { display: flex; align-items: center; gap: 10px; justify-content: flex-end; margin-top: 6px; }
+.sendlogs-link { margin-right: auto; color: #2563eb; font-size: 13px; }
+.sendlogs-btn { background: #2874f0; color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font-weight: 600;
+  cursor: pointer; font-size: 14px; }
+.sendlogs-btn:disabled { opacity: .6; cursor: wait; }
+.sendlogs-btn.ghost { background: #fff; color: #334155; border: 1px solid #cbd5e1; }

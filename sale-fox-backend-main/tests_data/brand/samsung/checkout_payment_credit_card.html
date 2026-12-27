@@ -1,0 +1,14 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.samsung.select_payment/card_form reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Checkout</title><style>mat-form-field{display:block}</style></head><body>
+<div class="payment-modes-type">
+<mat-expansion-panel data-index="0"><mat-expansion-panel-header aria-expanded="true" aria-disabled="false"><span class="payment-title">Credit Card</span></mat-expansion-panel-header>
+<div class="mat-expansion-panel-body">
+  <mat-form-field><label for="card-number">Card Number</label><input id="card-number" formcontrolname="cardNumber" type="text" inputmode="numeric"></mat-form-field>
+  <mat-form-field><label for="card-name">Name on Card</label><input id="card-name" formcontrolname="cardName" type="text"></mat-form-field>
+  <mat-form-field><label for="expiry">MM/YY</label><input id="expiry" formcontrolname="cardExpiry" type="text"></mat-form-field>
+  <mat-form-field><label for="cvnNumber">CVV</label><input id="cvnNumber" formcontrolname="cardCvv" type="password" maxlength="4"></mat-form-field>
+  <app-payment-modes-terms-and-conditions><mat-checkbox class="mat-mdc-checkbox mat-mdc-checkbox-checked"><input type="checkbox" id="cc-terms"><label for="cc-terms">I agree to the Terms of Service, Terms of Use and Privacy Policy.</label></mat-checkbox></app-payment-modes-terms-and-conditions>
+  <button class="pill-btn disabled" disabled>Confirm order and pay</button>
+</div></mat-expansion-panel>
+</div>
+</body></html>

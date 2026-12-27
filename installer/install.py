@@ -1,0 +1,1305 @@
+#!/usr/bin/env python3
+"""Scalefox installer (macOS + Windows). Standard library only, Python 3.9+.
+
+    python install.py                 install, or repair an existing install (safe to re-run)
+    python install.py --latest        re-run and move to the newest published release
+    python install.py --uninstall     remove the app and autostart; your data folder is KEPT
+    python install.py --uninstall --delete-data   also delete the data folder (asks you to confirm)
+
+Every step is printed and appended to <install root>/installer.log.
+
+Layout:
+    install root  macOS ~/Scalefox        Windows %LOCALAPPDATA%\\Scalefox      (code, venv-<tag>, launcher)
+    data root     macOS ~/ScalefoxData    Windows %LOCALAPPDATA%\\ScalefoxData  (never touched by updates)
+Overrides (tests): SCALEFOX_HOME, SCALEFOX_DATA_DIR, SCALEFOX_PORT.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import logging
+import os
+import platform
+import plistlib
+import re
+import secrets
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+import zipfile
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Dict, List, Optional, Tuple
+from xml.sax.saxutils import escape as xml_escape
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import launcher as L  # noqa: E402  (shared paths/health/stop helpers; lives next to this file)
+
+INSTALLER_VERSION = "1.0.0"
+APP_NAME = "Scalefox"
+
+# Public repo. PLACEHOLDER until the owner publishes it: set both before the first public release
+# (scripts/release.py refuses to release while an OWNER/ placeholder is left). Installs use GITHUB_REPO's
+# PUBLISHED GitHub Releases only, exactly like updater/update.py; REPO_URL is the human-facing address.
+REPO_URL = "https://github.com/coder-irwin/scalefox.git"
+GITHUB_REPO = "coder-irwin/scalefox"
+GITHUB_API = "https://api.github.com"
+# Test/override hooks (same idea as the updater's `api` argument): SCALEFOX_GITHUB_API, SCALEFOX_GITHUB_REPO.
+
+LAUNCHD_LABEL = "in.scalefox.user"
+FORBIDDEN_LAUNCHD_LABELS = ("com.scalefox.app",)  # reserved for the developer build; never touched
+WINDOWS_TASK_NAME = "Scalefox"
+PYTHON_VERSION = "3.12"
+CHROME_DOWNLOAD_URL = "https://www.google.com/chrome/"
+
+# uv: pinned release, SHA-256 from the official release assets (astral-sh/uv 0.11.26).
+UV_VERSION = "0.11.26"
+UV_DOWNLOAD = "https://github.com/astral-sh/uv/releases/download/{version}/{asset}"
+UV_ASSETS: Dict[Tuple[str, str], Tuple[str, str]] = {
+    ("Darwin", "arm64"): ("uv-aarch64-apple-darwin.tar.gz",
+                          "8f7fbf1708399b921857bce71e1d60f0d3ccf52a30caebc1c1a2f175dce13ab6"),
+    ("Darwin", "x86_64"): ("uv-x86_64-apple-darwin.tar.gz",
+                           "922b460202707dd5f4ccacbadbe7f6a546cc46e82a99bf50ca99a7977a78eddd"),
+    ("Windows", "x86_64"): ("uv-x86_64-pc-windows-msvc.zip",
+                            "4e1278ede866be6c0bf32d2f466cc6de7a9fb399ecf20c9ce2d186e52424be47"),
+    ("Windows", "arm64"): ("uv-aarch64-pc-windows-msvc.zip",
+                           "98246149741f558e25e45ecf2b0b20f34de0634269f2bf0dcb4012d4b6ba289a"),
+}
+
+DATA_SUBDIRS = ("db", "cards", "chrome-profiles", "logs", "backups", "run")
+COPY_IGNORE = (".git", "__pycache__", "*.pyc", "node_modules", ".venv", "venv", ".DS_Store", "_tmp",
+               ".pytest_cache")
+SEMVER_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+log = logging.getLogger("scalefox.install")
+
+
+class InstallError(Exception):
+    def __init__(self, message: str, hint: str = ""):
+        super().__init__(message)
+        self.hint = hint
+
+
+# =========================================================================== pure helpers (unit tested)
+
+def normalize_arch(machine: str) -> str:
+    m = (machine or "").lower()
+    if m in ("arm64", "aarch64", "armv8", "arm64e"):
+        return "arm64"
+    if m in ("x86_64", "amd64", "x64"):
+        return "x86_64"
+    return m
+
+
+def detect_arch(system: str, env: Optional[Dict[str, str]] = None) -> str:
+    env = os.environ if env is None else env
+    if system == "Windows":
+        return normalize_arch(env.get("PROCESSOR_ARCHITEW6432") or env.get("PROCESSOR_ARCHITECTURE")
+                              or platform.machine())
+    arch = normalize_arch(platform.machine())
+    if system == "Darwin" and arch == "x86_64":  # Python under Rosetta on Apple silicon
+        try:
+            out = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True,
+                                 timeout=10).stdout.strip()
+            if out == "1":
+                return "arm64"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return arch
+
+
+def uv_asset(system: str, arch: str) -> Tuple[str, str, str]:
+    """(asset file name, sha256, binary name inside the archive)."""
+    key = (system, arch)
+    if key not in UV_ASSETS:
+        raise InstallError(f"This computer ({system} {arch}) is not supported.",
+                           "Scalefox supports macOS (Apple silicon / Intel) and Windows 64-bit.")
+    asset, sha = UV_ASSETS[key]
+    return asset, sha, ("uv.exe" if system == "Windows" else "uv")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract_member(archive: Path, binary: str, dest: Path) -> None:
+    """Copy the single file named `binary` (any folder) out of a .tar.gz or .zip; nothing else is extracted."""
+    data = None
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                if not info.is_dir() and info.filename.replace("\\", "/").rsplit("/", 1)[-1] == binary:
+                    data = zf.read(info)
+                    break
+    else:
+        with tarfile.open(archive, "r:gz") as tf:
+            for member in tf.getmembers():
+                if member.isfile() and member.name.rsplit("/", 1)[-1] == binary:
+                    fh = tf.extractfile(member)
+                    data = fh.read() if fh else None
+                    break
+    if not data:
+        raise InstallError(f"{binary} not found inside {archive.name}")
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.chmod(0o755)
+    os.replace(tmp, dest)
+
+
+def pick_latest_tag(tags: List[str]) -> Optional[str]:
+    best = None
+    for t in tags:
+        m = SEMVER_TAG.match(t.strip())
+        if m:
+            key = tuple(int(x) for x in m.groups())
+            if best is None or key > best[0]:
+                best = (key, t.strip())
+    return best[1] if best else None
+
+
+def parse_ls_remote_tags(output: str) -> List[str]:
+    tags = []
+    for line in output.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+            name = parts[1][len("refs/tags/"):]
+            if name.endswith("^{}"):
+                name = name[:-3]
+            tags.append(name)
+    return sorted(set(tags))
+
+
+def is_git_url(s: str) -> bool:
+    return "://" in s or s.startswith("git@") or s.endswith(".git")
+
+
+def lock_has_requirements(text: str) -> bool:
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return True
+    return False
+
+
+def launchagent_plist(python: str, launcher: str, install_root: str, data_root: str,
+                      label: str = LAUNCHD_LABEL) -> dict:
+    if label in FORBIDDEN_LAUNCHD_LABELS:
+        raise InstallError(f"Refusing to use LaunchAgent label {label} (reserved).")
+    logs = str(Path(data_root) / "logs")
+    return {
+        "Label": label,
+        "ProgramArguments": [python, launcher, "--wait-lock"],
+        "WorkingDirectory": install_root,
+        "RunAtLoad": True,
+        # Restart the launcher whenever it exits with an error or is killed; a clean `launcher.py --stop`
+        # (exit 0) stays stopped until the next login. The launcher itself restarts a crashed/hung app.
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 30,
+        "EnvironmentVariables": {
+            "SCALEFOX_HOME": install_root,
+            "SCALEFOX_DATA_DIR": data_root,
+            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        "StandardOutPath": str(Path(logs) / "launchd.out.log"),
+        "StandardErrorPath": str(Path(logs) / "launchd.err.log"),
+    }
+
+
+def launchctl_commands(uid: int, plist_path: str, label: str = LAUNCHD_LABEL) -> Dict[str, List[str]]:
+    if label in FORBIDDEN_LAUNCHD_LABELS:
+        raise InstallError(f"Refusing to touch LaunchAgent {label} (reserved).")
+    domain = f"gui/{uid}"
+    return {
+        "bootout": ["launchctl", "bootout", f"{domain}/{label}"],
+        "bootstrap": ["launchctl", "bootstrap", domain, plist_path],
+        "load_fallback": ["launchctl", "load", "-w", plist_path],
+        "unload_fallback": ["launchctl", "unload", "-w", plist_path],
+        "kickstart": ["launchctl", "kickstart", "-k", f"{domain}/{label}"],
+    }
+
+
+def windows_user(env: Optional[Dict[str, str]] = None) -> str:
+    env = os.environ if env is None else env
+    user = env.get("USERNAME") or "user"
+    domain = env.get("USERDOMAIN")
+    return f"{domain}\\{user}" if domain else user
+
+
+def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str) -> str:
+    """Task Scheduler 1.2 XML: at logon, restart on failure every minute, never time out, runs on battery."""
+    e = xml_escape
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Starts the local Scalefox app at logon and keeps it running.</Description>
+    <URI>\\{e(WINDOWS_TASK_NAME)}</URI>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{e(user)}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{e(user)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{e(pythonw)}"</Command>
+      <Arguments>"{e(launcher)}" --wait-lock</Arguments>
+      <WorkingDirectory>{e(workdir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def schtasks_commands(xml_path: str = "", name: str = WINDOWS_TASK_NAME) -> Dict[str, List[str]]:
+    return {
+        "create": ["schtasks", "/Create", "/TN", name, "/XML", xml_path, "/F"],
+        "run": ["schtasks", "/Run", "/TN", name],
+        "end": ["schtasks", "/End", "/TN", name],
+        "delete": ["schtasks", "/Delete", "/TN", name, "/F"],
+        "query": ["schtasks", "/Query", "/TN", name],
+    }
+
+
+def icacls_command(path: str, user: str) -> List[str]:
+    """Windows equivalent of chmod 600: drop inherited ACEs, grant only the current user full control."""
+    return ["icacls", path, "/inheritance:r", "/grant:r", f"{user}:F"]
+
+
+def windows_desktop_dir(env: Optional[Dict[str, str]] = None, registry_value: Optional[str] = None) -> str:
+    """Desktop folder (honours OneDrive redirection via the User Shell Folders registry value)."""
+    env = os.environ if env is None else env
+    if registry_value is None and L.system_name() == "Windows":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                registry_value = winreg.QueryValueEx(k, "Desktop")[0]
+        except OSError:
+            registry_value = None
+    if registry_value:
+        expanded = re.sub(r"%([^%]+)%", lambda m: env.get(m.group(1), m.group(0)), registry_value)
+        if "%" not in expanded:
+            return expanded
+    return str(PureWindowsPath(env.get("USERPROFILE") or "C:\\Users\\Default") / "Desktop")
+
+
+def shortcut_spec(system: str, desktop: str, url: str) -> Tuple[str, bytes]:
+    """(file path, file bytes) of the desktop link that opens the app in the browser."""
+    if system == "Windows":
+        path = str(PureWindowsPath(desktop) / f"{APP_NAME}.url")
+        body = f"[InternetShortcut]\r\nURL={url}\r\nIconIndex=0\r\n".encode("utf-8")
+        return path, body
+    path = str(Path(desktop) / f"{APP_NAME}.webloc")
+    return path, plistlib.dumps({"URL": url})
+
+
+def chrome_candidates(system: str, env: Optional[Dict[str, str]] = None) -> List[str]:
+    env = os.environ if env is None else env
+    if system == "Darwin":
+        rel = "Google Chrome.app/Contents/MacOS/Google Chrome"
+        home = env.get("HOME") or os.path.expanduser("~")
+        return [f"/Applications/{rel}", f"{home}/Applications/{rel}"]
+    if system == "Windows":
+        out = []
+        for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = env.get(var)
+            if base:
+                out.append(str(PureWindowsPath(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+        return out
+    return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"]
+
+
+def find_chrome(system: str, env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    for c in chrome_candidates(system, env):
+        if os.path.isfile(c):
+            return c
+    if system == "Windows":
+        try:
+            import winreg
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                try:
+                    with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe") as k:
+                        val = winreg.QueryValueEx(k, "")[0]
+                        if val and os.path.isfile(val):
+                            return val
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+    return None
+
+
+def clean_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    for k in L.SCRUB_ENV:
+        env.pop(k, None)
+    return env
+
+
+def path_inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _rmtree_onerror(func, path, _exc):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def rmtree(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_rmtree_onerror)
+        else:
+            shutil.rmtree(path, onerror=_rmtree_onerror)
+
+
+def now_iso() -> str:
+    return _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+# =========================================================================== installer
+
+class Installer:
+    def __init__(self, args: argparse.Namespace, system: Optional[str] = None):
+        self.args = args
+        self.system = system or L.system_name()
+        self.is_win = self.system == "Windows"
+        self.install_root, self.data_root = L.resolve_roots()
+        self.dry_system = os.environ.get("SCALEFOX_SYSTEM_DRY_RUN") == "1"
+        self.step_no = 0
+        self.step_total = 0
+        self.warnings: List[str] = []
+        self.state = self._read_state()
+        self.uv: Optional[Path] = None
+        self.autostart_started = False
+
+    # ---------------------------------------------------------------- plumbing
+    @property
+    def bin_dir(self) -> Path:
+        return self.install_root / "bin"
+
+    def app_venv(self, tag: str) -> Path:
+        """Per-release app venv, same name the updater uses (its Layout.venv_dir)."""
+        return self.install_root / f"venv-{tag}"
+
+    @property
+    def launcher_venv(self) -> Path:
+        """Stable stdlib-only interpreter for launcher.py (autostart points here; updates never prune it)."""
+        return self.install_root / "launcher-venv"
+
+    @property
+    def releases(self) -> Path:
+        return self.install_root / "releases"
+
+    @property
+    def state_path(self) -> Path:
+        return self.install_root / "install-state.json"
+
+    def _read_state(self) -> dict:
+        try:
+            with open(self.install_root / "install-state.json", "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_state(self) -> None:
+        self.state["schema_version"] = 1
+        self.state["updated_at"] = now_iso()
+        self.state.setdefault("installed_at", self.state["updated_at"])
+        tmp = self.state_path.with_name("install-state.json.tmp")
+        tmp.write_text(json.dumps(self.state, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+    def setup_logging(self, log_file: Optional[Path]) -> None:
+        log.handlers[:] = []
+        log.setLevel(logging.DEBUG)  # command output goes to the log file only
+        log.propagate = False
+        console = logging.StreamHandler(sys.stdout)
+        console.setLevel(logging.INFO)
+        console.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(console)
+        if log_file is not None:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            fh = logging.FileHandler(log_file, encoding="utf-8")
+            fh.setLevel(logging.DEBUG)
+            fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            log.addHandler(fh)
+
+    def step(self, title: str) -> None:
+        self.step_no += 1
+        log.info("")
+        log.info("[%d/%d] %s", self.step_no, self.step_total, title)
+
+    def info(self, msg: str, *a) -> None:
+        log.info("    " + msg, *a)
+
+    def warn(self, msg: str) -> None:
+        self.warnings.append(msg)
+        log.warning("    WARNING: %s", msg)
+
+    def run(self, cmd: List[str], env: Optional[Dict[str, str]] = None, check: bool = True,
+            cwd: Optional[str] = None, timeout: Optional[float] = 1800) -> subprocess.CompletedProcess:
+        log.debug("run: %s", cmd)
+        try:
+            proc = subprocess.run([str(c) for c in cmd], env=env, cwd=cwd, capture_output=True, text=True,
+                                  timeout=timeout)
+        except FileNotFoundError as exc:
+            raise InstallError(f"Program not found: {cmd[0]}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise InstallError(f"Timed out: {' '.join(map(str, cmd[:3]))}") from exc
+        for stream in (proc.stdout, proc.stderr):
+            for line in (stream or "").strip().splitlines()[-40:]:
+                log.debug("    | %s", line)
+        if check and proc.returncode != 0:
+            tail = "\n".join(((proc.stderr or "") + (proc.stdout or "")).strip().splitlines()[-12:])
+            raise InstallError(f"Command failed ({proc.returncode}): {' '.join(map(str, cmd[:4]))}\n{tail}")
+        return proc
+
+    def run_system(self, cmd: List[str], check: bool = False) -> subprocess.CompletedProcess:
+        """Commands that change the computer (launchctl / schtasks / icacls). Dry-run for tests."""
+        if self.dry_system:
+            log.info("    DRY RUN (not executed): %s", " ".join(map(str, cmd)))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return self.run(cmd, check=check, timeout=120)
+
+    def safety_checks(self) -> None:
+        home = Path(os.environ.get("HOME") or os.path.expanduser("~")).resolve()
+        for name, p in (("install root", self.install_root), ("data root", self.data_root)):
+            rp = p.resolve()
+            if rp == home or rp == Path(rp.anchor) or ".sale-fox" in rp.parts:
+                raise InstallError(f"Refusing to use {rp} as the {name}.")
+        if self.install_root.resolve() == self.data_root.resolve() \
+                or path_inside(self.data_root, self.install_root) or path_inside(self.install_root, self.data_root):
+            raise InstallError("The install root and data root must be separate folders "
+                               f"({self.install_root} / {self.data_root}).")
+
+    def port(self) -> int:
+        if getattr(self.args, "port", None):
+            return int(self.args.port)
+        return L.resolve_port(self.data_root)
+
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port()}"
+
+    # ---------------------------------------------------------------- install
+    def install(self) -> int:
+        self.safety_checks()
+        self.install_root.mkdir(parents=True, exist_ok=True)
+        self.setup_logging(self.install_root / "installer.log")
+        self.step_total = 13
+        log.info("=" * 60)
+        log.info("Scalefox installer %s  (%s)", INSTALLER_VERSION, now_iso())
+        log.info("Install folder: %s", self.install_root)
+        log.info("Data folder:    %s", self.data_root)
+
+        self.step("Checking this computer")
+        arch = detect_arch(self.system)
+        self.info("%s %s, installer running on Python %s", self.system, arch, platform.python_version())
+        if self.system not in ("Darwin", "Windows"):
+            self.warn(f"{self.system} is not an officially supported system (macOS and Windows are).")
+
+        self.step("Stopping Scalefox if it is already running (repair)")
+        # --no-autostart on a repair also removes an autostart entry left by an earlier install
+        self.stop_everything(remove_autostart=bool(self.args.no_autostart))
+
+        self.step("Getting uv (Python/package manager)")
+        self.uv = self.ensure_uv(arch)
+
+        self.step(f"Getting Python {PYTHON_VERSION}")
+        python = self.ensure_python()
+
+        self.step("Getting the Scalefox code")
+        tag, release = self.fetch_code()
+
+        self.step("Creating the Python environment from requirements.lock")
+        self.build_venv(python, release, tag)
+
+        self.step(f"Switching to version {tag}")
+        self.point_current(tag)
+        self.copy_support_files(release)
+
+        self.step("Creating the data folder, admin key and settings")
+        self.prepare_data_root()
+
+        self.step("Checking Google Chrome")
+        self.check_chrome()
+
+        self.step("Setting up start at login")
+        if self.args.no_autostart:
+            self.info("skipped (--no-autostart)")
+            self.state["autostart"] = None
+        else:
+            self.install_autostart()
+
+        self.step("Creating the desktop link")
+        if self.args.no_shortcut:
+            self.info("skipped (--no-shortcut)")
+        else:
+            self.create_shortcut()
+        self._write_state()
+
+        self.step("Starting Scalefox")
+        self.start_app()
+
+        self.step("Opening Scalefox in your browser")
+        if self.args.no_browser:
+            self.info("skipped (--no-browser); open %s yourself", self.url())
+        else:
+            try:
+                webbrowser.open(self.url())
+                self.info("opened %s", self.url())
+            except Exception:  # noqa: BLE001
+                self.warn(f"Could not open the browser. Open {self.url()} yourself.")
+
+        log.info("")
+        log.info("Scalefox %s is installed and running: %s", tag, self.url())
+        log.info("  Code:  %s", self.install_root)
+        log.info("  Data:  %s  (kept on updates and uninstall)", self.data_root)
+        log.info("  Logs:  %s and %s", self.install_root / "installer.log", self.data_root / "logs")
+        for w in self.warnings:
+            log.info("  WARNING: %s", w)
+        return 0
+
+    # ---------------------------------------------------------------- steps
+    def stop_everything(self, remove_autostart: bool) -> None:
+        """Stop autostart-managed and manually started launchers (so files can be replaced)."""
+        was_running = self._scalefox_running()  # asked first: the LaunchAgent bootout below stops the launcher
+        if self.system == "Darwin":
+            plist = self.launchagent_path()
+            if plist.exists():
+                cmds = launchctl_commands(os.getuid(), str(plist))
+                proc = self.run_system(cmds["bootout"])
+                if proc.returncode != 0:  # not loaded, or an older macOS: try the legacy command too
+                    self.run_system(cmds["unload_fallback"])
+                self.info("LaunchAgent %s stopped", LAUNCHD_LABEL)
+                if remove_autostart:
+                    plist.unlink()
+                    self.info("removed %s", plist)
+        elif self.is_win and self._windows_task_exists():
+            cmds = schtasks_commands()
+            self.run_system(cmds["end"])
+            if remove_autostart:
+                self.run_system(cmds["delete"])
+                self.info("removed scheduled task %s", WINDOWS_TASK_NAME)
+        if L.stop_running(self.data_root):
+            self.info("Scalefox stopped." if was_running else "no Scalefox launcher/app left running")
+        else:
+            self.warn("A Scalefox process may still be running.")
+
+    def _scalefox_running(self) -> bool:
+        """True when this data root's launcher or app process is alive (same pid checks as launcher.stop_running)."""
+        rd = L.run_dir(self.data_root)
+        pid, app_pid = L.read_pid(rd / "launcher.pid"), L.read_pid(rd / "app.pid")
+        try:
+            return bool((pid and L.pid_alive(pid) and L.is_launcher_cmdline(L.process_cmdline(pid)))
+                        or (app_pid and L.pid_alive(app_pid) and L.is_app_cmdline(L.process_cmdline(app_pid))))
+        except Exception:  # noqa: BLE001 - only picks the wording of a log line
+            return False
+
+    def _windows_task_exists(self) -> bool:
+        if self.dry_system:
+            return bool(self.state.get("autostart") == "schtasks")
+        try:
+            return self.run(schtasks_commands()["query"], check=False, timeout=60).returncode == 0
+        except InstallError:
+            return False
+
+    def uv_env(self) -> Dict[str, str]:
+        """Shared with the updater (launcher.uv_env == update.uv_env): Python + cache inside the install root."""
+        return L.uv_env(self.install_root)
+
+    def _uv_version(self, uv: Path) -> str:
+        try:
+            out = subprocess.run([str(uv), "--version"], capture_output=True, text=True, timeout=60,
+                                 env=self.uv_env())
+            return out.stdout.strip() if out.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def ensure_uv(self, arch: str) -> Path:
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        target = self.bin_dir / ("uv.exe" if self.is_win else "uv")
+        given = self.args.uv or os.environ.get("SCALEFOX_UV")
+        if given:
+            src = Path(given).expanduser().resolve()
+            if not src.is_file():
+                raise InstallError(f"--uv {src} does not exist")
+            if src != target.resolve():
+                shutil.copy2(src, target)
+            ver = self._uv_version(target)
+            if not ver:
+                raise InstallError(f"{src} does not run (uv --version failed)")
+            self.info("using provided uv: %s", ver)
+            return target
+        ver = self._uv_version(target) if target.exists() else ""
+        if ver.startswith(f"uv {UV_VERSION}"):
+            self.info("already present: %s", ver)
+            return target
+        asset, sha, binary = uv_asset(self.system, arch)
+        url = UV_DOWNLOAD.format(version=UV_VERSION, asset=asset)
+        dl_dir = self.install_root / "downloads"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        archive = dl_dir / asset
+        self.info("downloading %s", url)
+        download(url, archive)
+        got = sha256_file(archive)
+        if got != sha:
+            archive.unlink()
+            raise InstallError(f"Checksum mismatch for {asset}: expected {sha}, got {got}. Download not used.",
+                               "Check your internet connection and run the installer again.")
+        self.info("checksum OK (sha256 %s)", sha[:16] + "...")
+        extract_member(archive, binary, target)
+        archive.unlink()
+        ver = self._uv_version(target)
+        if not ver:
+            raise InstallError("uv was downloaded but does not run on this computer.")
+        self.info("installed %s", ver)
+        return target
+
+    def ensure_python(self) -> str:
+        cmd = [self.uv, "python", "install", PYTHON_VERSION, "--no-bin"]
+        if self.is_win:
+            cmd.append("--no-registry")
+        self.run(cmd, env=self.uv_env())
+        proc = self.run([self.uv, "python", "find", "--managed-python", PYTHON_VERSION], env=self.uv_env())
+        python = proc.stdout.strip().splitlines()[-1].strip() if proc.stdout.strip() else ""
+        if not python or not Path(python).exists():
+            raise InstallError(f"Python {PYTHON_VERSION} was not found after installing it.")
+        ver = self.run([python, "-c", "import sys; print(sys.version.split()[0])"], env=clean_env()).stdout.strip()
+        self.info("Python %s at %s", ver, python)
+        return python
+
+    # -- code
+    def resolve_source(self) -> Tuple[str, str]:
+        src = self.args.source
+        if src:
+            if is_git_url(src) and not Path(src).expanduser().exists():
+                return "git", src
+            p = Path(src).expanduser().resolve()
+            if not p.is_dir():
+                raise InstallError(f"--source {p} is not a folder or git URL")
+            if path_inside(self.install_root, p) or path_inside(self.data_root, p):
+                raise InstallError("The install/data folders cannot be inside --source.")
+            if (p / ".git").exists():
+                return "git", str(p)
+            return "dir", str(p)
+        repo = github_repo()
+        if not repo_configured(repo):
+            raise InstallError(f"The public repository is not set yet (GITHUB_REPO placeholder {repo!r}).",
+                               "Use --source <folder or git repo>, or set REPO_URL/GITHUB_REPO in install.py.")
+        return "github-release", repo
+
+    def git_env(self) -> Dict[str, str]:
+        env = clean_env()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        return env
+
+    def git_url(self, source: str) -> str:
+        p = Path(source)
+        return p.as_uri() if p.is_absolute() and p.exists() else source
+
+    def choose_tag(self, kind: str, source: str) -> str:
+        if self.args.tag and not L.TAG_RE.match(self.args.tag):
+            raise InstallError(f"Invalid version tag {self.args.tag!r}: releases are tagged vX.Y.Z "
+                               "(for example v1.4.0).")
+        if kind == "github-release" and self.args.tag:
+            tag = self.args.tag
+            if not is_published_release(source, tag):
+                raise InstallError(f"{tag} is not a published release of {source} (drafts, pre-releases and "
+                                   "tags without a release are never installed).",
+                                   "Pick a version listed on the repository's Releases page, or leave out --tag.")
+            self.info("%s is a published release", tag)
+        elif self.args.tag:
+            tag = self.args.tag
+        elif kind == "dir":
+            vf = Path(source) / "VERSION"
+            tag = vf.read_text(encoding="utf-8").strip() if vf.is_file() else "v0.0.0"
+        elif (not self.args.latest and self.state.get("tag") and self.state.get("source") == source
+              and (self.releases / self.state["tag"]).is_dir()):
+            tag = self.state["tag"]
+            self.info("repair: keeping installed version %s (use --latest for the newest)", tag)
+        elif kind == "git":
+            out = self.run(["git", "ls-remote", "--tags", "--refs", self.git_url(source)], env=self.git_env(),
+                           timeout=300).stdout
+            tag = pick_latest_tag(parse_ls_remote_tags(out)) or ""
+        else:
+            tag = latest_published_release(source) or ""
+            if not tag:
+                raise InstallError(f"No published release of {source} was found.",
+                                   "A release appears once its release run has passed; try again later.")
+            self.info("newest published release: %s", tag)
+        if not tag:
+            raise InstallError(f"No release tags (vX.Y.Z) found in {source}.", "Pass --tag <name>.")
+        if not L.TAG_RE.match(tag):
+            raise InstallError(f"Invalid version tag {tag!r}: releases are tagged vX.Y.Z (for example v1.4.0).")
+        return tag
+
+    def fetch_code(self) -> Tuple[str, Path]:
+        kind, source = self.resolve_source()
+        tag = self.choose_tag(kind, source)
+        self.info("source: %s (%s), version %s", source, kind, tag)
+        self.releases.mkdir(parents=True, exist_ok=True)
+        final = self.releases / tag
+        if kind != "dir" and final.is_dir() and L.find_app_entry(final) and not self.args.refetch:
+            self.info("releases/%s already present", tag)
+        else:
+            incoming = self.releases / f".incoming-{tag}-{os.getpid()}"
+            rmtree(incoming)
+            try:
+                if kind == "git":
+                    if not git_available(self.system):
+                        raise InstallError("git is needed for a git --source but is not installed.")
+                    self.run(["git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1",
+                              "--branch", tag, self.git_url(source), str(incoming)], env=self.git_env(),
+                             timeout=1800)
+                elif kind == "dir":
+                    shutil.copytree(source, incoming, symlinks=True,
+                                    ignore=shutil.ignore_patterns(*COPY_IGNORE))
+                else:  # github-release: the published tag's tarball, as the updater fetches it
+                    tpath = self.install_root / "downloads" / f"{tag}.tar.gz"
+                    tpath.parent.mkdir(parents=True, exist_ok=True)
+                    download(f"{github_api()}/repos/{source}/tarball/{tag}", tpath)
+                    try:
+                        extract_tar_strip(tpath, incoming)
+                    finally:
+                        tpath.unlink()
+                if not L.find_app_entry(incoming):
+                    raise InstallError(f"Version {tag} has no app.py (looked in: "
+                                       f"{', '.join(s or 'release root' for s in L.APP_DIR_CANDIDATES)}).")
+                rmtree(final)
+                os.replace(incoming, final)
+            finally:
+                rmtree(incoming)
+            self.info("code ready in releases/%s", tag)
+        dist, which = L.frontend_dist_dir(final)
+        if which == "frontend-dist":
+            self.info("dashboard files: %s", dist)
+        elif which == "fallback":
+            self.warn(f"Version {tag} has no {L.FRONTEND_DIST}/; the dashboard will be served from {dist}.")
+        else:
+            self.warn(f"Version {tag} has no prebuilt dashboard ({L.FRONTEND_DIST}/); the dashboard will not load.")
+        self.state.update({"tag": tag, "source": source, "source_kind": kind})
+        return tag, final
+
+    def build_venv(self, python: str, release: Path, tag: str) -> None:
+        lock = L.find_lock_file(release)  # same search order as the updater
+        if lock is None:
+            raise InstallError(f"requirements.lock not found in {release.name}.",
+                               "Every release must ship a pinned requirements.lock.")
+        venv = self.app_venv(tag)
+        rmtree(venv)
+        self.run([self.uv, "venv", "--python", python, str(venv)], env=self.uv_env())
+        vpy = L.venv_python(venv, system=self.system)
+        if lock_has_requirements(lock.read_text(encoding="utf-8")):
+            self.info("installing pinned packages from %s (this can take a few minutes)",
+                      lock.relative_to(release))
+            self.run([self.uv, "pip", "sync", "--python", str(vpy), str(lock)], env=self.uv_env(), timeout=3600)
+        else:
+            self.info("%s lists no packages", lock.name)
+        self.run([str(vpy), "-c", "import sys; print(sys.version)"], env=clean_env())
+        self.info("app environment ready: %s", venv)
+        # The launcher gets its own small venv so the autostart entry survives updates that prune venv-<tag>.
+        rmtree(self.launcher_venv)
+        self.run([self.uv, "venv", "--python", python, str(self.launcher_venv)], env=self.uv_env())
+        self.run([str(L.venv_python(self.launcher_venv, system=self.system)), "-c", "import sys"], env=clean_env())
+        self.info("launcher environment ready: %s", self.launcher_venv)
+
+    def point_current(self, tag: str) -> None:
+        if self.is_win:
+            tmp = self.install_root / "current.txt.tmp"
+            tmp.write_text(tag, encoding="utf-8")
+            os.replace(tmp, self.install_root / "current.txt")
+        else:
+            cur = self.install_root / "current"
+            if cur.exists() and not cur.is_symlink():
+                raise InstallError(f"{cur} exists and is not a link; move it away and re-run.")
+            tmp = self.install_root / "current.tmp"
+            if tmp.is_symlink() or tmp.exists():
+                tmp.unlink()
+            os.symlink(f"releases/{tag}", tmp)
+            os.replace(tmp, cur)
+        (self.install_root / "VERSION").write_text(tag + "\n", encoding="utf-8")
+        self.info("current -> releases/%s", tag)
+
+    def copy_support_files(self, release: Path) -> None:
+        """launcher.py and update.py come from the release being installed (so a repair/upgrade refreshes them);
+        the copies next to this installer are only a fallback. install.py is this installer itself."""
+        candidates = {
+            "launcher.py": (release / "installer" / "launcher.py", HERE / "launcher.py"),
+            "update.py": (release / "updater" / "update.py", HERE.parent / "updater" / "update.py"),
+            "install.py": (HERE / "install.py",),
+        }
+        for name, srcs in candidates.items():
+            dst = self.install_root / name
+            src = next((s for s in srcs if s.is_file()), None)
+            if src is None:
+                if name == "update.py":
+                    self.warn(f"update.py was not found in {release.name}/updater/; in-app updates will not work.")
+                    continue
+                raise InstallError(f"{name} is missing ({' / '.join(str(s) for s in srcs)}).")
+            if src.resolve() != dst.resolve():
+                shutil.copy2(src, dst)
+            self.info("%s <- %s", name, src)
+
+    def prepare_data_root(self) -> None:
+        self.data_root.mkdir(parents=True, exist_ok=True)
+        if not self.is_win:
+            os.chmod(self.data_root, 0o700)
+        for sub in DATA_SUBDIRS:
+            (self.data_root / sub).mkdir(exist_ok=True)
+        token = self.data_root / "api_token"
+        if token.is_file() and len(token.read_text(encoding="utf-8").strip()) >= 20:
+            self.info("admin key kept (%s)", token)
+        else:
+            tmp = token.with_name("api_token.tmp")
+            if tmp.exists():
+                tmp.unlink()
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(secrets.token_urlsafe(32))
+            os.replace(tmp, token)
+            self.info("admin key created (%s)", token)
+        if self.is_win:
+            self.run_system(icacls_command(str(token), windows_user()))
+        else:
+            os.chmod(token, 0o600)
+        settings_path = self.data_root / "settings.json"
+        settings = L.read_settings(self.data_root)
+        settings.setdefault("schema_version", 1)
+        settings.setdefault("created_at", now_iso())
+        settings.setdefault("host", L.HOST)
+        if getattr(self.args, "port", None) or os.environ.get("SCALEFOX_PORT"):
+            settings["port"] = int(self.args.port or os.environ["SCALEFOX_PORT"])
+        settings.setdefault("port", L.DEFAULT_PORT)
+        settings["install_root"] = str(self.install_root)
+        settings["updated_at"] = now_iso()
+        tmp = settings_path.with_name("settings.json.tmp")
+        tmp.write_text(json.dumps(settings, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, settings_path)
+        self.info("settings: %s (port %s)", settings_path, settings["port"])
+
+    def check_chrome(self) -> None:
+        found = find_chrome(self.system)
+        if found:
+            self.info("found %s", found)
+        else:
+            self.warn("Google Chrome is not installed. Scalefox needs it to place orders. "
+                      f"Download it from {CHROME_DOWNLOAD_URL} , install it, then you are ready.")
+
+    def launchagent_path(self) -> Path:
+        base = os.environ.get("SCALEFOX_LAUNCHAGENTS_DIR")
+        if base:
+            return Path(base) / f"{LAUNCHD_LABEL}.plist"
+        return Path(os.environ.get("HOME") or os.path.expanduser("~")) / "Library" / "LaunchAgents" / \
+            f"{LAUNCHD_LABEL}.plist"
+
+    def install_autostart(self) -> None:
+        if self.system == "Darwin":
+            plist = self.launchagent_path()
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            content = launchagent_plist(str(L.venv_python(self.launcher_venv, system=self.system)), str(self.install_root / "launcher.py"),
+                                        str(self.install_root), str(self.data_root))
+            with open(plist, "wb") as fh:
+                plistlib.dump(content, fh)
+            self.info("wrote %s", plist)
+            cmds = launchctl_commands(os.getuid(), str(plist))
+            self.run_system(cmds["bootout"])
+            proc = self.run_system(cmds["bootstrap"])
+            if proc.returncode != 0:
+                proc = self.run_system(cmds["load_fallback"])
+            if proc.returncode != 0:
+                self.warn("Could not register start-at-login (launchctl failed). Scalefox will still start now.")
+            else:
+                self.autostart_started = not self.dry_system
+                self.info("Scalefox will start at every login (LaunchAgent %s, restarts if it stops)",
+                          LAUNCHD_LABEL)
+            self.state["autostart"] = "launchd"
+        elif self.is_win:
+            xml_path = self.install_root / "scalefox-task.xml"
+            xml = windows_task_xml(str(L.venv_python(self.launcher_venv, system=self.system, windowed=True)),
+                                   str(self.install_root / "launcher.py"), str(self.install_root), windows_user())
+            xml_path.write_text(xml, encoding="utf-16")
+            cmds = schtasks_commands(str(xml_path))
+            proc = self.run_system(cmds["create"])
+            if proc.returncode != 0:
+                self.warn("Could not create the scheduled task 'Scalefox'. Scalefox will still start now.")
+            else:
+                run = self.run_system(cmds["run"])
+                self.autostart_started = run.returncode == 0 and not self.dry_system
+                self.info("Scalefox will start at every logon (scheduled task %s, restarts on failure)",
+                          WINDOWS_TASK_NAME)
+            self.state["autostart"] = "schtasks"
+        else:
+            self.warn("Start at login is not supported on this system; start it with launcher.py.")
+            self.state["autostart"] = None
+
+    def desktop_dir(self) -> Path:
+        override = os.environ.get("SCALEFOX_DESKTOP_DIR")
+        if override:
+            return Path(override)
+        if self.is_win:
+            return Path(windows_desktop_dir())
+        return Path(os.environ.get("HOME") or os.path.expanduser("~")) / "Desktop"
+
+    def create_shortcut(self) -> None:
+        path, body = shortcut_spec(self.system, str(self.desktop_dir()), self.url() + "/")
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_bytes(body)
+            self.state["shortcut"] = path
+            self.info("created %s (opens %s)", path, self.url())
+        except OSError as exc:
+            self.warn(f"Could not create the desktop link ({exc}). Bookmark {self.url()} instead.")
+
+    def port_busy(self, port: int) -> bool:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1", port)) == 0
+
+    def launcher_env(self) -> Dict[str, str]:
+        env = clean_env()
+        env["SCALEFOX_HOME"] = str(self.install_root)
+        env["SCALEFOX_DATA_DIR"] = str(self.data_root)
+        return env
+
+    def start_app(self) -> None:
+        port = self.port()
+        if not self.autostart_started:
+            if self.port_busy(port):
+                raise InstallError(f"Port {port} is already used by another program, so Scalefox cannot start.",
+                                   "Close that program (or restart the computer) and run the installer again.")
+            py = L.venv_python(self.launcher_venv, system=self.system, windowed=self.is_win)
+            cmd = [str(py), str(self.install_root / "launcher.py")]
+            kwargs = {}
+            if self.is_win:
+                kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            else:
+                kwargs["start_new_session"] = True
+            subprocess.Popen(cmd, cwd=str(self.install_root), env=self.launcher_env(), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kwargs)
+            self.info("launcher started")
+        timeout = float(self.args.timeout)
+        self.info("waiting for %s (up to %.0fs)", L.health_url(port), timeout)
+        start = time.monotonic()
+        while time.monotonic() - start < timeout:
+            if L.check_health(port, timeout=3):
+                self.info("healthy after %.1fs", time.monotonic() - start)
+                return
+            time.sleep(1)
+        tail = ""
+        for name in ("launcher.log", "app.log"):
+            p = self.data_root / "logs" / name
+            if p.is_file():
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+                tail += f"\n--- last lines of {p} ---\n" + "\n".join(lines)
+        raise InstallError(f"Scalefox did not answer {L.health_url(port)} within {timeout:.0f}s.{tail}",
+                           "Run the installer again; if it fails again send installer.log and the data logs folder.")
+
+    # ---------------------------------------------------------------- uninstall
+    def confirm_delete_data(self) -> bool:
+        want = str(self.data_root)
+        given = self.args.confirm_delete_data
+        if given is not None:
+            return Path(given).expanduser().resolve() == self.data_root.resolve()
+        if sys.stdin is not None and sys.stdin.isatty():
+            print(f"\nThis permanently deletes ALL Scalefox data in:\n  {want}\n"
+                  "(accounts, cards, signed-in store profiles, order history, backups).")
+            return input("Type DELETE to confirm: ").strip() == "DELETE"
+        return False
+
+    def uninstall(self) -> int:
+        self.safety_checks()
+        log_file = self.install_root / "installer.log" if self.install_root.is_dir() else None
+        self.setup_logging(log_file)
+        if self.args.delete_data and not self.confirm_delete_data():
+            log.info("Data deletion was not confirmed. Nothing was changed.")
+            log.info("(To delete data non-interactively pass --confirm-delete-data \"%s\")", self.data_root)
+            return 2
+        self.step_total = 5 if self.args.delete_data else 4
+        log.info("=" * 60)
+        log.info("Scalefox uninstall (%s)", now_iso())
+
+        self.step("Stopping Scalefox and removing start at login")
+        self.stop_everything(remove_autostart=True)
+
+        self.step("Removing the desktop link")
+        sc = self.state.get("shortcut")
+        if sc and Path(sc).is_file():
+            Path(sc).unlink()
+            self.info("removed %s", sc)
+        else:
+            self.info("none found")
+
+        self.step("Removing the Scalefox code")
+        markers = ("install-state.json", "installer.log", "releases", "launcher.py")
+        if self.install_root.is_dir():
+            if not any((self.install_root / m).exists() for m in markers):
+                raise InstallError(f"{self.install_root} does not look like a Scalefox install; not deleting it.")
+            for h in list(log.handlers):
+                if isinstance(h, logging.FileHandler):
+                    log.removeHandler(h)
+                    h.close()
+            rmtree(self.install_root)
+            self.info("removed %s", self.install_root)
+        else:
+            self.info("not installed at %s", self.install_root)
+
+        if self.data_root.is_dir():
+            ulog = self.data_root / "logs" / "uninstall.log"
+            ulog.parent.mkdir(parents=True, exist_ok=True)
+            with open(ulog, "a", encoding="utf-8") as fh:
+                fh.write(f"{now_iso()} code removed from {self.install_root}; data kept until next step\n")
+
+        if self.args.delete_data:
+            self.step("Deleting the data folder (confirmed)")
+            if self.data_root.is_dir():
+                if not any((self.data_root / m).exists() for m in ("api_token", "settings.json")):
+                    raise InstallError(f"{self.data_root} does not look like Scalefox data; not deleting it.")
+                rmtree(self.data_root)
+                self.info("deleted %s", self.data_root)
+            else:
+                self.info("no data folder at %s", self.data_root)
+        else:
+            self.step("Keeping your data")
+            self.info("kept %s (delete it yourself, or run --uninstall --delete-data)", self.data_root)
+        log.info("")
+        log.info("Scalefox was uninstalled.")
+        return 0
+
+
+# =========================================================================== network / git helpers
+
+_OPENER = urllib.request.build_opener()
+
+
+def download(url: str, dest: Path, timeout: float = 120) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": f"scalefox-installer/{INSTALLER_VERSION}"})
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with _OPENER.open(req, timeout=timeout) as resp, open(tmp, "wb") as out:
+            shutil.copyfileobj(resp, out, 1 << 20)
+    except OSError as exc:
+        if tmp.exists():
+            tmp.unlink()
+        raise InstallError(f"Download failed: {url} ({exc})", "Check your internet connection and re-run.")
+    os.replace(tmp, dest)
+
+
+def github_api() -> str:
+    return (os.environ.get("SCALEFOX_GITHUB_API") or GITHUB_API).rstrip("/")
+
+
+def github_repo() -> str:
+    return os.environ.get("SCALEFOX_GITHUB_REPO") or GITHUB_REPO
+
+
+def repo_configured(repo: str) -> bool:
+    return bool(re.match(r"^[\w.-]+/[\w.-]+$", repo)) and not repo.startswith("OWNER/")
+
+
+def _github_get(url: str, none_on_404: bool = False, timeout: float = 60) -> Optional[bytes]:
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                               "User-Agent": f"scalefox-installer/{INSTALLER_VERSION}"})
+    try:
+        with _OPENER.open(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            exc.close()
+        except Exception:  # noqa: BLE001 - Python 3.9 raises KeyError for an HTTPError without a body
+            pass
+        if none_on_404 and exc.code == 404:
+            return None
+        raise InstallError(f"GitHub answered HTTP {exc.code} for {url}")
+    except (urllib.error.URLError, OSError) as exc:
+        raise InstallError(f"Could not reach GitHub ({getattr(exc, 'reason', exc)}).",
+                           "Check your internet connection and run the installer again.")
+
+
+def github_json(repo: str, path: str, none_on_404: bool = False):
+    body = _github_get(f"{github_api()}/repos/{repo}{path}", none_on_404=none_on_404)
+    if body is None:
+        return None
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise InstallError(f"GitHub sent unreadable data for {path}.")
+
+
+def release_offerable(rel) -> bool:
+    """Same rule as the updater: a published (non-draft, non-pre-release) release with a plain vX.Y.Z tag."""
+    if not isinstance(rel, dict) or rel.get("draft") is not False:
+        return False
+    if rel.get("prerelease") is not False:
+        return False
+    return bool(L.TAG_RE.match(str(rel.get("tag_name") or "")))
+
+
+def latest_published_release(repo: str) -> Optional[str]:
+    """GET /releases/latest (GitHub leaves out drafts and pre-releases; checked again). Never looks at bare tags."""
+    rel = github_json(repo, "/releases/latest", none_on_404=True)
+    return str(rel["tag_name"]) if rel and release_offerable(rel) else None
+
+
+def is_published_release(repo: str, tag: str) -> bool:
+    rel = github_json(repo, f"/releases/tags/{tag}", none_on_404=True)
+    return bool(rel) and rel.get("tag_name") == tag and release_offerable(rel)
+
+
+def extract_tar_strip(archive: Path, dest: Path) -> int:
+    """Extract a GitHub release tarball whose members sit under ONE top folder (stripped), like the updater:
+    rejects absolute paths, '..' and ':' parts; skips links/devices; returns the number of files."""
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, mode="r:*") as tar:
+        members = [m for m in tar.getmembers() if m.name not in ("pax_global_header",)]
+        tops = {PurePosixPath(m.name).parts[0] for m in members if PurePosixPath(m.name).parts}
+        if len(tops) != 1:
+            raise InstallError(f"The release archive has {len(tops)} top folders, expected 1.")
+        count = 0
+        for m in members:
+            parts = PurePosixPath(m.name).parts[1:]
+            if not parts:
+                continue
+            if m.name.startswith(("/", "\\")) or any(p in ("..", "") or ":" in p for p in parts):
+                raise InstallError(f"The release archive has an unsafe path: {m.name!r}")
+            target = dest.joinpath(*parts)
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isreg():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                src = tar.extractfile(m)
+                with open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                os.chmod(str(target), 0o755 if m.mode & 0o111 else 0o644)
+                count += 1
+            else:
+                log.debug("skipped non-regular archive entry %s", m.name)
+        if count == 0:
+            raise InstallError("The release archive is empty.")
+        return count
+
+
+def git_available(system: str) -> bool:
+    git = shutil.which("git")
+    if not git:
+        return False
+    if system == "Darwin" and os.path.realpath(git) == "/usr/bin/git":
+        # /usr/bin/git is only a stub (it pops up an install dialog) until the Command Line Tools exist.
+        try:
+            return subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
+
+
+# =========================================================================== CLI
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="install.py",
+        description="Install, repair or uninstall Scalefox on this computer (macOS or Windows). "
+                    "Re-running it is safe: it repairs the install and keeps your data.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Folders: code in ~/Scalefox (Windows %LOCALAPPDATA%\\Scalefox), data in ~/ScalefoxData "
+               "(Windows %LOCALAPPDATA%\\ScalefoxData).\nLog: <code folder>/installer.log")
+    p.add_argument("--source", help="install from this local folder or git repo/URL instead of the public repo")
+    p.add_argument("--tag", help="install this published release vX.Y.Z (default: the newest published release; "
+                                 "a repair keeps the installed one)")
+    p.add_argument("--latest", action="store_true", help="on a repair, move to the newest published release")
+    p.add_argument("--refetch", action="store_true", help="download the code again even if it is present")
+    p.add_argument("--uv", help="use this uv binary instead of downloading the pinned one")
+    p.add_argument("--port", type=int, help="local port (default 5077; env SCALEFOX_PORT)")
+    p.add_argument("--no-autostart", action="store_true", help="do not set up start at login")
+    p.add_argument("--no-shortcut", action="store_true", help="do not create the desktop link")
+    p.add_argument("--no-browser", action="store_true", help="do not open the browser at the end")
+    p.add_argument("--timeout", type=float, default=240, help="seconds to wait for the app to answer /health")
+    p.add_argument("--uninstall", action="store_true", help="remove code, autostart and desktop link (keeps data)")
+    p.add_argument("--delete-data", action="store_true", help="with --uninstall: also delete the data folder")
+    p.add_argument("--confirm-delete-data", metavar="DATA_PATH",
+                   help="non-interactive confirmation for --delete-data: the exact data folder path")
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.delete_data and not args.uninstall:
+        print("--delete-data only works together with --uninstall")
+        return 2
+    if sys.version_info < (3, 9):
+        print("Python 3.9 or newer is needed to run the installer.")
+        return 2
+    inst = Installer(args)
+    try:
+        return inst.uninstall() if args.uninstall else inst.install()
+    except InstallError as exc:
+        if not log.handlers:
+            inst.setup_logging(None)
+        log.error("")
+        log.error("FAILED: %s", exc)
+        if exc.hint:
+            log.error("What to do: %s", exc.hint)
+        if (inst.install_root / "installer.log").exists():
+            log.error("Full log: %s", inst.install_root / "installer.log")
+        return 1
+    except KeyboardInterrupt:
+        log.error("Cancelled.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

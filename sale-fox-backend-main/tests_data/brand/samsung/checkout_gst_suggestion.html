@@ -1,0 +1,57 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.samsung.select_address/set_gst reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Checkout</title></head><body>
+<main>
+<h2>1. Contact Details</h2>
+<form class="customer-form-v2">
+  <mat-form-field><label>First Name*</label><input name="firstName" type="text"></mat-form-field>
+  <mat-form-field><label>Last Name*</label><input name="lastName" type="text"></mat-form-field>
+  <mat-form-field><label>Mobile Number*</label><input name="phone" type="tel"></mat-form-field>
+  <mat-form-field><label>Mobile 2</label><input name="phoneNumber2" type="tel"></mat-form-field>
+  <mat-form-field><label>Email Address*</label><input name="email" type="text"></mat-form-field>
+</form>
+<h3>Delivery Address</h3>
+<form class="shipping-form-v2">
+  <div class="fc" hidden><mat-radio-button><input type="radio" name="addressOptionShipping" value="SAVED_ADDRESS" disabled> Saved address</mat-radio-button>
+    <mat-radio-button><input type="radio" name="addressOptionShipping" value="NEW_ADDRESS" disabled> New address</mat-radio-button></div>
+  <div class="fc" hidden><input name="firstName" type="text" disabled><input name="lastName" type="text" disabled><input name="phone" type="tel" disabled><input name="phoneNumber2" type="tel" disabled><input name="email" type="text" disabled></div>
+  <mat-form-field><label>Pincode*</label><input name="postalCode" type="text"></mat-form-field>
+  <mat-form-field><label>Flat/House No*</label><input name="line1" type="text"></mat-form-field>
+  <mat-form-field><label>Floor*</label><mat-select name="floor" aria-disabled="false" style="display:inline-block;min-width:120px;min-height:18px;border:1px solid #999"></mat-select></mat-form-field>
+  <mat-form-field><label>Street/Locality*</label><input name="line2" type="text"></mat-form-field>
+  <mat-form-field><label>City*</label><input name="town" type="text"></mat-form-field>
+  <mat-form-field><label>State*</label><input name="regionIso" type="text"></mat-form-field>
+  <mat-form-field><label>Landmark</label><input name="landmark" type="text"></mat-form-field>
+  <p>Address Type*</p>
+  <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_home" checked><label>Home</label></mat-radio-button>
+  <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_work"><label>Work</label></mat-radio-button>
+  <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_neighbour"><label>Neighbour</label></mat-radio-button>
+  <div class="fc" hidden><input type="checkbox" name="saveInAddressBook" disabled> Save Shipping Address</div>
+</form>
+<h3>Billing Address</h3>
+<form class="billing-form-v2">
+  <mat-checkbox><input type="checkbox" name="sameAsShipping" id="same-as-shipping" checked><label for="same-as-shipping">Same as delivery address</label></mat-checkbox>
+  <mat-checkbox><input type="checkbox" name="businessAddress" id="business-address"><label for="business-address">Need a GSTIN Invoice</label></mat-checkbox>
+</form>
+<div class="gst-form-v2">
+  <mat-form-field><label>GST Number*</label><input name="companyTaxNumber" type="text" maxlength="15"></mat-form-field>
+  <div class="gst-matches"><mat-option class="mat-mdc-option in-address-gst-search">EXAMPLE TRADENET PRIVATE LIMITED AB-12C,SECOND FLOOR, VILLAGE SAMPLEPUR,New Delhi 110001</mat-option></div>
+  <mat-form-field><label>Legal Business Name*</label><input name="companyName" type="text"></mat-form-field>
+  <mat-form-field><label>Street/Locality*</label><input name="line2" type="text"></mat-form-field>
+  <mat-form-field><label>City*</label><input name="town" type="text"></mat-form-field>
+  <mat-form-field><label>State*</label><input name="regionIso" type="text"></mat-form-field>
+  <mat-form-field><label>Landmark</label><input name="landmark" type="text"></mat-form-field>
+  <mat-form-field><label>Pincode*</label><input name="postalCode" type="text"></mat-form-field>
+  <mat-form-field><label>Building No/Name*</label><input name="line1" type="text"></mat-form-field>
+  <mat-form-field><label>First Name*</label><input name="firstName" type="text"></mat-form-field>
+  <mat-form-field><label>Last Name*</label><input name="lastName" type="text"></mat-form-field>
+  <mat-form-field><label>Mobile Number*</label><input name="phone" type="tel"></mat-form-field>
+  <mat-form-field><label>Mobile 2</label><input name="phoneNumber2" type="tel"></mat-form-field>
+  <mat-form-field><label>Email Address*</label><input name="email" type="text"></mat-form-field>
+</div>
+<button class="customer-details--continue" disabled>Continue to delivery options</button>
+<h2>2. Delivery Options</h2>
+<h2>3. Payment</h2>
+<aside><p>Order Summary: You have 1 item in your cart</p><p>Test Phone X Navy, 128 GB 12 GB</p><p>Total ₹12999.00</p>
+<p><a class="sign-in-hyperlink" href="#signin">Sign in</a> and earn Rewards points</p></aside>
+</main>
+</body></html>

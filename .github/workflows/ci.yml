@@ -1,0 +1,207 @@
+# Scalefox CI: every push and pull request. release.yml calls this same file for every vX.Y.Z tag.
+# Browser tests run headless Chrome only (--headless=new); nothing here opens a store or a real profile.
+# Actions are pinned to full commit SHAs (the comment shows the release tag the SHA belongs to).
+name: CI
+
+on:
+  push:
+    branches: ["**"]        # tags are handled by release.yml (which calls this workflow)
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: "Release mode: installer/ and updater/ tests are required, not optional"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  RUN_TESTS: .github/workflows/support/run_tests.py
+
+jobs:
+  repo-checks:
+    name: Secret scan + version/lock checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Secret scan (scripts/scan_secrets.py)
+        run: |
+          if [ -f scripts/scan_secrets.py ]; then
+            python scripts/scan_secrets.py
+          elif [ "${{ inputs.release }}" = "true" ]; then
+            echo "::error::scripts/scan_secrets.py is missing - a release must be secret-scanned"; exit 1
+          else
+            echo "::warning::scripts/scan_secrets.py is not in this commit yet - only the tracked-file guard below ran"
+          fi
+      - name: Refuse tracked secret / personal-data files
+        run: |
+          bad=$(git ls-files | grep -E '(^|/)(creds\.txt|\.env|accounts\.json|api_token|mail\.env|order_plan\.json|settings\.json)$|\.sqlite3|(^|/)chrome-profiles/|_profiles/' || true)
+          if [ -n "$bad" ]; then echo "::error::secret or personal-data files are tracked:"; echo "$bad"; exit 1; fi
+      - name: VERSION and requirements.lock are consistent
+        run: python scripts/release.py --check
+
+  frontend:
+    name: Frontend lint + build + frontend-dist check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: sale-fox-frontend-main/package-lock.json
+      - name: npm ci
+        working-directory: sale-fox-frontend-main
+        run: npm ci --no-audit --no-fund
+      - name: Lint
+        working-directory: sale-fox-frontend-main
+        run: npm run lint
+      - name: Committed frontend-dist/ matches a fresh build
+        run: |
+          if [ -d frontend-dist ]; then
+            python scripts/build_frontend_dist.py --check --skip-install
+          elif [ "${{ inputs.release }}" = "true" ]; then
+            echo "::error::frontend-dist/ is missing in a release"; exit 1
+          else
+            echo "::warning::frontend-dist/ is not committed yet - building only (python scripts/release.py makes it)"
+            python scripts/build_frontend_dist.py --skip-install
+          fi
+
+  backend-unit:
+    name: Backend unit tests (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45          # whole suite: 1624 tests in 2156 s in one process on the owner's Mac (26 Dec)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.lock
+            sale-fox-backend-main/requirements.txt
+      - name: Install pinned dependencies
+        run: |
+          if [ -f requirements.lock ]; then
+            uv pip install --system -r requirements.lock
+          else
+            echo "::warning::requirements.lock missing - installing unpinned requirements.txt"
+            uv pip install --system -r sale-fox-backend-main/requirements.txt
+          fi
+          uv pip install --system pytest
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+      - name: Tests
+        run: python "$RUN_TESTS" backend --shard ${{ matrix.shard }}/4
+
+  dashboard-e2e:
+    name: Dashboard E2E (headless Chrome, mocked stores)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: sale-fox-frontend-main/package-lock.json
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.lock
+            sale-fox-backend-main/requirements.txt
+      - name: Install pinned dependencies
+        run: |
+          if [ -f requirements.lock ]; then
+            uv pip install --system -r requirements.lock
+          else
+            echo "::warning::requirements.lock missing - installing unpinned requirements.txt"
+            uv pip install --system -r sale-fox-backend-main/requirements.txt
+          fi
+          uv pip install --system pytest
+      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+      - name: Dashboard to test (committed frontend-dist/, else a fresh build)
+        run: |
+          if [ ! -d frontend-dist ]; then python scripts/build_frontend_dist.py; fi
+          echo "FRONTEND_DIST_DIR=$GITHUB_WORKSPACE/frontend-dist" >> "$GITHUB_ENV"
+      - name: E2E
+        env:
+          SALEFOX_E2E: "1"
+        run: python "$RUN_TESTS" backend --module test_frontend_e2e --module test_admin_e2e -v
+
+  cross-os:
+    name: Smoke + installer + updater tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.lock
+            sale-fox-backend-main/requirements.txt
+      - name: Install pinned dependencies
+        run: |
+          if [ -f requirements.lock ]; then
+            uv pip install --system -r requirements.lock
+          else
+            echo "::warning::requirements.lock missing - installing unpinned requirements.txt"
+            uv pip install --system -r sale-fox-backend-main/requirements.txt
+          fi
+          uv pip install --system pytest
+      - name: Backend smoke tests
+        run: python "$RUN_TESTS" backend --smoke -v
+      - name: Installer tests (installer/tests)
+        run: python "$RUN_TESTS" dir installer/tests ${{ inputs.release && '--required' || '' }}
+      - name: Updater tests (updater/tests)
+        run: python "$RUN_TESTS" dir updater/tests ${{ inputs.release && '--required' || '' }}

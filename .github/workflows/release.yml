@@ -1,0 +1,152 @@
+# Scalefox release: runs when a tag vX.Y.Z is pushed (made by `python scripts/release.py patch`).
+# The GitHub Release - which is what the in-app updater offers as "Update available" - is created ONLY when
+#   1. the tag is a plain vX.Y.Z on the default branch and matches VERSION, lock and frontend-dist are in place
+#   2. the full CI matrix passes (ci.yml in release mode: installer/updater tests required)
+#   3. on windows-latest AND macos-latest: a real clean install (installer/install.py --source . --no-autostart)
+#      starts and answers GET /health, an update from the previous tag keeps the data, a good update keeps the
+#      data, and three broken updates are refused or rolled back with the data intact
+#      (.github/workflows/support/release_e2e.py)
+# Nothing in this workflow opens a browser or a store; all installs live in the runner's temp folder.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  PYTHONUNBUFFERED: "1"
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  verify-tag:
+    name: Tag, VERSION, lock, frontend-dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Tag is a plain vX.Y.Z
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not a release tag (expected vX.Y.Z, e.g. v1.4.3)"; exit 1
+          fi
+      - name: Tag commit is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # fetch-depth: 0 above already fetched every branch as origin/<name>
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
+            echo "::error::$TAG ($GITHUB_SHA) is not on $DEFAULT_BRANCH - push the branch with the tag"; exit 1
+          fi
+      - name: VERSION matches the tag; requirements.lock and frontend-dist present
+        run: python scripts/release.py --check --strict --tag "$TAG"
+
+  ci:
+    name: CI matrix
+    needs: verify-tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+
+  install-gate:
+    name: Install / update / rollback gate (${{ matrix.os }})
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # all tags: the gate updates from the previous release
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: requirements.lock
+      - name: Real install, update and rollback
+        run: >-
+          python .github/workflows/support/release_e2e.py
+          --repo . --tag "$TAG" --port 5199
+          --work "$RUNNER_TEMP/scalefox-gate"
+      - name: Upload gate logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gate-${{ matrix.os }}
+          path: ${{ runner.temp }}/scalefox-gate/artifacts
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    name: Create GitHub Release
+    needs: [ci, install-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write          # only this job can write, and only after every gate passed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Release notes
+        run: |
+          prev=$(git tag --list 'v*.*.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG" \
+                 | while read -r t; do if [ "$(printf '%s\n%s\n' "$t" "$TAG" | sort -V | tail -1)" = "$TAG" ]; then echo "$t"; break; fi; done)
+          {
+            echo "## Scalefox $TAG"
+            echo
+            if [ -f CHANGELOG.md ]; then
+              awk -v v="${TAG#v}" '
+                /^## / { if (on) exit; if (index($0, v) && ($0 ~ "[^0-9.]" v "([^0-9.]|$)")) { on = 1; next } }
+                on { print }' CHANGELOG.md
+              echo
+            fi
+            if [ -n "$prev" ]; then
+              echo "### Changes since $prev"
+              git log --no-merges --pretty='- %s (%h)' "$prev..$TAG"
+            else
+              echo "### First release"
+              git log --no-merges --pretty='- %s (%h)' -n 50 "$TAG"
+            fi
+            echo
+            echo "### Verified before publishing"
+            echo "- Full test suite on Linux; smoke, installer and updater tests on macOS and Windows"
+            echo "- Clean install on Windows and macOS, app healthy"
+            [ -n "$prev" ] && echo "- Update from $prev to $TAG with existing data: data intact"
+            echo "- A deliberately broken update is refused or rolled back automatically: data intact"
+            echo
+            echo "Installed apps show **Update available**; the update backs up your data first and switches back on any problem."
+          } > release-notes.md
+          cat release-notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::a GitHub Release for $TAG already exists - not overwriting it"; exit 1
+          fi
+          gh release create "$TAG" --verify-tag --title "Scalefox $TAG" --notes-file release-notes.md --latest

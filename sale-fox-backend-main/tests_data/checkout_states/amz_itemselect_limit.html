@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- SYNTHETIC test page: only the structure checkout_states.before_giving_up reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Secure checkout</title></head><body>
+<div>Secure checkout</div>
+<h2>Make updates to your items</h2>
+<div>There was a problem with some of the items in your order:</div>
+<div class="item"><div>Test Phone X 128GB</div><div>₹12,999.00</div>
+ <span class="a-declarative" style="display:inline-block;border:2px solid gold;padding:4px">
+  <button aria-label="Delete" onclick="sessionStorage.del=1">&#128465;</button><span>1</span><button aria-label="Increase quantity by one" onclick="sessionStorage.plus=1">+</button></span>
+ <div><span>Test Person 1 Test...</span></div>
+ <div><span>You've reached the purchase limit for this item.</span></div>
+ <a href="#" onclick="sessionStorage.removed=1">Remove item</a></div>
+<a href="#">Ship items to one address</a>
+<span class="a-button"><span class="a-button-text" onclick="sessionStorage.cont=(+sessionStorage.cont||0)+1">Continue</span></span>
+<div>Order Total: ₹25,998.00</div>
+<span class="a-button"><span class="a-button-text" onclick="sessionStorage.cont=(+sessionStorage.cont||0)+1">Continue</span></span>
+<h3>Select a delivery address</h3><h3>Payment method</h3>
+</body></html>

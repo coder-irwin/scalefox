@@ -1,0 +1,49 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.apple.select_payment reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout - Test Store</title></head>
+<body>
+<main>
+<button type="button" id="companionbar-button" data-autom="companionbar-button">Show Order Summary: ₹12999.00</button>
+<h1>How do you want to pay?</h1>
+<h3>Pay in full.</h3>
+  <input type="radio" id="checkout.billing.billingoptions.credit" name="checkout.billing.billingOptions.selectBillingOption" value="CREDIT" data-autom="checkout-billingOptions-CREDIT" checked><label for="checkout.billing.billingoptions.credit">Credit or Debit Card <span>Visa, Mastercard, AMEX, Diners Club, RuPay</span></label>
+  <div>
+    <p>Enter your card information:</p>
+    <label for="checkout.billing.billingOptions.selectedBillingOptions.creditCard.cardInputs.cardInput-0.cardNumber">Card Number</label><input type="text" id="checkout.billing.billingOptions.selectedBillingOptions.creditCard.cardInputs.cardInput-0.cardNumber" maxlength="23" autocomplete="cc-number" data-autom="card-number-input" value="">
+    <label for="checkout.billing.billingOptions.selectedBillingOptions.creditCard.cardInputs.cardInput-0.expiration">Expiration MM/YY</label><input type="text" id="checkout.billing.billingOptions.selectedBillingOptions.creditCard.cardInputs.cardInput-0.expiration" autocomplete="cc-exp" data-autom="expiration-input" value="">
+    <label for="checkout.billing.billingOptions.selectedBillingOptions.creditCard.cardInputs.cardInput-0.securityCode">CVV</label><input type="text" id="checkout.billing.billingOptions.selectedBillingOptions.creditCard.cardInputs.cardInput-0.securityCode" maxlength="4" autocomplete="cc-csc" data-autom="security-code-input" value="">
+    <p>Billing Address</p>
+    <input type="checkbox" id="billing-card" data-autom="shippingAddressCheckbox" checked><label for="billing-card">Use my shipping address.</label>
+    <p>Test Person, 1 Test Street, Testpur West, Delhi 110001</p>
+  </div>
+  <input type="radio" id="checkout.billing.billingoptions.net_banking" name="checkout.billing.billingOptions.selectBillingOption" value="NET_BANKING" data-autom="checkout-billingOptions-NET_BANKING"><label for="checkout.billing.billingoptions.net_banking">Net Banking</label>
+  <div style="display:none">
+    <p>Select a featured bank or choose from Additional Banks.</p>
+    <input type="radio" id="bank-0" name="netBankingSelector" value="1" data-autom="State Bank of India"><label for="bank-0">State Bank of India</label>
+    <input type="radio" id="bank-1" name="netBankingSelector" value="2" data-autom="HDFC Bank - Retail"><label for="bank-1">HDFC Bank - Retail</label>
+    <input type="radio" id="bank-2" name="netBankingSelector" value="3" data-autom="ICICI Bank"><label for="bank-2">ICICI Bank</label>
+    <input type="radio" id="bank-3" name="netBankingSelector" value="4" data-autom="Axis Bank"><label for="bank-3">Axis Bank</label>
+    <label for="rs-netBanking-additionalBank">Additional Banks</label>
+    <select id="rs-netBanking-additionalBank" data-autom="additional-bank-options"><option>Additional Banks</option><option>Test Bank 01</option><option>Test Bank 02</option><option>Test Bank 03</option><option>Test Bank 04</option><option>Test Bank 05</option><option>Test Bank 06</option><option>Test Bank 07</option><option>Test Bank 08</option><option>Test Bank 09</option><option>Test Bank 10</option><option>Test Bank 11</option><option>Test Bank 12</option><option>Test Bank 13</option><option>Test Bank 14</option><option>Test Bank 15</option><option>Test Bank 16</option><option>Test Bank 17</option><option>Test Bank 18</option><option>Test Bank 19</option><option>Test Bank 20</option><option>Test Bank 21</option><option>Test Bank 22</option><option>Test Bank 23</option><option>Test Bank 24</option><option>Test Bank 25</option><option>Test Bank 26</option><option>Test Bank 27</option><option>Test Bank 28</option><option>Test Bank 29</option><option>Test Bank 30</option><option>Test Bank 31</option><option>Test Bank 32</option><option>Test Bank 33</option><option>Test Bank 34</option><option>Test Bank 35</option><option>Test Bank 36</option><option>Test Bank 37</option><option>Test Bank 38</option><option>Test Bank 39</option><option>Test Bank 40</option><option>Test Bank 41</option><option>Test Bank 42</option><option>Test Bank 43</option><option>Test Bank 44</option><option>Test Bank 45</option><option>Test Bank 46</option><option>Test Bank 47</option><option>Test Bank 48</option><option>Test Bank 49</option><option>Test Bank 50</option><option>Test Bank 51</option><option>Test Bank 52</option><option>Test Bank 53</option><option>Test Bank 54</option><option>Test Bank 55</option><option>Test Bank 56</option><option>Test Bank 57</option><option>Test Bank 58</option><option>Test Bank 59</option><option>Test Bank 60</option><option>Test Bank 61</option><option>Test Bank 62</option><option>Test Bank 63</option></select>
+    <p>Billing Address</p>
+    <input type="checkbox" id="billing-nb" data-autom="shippingAddressCheckbox" checked><label for="billing-nb">Use my shipping address.</label>
+    <p>Test Person, 1 Test Street, Testpur West, Delhi 110001</p>
+  </div>
+  <input type="radio" id="checkout.billing.billingoptions.upi" name="checkout.billing.billingOptions.selectBillingOption" value="UPI" data-autom="checkout-billingOptions-UPI"><label for="checkout.billing.billingoptions.upi">UPI</label>
+  <div style="display:none">
+    <p>After you place your order, you will be prompted to scan a QR code<span> to pay.</span> <span>Keep a UPI app ready.</span></p>
+    <p>Billing Address</p>
+    <input type="checkbox" id="billing-upi" data-autom="shippingAddressCheckbox" checked><label for="billing-upi">Use my shipping address.</label>
+    <p>Test Person, 1 Test Street, Testpur West, Delhi 110001</p>
+  </div>
+<h3>Pay over time.</h3>
+  <input type="radio" id="checkout.billing.billingoptions.credit_emi" name="checkout.billing.billingOptions.selectBillingOption" value="CREDIT_EMI" data-autom="checkout-billingOptions-CREDIT_EMI"><label for="checkout.billing.billingoptions.credit_emi">Credit Card EMI</label>
+  <input type="radio" id="checkout.billing.billingoptions.debit_emi" name="checkout.billing.billingOptions.selectBillingOption" value="DEBIT_EMI" data-autom="checkout-billingOptions-DEBIT_EMI"><label for="checkout.billing.billingoptions.debit_emi">Debit EMI</label>
+<h2>What kind of invoice do you want?</h2>
+  <input type="radio" id="checkout.billing.invoiceSelector.selectedInvoice-consumerInvoice" name="checkout.billing.invoiceSelector.selectedInvoice" data-autom="fapiao-invoice-option-0-radio"><label for="checkout.billing.invoiceSelector.selectedInvoice-consumerInvoice">Consumer Invoice</label>
+  <input type="radio" id="checkout.billing.invoiceSelector.selectedInvoice-enterpriseInvoice" name="checkout.billing.invoiceSelector.selectedInvoice" data-autom="fapiao-invoice-option-1-radio" checked><label for="checkout.billing.invoiceSelector.selectedInvoice-enterpriseInvoice">Business Invoice <span>Select and enter your GSTIN to have it added to your invoice.</span></label>
+  <div><label for="checkout.billing.invoiceSelector.enterpriseInvoice.corporateId">GSTIN</label><input type="text" id="checkout.billing.invoiceSelector.enterpriseInvoice.corporateId" maxlength="15" autocomplete="off" aria-invalid="false" value="07AAACT0000A1ZH">
+  <div id="checkout.billing.invoiceSelector.enterpriseInvoice.corporateId_error" aria-live="polite"></div></div>
+<button type="button" id="rs-checkout-continue-button-bottom" data-autom="continue-button-review">Review Your Order</button>
+</main>
+</body></html>

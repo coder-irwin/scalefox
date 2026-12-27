@@ -1,0 +1,23 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.apple.select_payment reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout - Test Store</title></head>
+<body>
+<main>
+<button type="button" id="companionbar-button" data-autom="companionbar-button">Show Order Summary: ₹12999.00</button>
+<h1>How do you want to pay?</h1>
+<h3>Pay in full.</h3>
+  <input type="radio" id="checkout.billing.billingoptions.credit" name="checkout.billing.billingOptions.selectBillingOption" value="CREDIT" data-autom="checkout-billingOptions-CREDIT"><label for="checkout.billing.billingoptions.credit">Credit or Debit Card <span>Visa, Mastercard, AMEX, Diners Club, RuPay</span></label>
+  <input type="radio" id="checkout.billing.billingoptions.net_banking" name="checkout.billing.billingOptions.selectBillingOption" value="NET_BANKING" data-autom="checkout-billingOptions-NET_BANKING"><label for="checkout.billing.billingoptions.net_banking">Net Banking</label>
+  <input type="radio" id="checkout.billing.billingoptions.upi" name="checkout.billing.billingOptions.selectBillingOption" value="UPI" data-autom="checkout-billingOptions-UPI"><label for="checkout.billing.billingoptions.upi">UPI</label>
+    <p>After you place your order, you will be prompted to scan a QR code<span> to pay.</span> <span>Keep a UPI app ready.</span></p>
+<h3>Pay over time.</h3>
+  <input type="radio" id="checkout.billing.billingoptions.credit_emi" name="checkout.billing.billingOptions.selectBillingOption" value="CREDIT_EMI" data-autom="checkout-billingOptions-CREDIT_EMI"><label for="checkout.billing.billingoptions.credit_emi">Credit Card EMI</label>
+  <input type="radio" id="checkout.billing.billingoptions.debit_emi" name="checkout.billing.billingOptions.selectBillingOption" value="DEBIT_EMI" data-autom="checkout-billingOptions-DEBIT_EMI"><label for="checkout.billing.billingoptions.debit_emi">Debit EMI</label>
+<h2>What kind of invoice do you want?</h2>
+  <input type="radio" id="checkout.billing.invoiceSelector.selectedInvoice-consumerInvoice" name="checkout.billing.invoiceSelector.selectedInvoice" data-autom="fapiao-invoice-option-0-radio" checked><label for="checkout.billing.invoiceSelector.selectedInvoice-consumerInvoice">Consumer Invoice</label>
+  <input type="radio" id="checkout.billing.invoiceSelector.selectedInvoice-enterpriseInvoice" name="checkout.billing.invoiceSelector.selectedInvoice" data-autom="fapiao-invoice-option-1-radio"><label for="checkout.billing.invoiceSelector.selectedInvoice-enterpriseInvoice">Business Invoice <span>Select and enter your GSTIN to have it added to your invoice.</span></label>
+  <div style="display:none"><label for="checkout.billing.invoiceSelector.enterpriseInvoice.corporateId">GSTIN</label><input type="text" id="checkout.billing.invoiceSelector.enterpriseInvoice.corporateId" maxlength="15" autocomplete="off" aria-invalid="false" value="">
+  <div id="checkout.billing.invoiceSelector.enterpriseInvoice.corporateId_error" aria-live="polite"></div></div>
+<button type="button" id="rs-checkout-continue-button-bottom" data-autom="continue-button-review">Review Your Order</button>
+</main>
+</body></html>

@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- SYNTHETIC test page: only the structure review_guard.install reads; all values made up. -->
+<html><body>
+<h3>Order summary</h3><div id="log"></div>
+<div id="big" style="height:40px"><span>Test page text with the words Place Order inside a container.</span> <span>Delivery details for Test Person, 1 Test Street, Testpur 110001.</span> <span>Offers and seller details for Test Seller and Test Phone X.</span> <span>More text so the container label is long.</span></div>
+<button id="cont" onclick="log('continue')">CONTINUE</button>
+<label><input type="radio" id="cod" onclick="log('cod')"> Cash on Delivery</label>
+<button id="place" onclick="log('PLACED')"><span id="placespan">PLACE ORDER</span></button>
+<button id="pay" onclick="log('PAID')">Pay ₹1,299</button>
+<p>Order Total ₹1,299</p>
+<script>function log(x){document.getElementById('log').innerText += x + ';'}</script>
+</body></html>

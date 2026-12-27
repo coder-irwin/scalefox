@@ -1,0 +1,9 @@
+{"success": true, "code": 200, "data": [
+ {"productCode": "P1000001", "productName": "Test Phone X7", "productDetailUrl": "https://www.oppo.com/in/product/test-phone-x7.P.P1000001",
+  "hasStock": true, "salePrice": 15999, "originalPrice": 16999, "skuList": [
+   {"skuCode": "50001", "skuName": "Test Phone X7 5G Alpha Blue 8+256 GB", "nowPrice": 14499, "salePrice": 15999, "originalPrice": 16999, "hasStock": true},
+   {"skuCode": "50002", "skuName": "Test Phone X7 5G Black 8+128 GB", "nowPrice": 12999, "salePrice": 13999, "originalPrice": 14999, "outStock": true}]},
+ {"productCode": "P1000002", "productName": "Test Phone Y3", "productDetailUrl": "https://www.oppo.com/in/product/test-phone-y3.P.P1000002",
+  "hasStock": true, "salePrice": 9999, "originalPrice": 10999, "skuList": [
+   {"skuCode": "50003", "skuName": "Test Phone Y3 Green 6+128 GB", "nowPrice": 9999, "salePrice": 9999, "originalPrice": 10999, "hasStock": true}]}
+]}

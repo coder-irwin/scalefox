@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- SYNTHETIC test page: only the structure checkout_states.before_giving_up reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Test store</title>
+<style>.skeleton-box{background:#eee;height:20px;margin:8px;width:600px}</style></head><body>
+<div>Work</div><div>1 Test Street...</div><input placeholder="Search">
+<div id="cart"><div class="skeleton-box"></div><div class="skeleton-box"></div><div class="skeleton-box"></div><div class="skeleton-box"></div></div>
+<script>setTimeout(() => { document.getElementById('cart').innerHTML =
+  '<div class="cart-item__productCard">Test Phone X 128GB Blue ₹12,999</div>' +
+  '<button onclick="sessionStorage.checkout=1">Proceed to checkout</button>'; }, +(new URLSearchParams(location.search).get('ms') || 2500));</script>
+</body></html>

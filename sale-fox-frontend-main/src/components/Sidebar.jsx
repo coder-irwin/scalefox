@@ -1,0 +1,354 @@
+import React, { useEffect, useState } from "react";
+import "./Sidebar.css";
+import UpdatePanel from "./UpdatePanel";
+import SendLogs from "./SendLogs";
+
+const SIDEBAR_SECTIONS = [
+  {
+    id: "main",
+    title: "Menu",
+    items: [
+      {
+        id: "Setup",
+        label: "Account Setup",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <polyline points="16 11 18 13 22 9" />
+          </svg>
+        ),
+      },
+      {
+        id: "Dashboard",
+        label: "Dashboard",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="3" width="7" height="9" rx="1" />
+            <rect x="14" y="3" width="7" height="5" rx="1" />
+            <rect x="14" y="12" width="7" height="9" rx="1" />
+            <rect x="3" y="16" width="7" height="5" rx="1" />
+          </svg>
+        ),
+      },
+      {
+        id: "All Products",
+        label: "All Products",
+        badge: "6",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <path d="M16 10a4 4 0 0 1-8 0" />
+          </svg>
+        ),
+      },
+      {
+        id: "Price Comparison",
+        label: "Price Comparison",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="18" y1="20" x2="18" y2="10" />
+            <line x1="12" y1="20" x2="12" y2="4" />
+            <line x1="6" y1="20" x2="6" y2="14" />
+          </svg>
+        ),
+      },
+    ],
+  },
+  {
+    id: "flipkart",
+    title: "Flipkart",
+    items: [
+      {
+        id: "Flipkart",
+        label: "Flipkart Store",
+        badge: "6",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <path d="M16 10a4 4 0 0 1-8 0" />
+          </svg>
+        ),
+      },
+      {
+        id: "Flipkart Deals",
+        label: "Super Deals",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+          </svg>
+        ),
+      },
+    ],
+  },
+  {
+    id: "amazon",
+    title: "Amazon",
+    items: [
+      {
+        id: "Amazon",
+        label: "Amazon Store",
+        badge: "6",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="9" cy="21" r="1" />
+            <circle cx="20" cy="21" r="1" />
+            <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+          </svg>
+        ),
+      },
+      {
+        id: "Amazon Deals",
+        label: "Lightning Deals",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <polyline points="12 6 12 12 16 14" />
+          </svg>
+        ),
+      },
+    ],
+  },
+  {
+    id: "stores",
+    title: "Brand Stores",
+    items: [
+      {
+        id: "Croma",
+        label: "Croma Store",
+        badge: "croma",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+            <line x1="8" y1="21" x2="16" y2="21" />
+            <line x1="12" y1="17" x2="12" y2="21" />
+          </svg>
+        ),
+      },
+      {
+        id: "Reliance Digital",
+        label: "Reliance Digital",
+        badge: "reliance",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2" y="7" width="20" height="14" rx="2" ry="2" />
+            <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
+          </svg>
+        ),
+      },
+      {
+        id: "JioMart",
+        label: "JioMart",
+        badge: "jiomart",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="9" cy="21" r="1" />
+            <circle cx="20" cy="21" r="1" />
+            <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+          </svg>
+        ),
+      },
+    ],
+  },
+  {
+    id: "account",
+    title: "Account",
+    items: [
+      {
+        id: "Orders",
+        label: "Orders",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="3" y1="10" x2="21" y2="10" />
+            <line x1="9" y1="4" x2="9" y2="20" />
+          </svg>
+        ),
+      },
+      {
+        id: "Store Health",
+        label: "Store Health",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg>
+        ),
+      },
+      {
+        id: "Sellers",
+        label: "Sellers",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            <polyline points="9 22 9 12 15 12 15 22" />
+          </svg>
+        ),
+      },
+      {
+        id: "Wishlist",
+        label: "Price Alerts",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+          </svg>
+        ),
+      },
+      {
+        id: "Settings",
+        label: "Settings",
+        icon: (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        ),
+      },
+    ],
+  },
+];
+
+const ADMIN_SECTION = {
+  id: "admin",
+  title: "Admin",
+  items: [
+    {
+      id: "Admin",
+      label: "Admin dashboard",
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 2l8 4v6c0 5-3.5 9-8 10-4.5-1-8-5-8-10V6z" />
+          <polyline points="9 12 11 14 15 10" />
+        </svg>
+      ),
+    },
+    {
+      // 24 Dec 2026 (owner spec Phase 5): Platform x UPI / Card / Net Banking, from recorded runs only
+      id: "Payment tests",
+      label: "Payment tests",
+      icon: (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2" y="5" width="20" height="14" rx="2" />
+          <line x1="2" y1="10" x2="22" y2="10" />
+          <polyline points="7 15 9 17 13 13" />
+        </svg>
+      ),
+    },
+  ],
+};
+
+// 27 Dec 2026 (public app step 14): a single local user sees no owner tools. 'Admin dashboard' / 'Payment tests' show
+// only with "Show advanced options" (settings.json show_advanced_setup, toggled in Account Setup; on by itself when
+// client users exist). Re-read on focus / when the menu opens, so the toggle shows without a reload.
+function useAdvanced(isOpen) {
+  const [advanced, setAdvanced] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetch("/api/setup/first-run", { signal: AbortSignal.timeout(10000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (alive && d) setAdvanced(Boolean(d.advanced)); })
+      .catch(() => {});
+    load();
+    window.addEventListener("focus", load);
+    window.addEventListener("scalefox:advanced-changed", load);
+    return () => { alive = false; window.removeEventListener("focus", load); window.removeEventListener("scalefox:advanced-changed", load); };
+  }, [isOpen]);
+  return advanced;
+}
+
+function Sidebar({ activeItem, onSelectItem, isOpen, onClose, counts = {}, user = null }) {
+  const advanced = useAdvanced(isOpen);
+  const sections = user?.role === "admin" && advanced ? [ADMIN_SECTION, ...SIDEBAR_SECTIONS] : SIDEBAR_SECTIONS;
+  return (
+    <>
+      {/* Mobile backdrop */}
+      {isOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside className={`sidebar ${isOpen ? "sidebar-open" : ""}`} aria-label="Sidebar Navigation">
+        {/* Simple Clean Header */}
+        <div className="sidebar-header">
+          <div className="sidebar-title-wrapper">
+            <span className="sidebar-brand-badge">S</span>
+            <span className="sidebar-brand-name">Scalefox</span>
+          </div>
+          <button
+            type="button"
+            className="sidebar-close-btn"
+            onClick={onClose}
+            aria-label="Close menu"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Clean Menu Navigation */}
+        <nav className="sidebar-nav">
+          {sections.map((section) => (
+            <div key={section.id} className="sidebar-section">
+              <div className="sidebar-section-title">{section.title}</div>
+              <ul className="sidebar-menu-list">
+                {section.items.map((item) => {
+                  const isActive =
+                    activeItem === item.id ||
+                    (activeItem && item.id && activeItem.toLowerCase().includes(item.id.toLowerCase())) ||
+                    (activeItem && item.id && item.id.toLowerCase().includes(activeItem.toLowerCase()));
+                  let displayBadge = item.badge;
+                  if (item.id === "All Products" && counts.all !== undefined) {
+                    displayBadge = String(counts.all);
+                  } else if (item.id === "Flipkart" && counts.flipkart !== undefined) {
+                    displayBadge = String(counts.flipkart);
+                  } else if (item.id === "Amazon" && counts.amazon !== undefined) {
+                    displayBadge = String(counts.amazon);
+                  } else if (item.id === "Croma" && counts.croma !== undefined) {
+                    displayBadge = String(counts.croma);
+                  } else if ((item.id === "Reliance" || item.id === "Reliance Digital") && counts.reliance !== undefined) {
+                    displayBadge = String(counts.reliance);
+                  } else if (item.id === "JioMart" && counts.jiomart !== undefined) {
+                    displayBadge = String(counts.jiomart);
+                  }
+
+                  return (
+                    <li key={item.id} className="sidebar-menu-item">
+                      <button
+                        type="button"
+                        className={`sidebar-link ${isActive ? "active" : ""}`}
+                        onClick={() => {
+                          onSelectItem(item.id);
+                          if (onClose) onClose();
+                        }}
+                      >
+                        <span className="sidebar-icon">{item.icon}</span>
+                        <span className="sidebar-label">{item.label}</span>
+                        {displayBadge && (
+                          <span className="sidebar-item-badge">{displayBadge}</span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
+        <UpdatePanel user={user} />
+        <SendLogs user={user} />
+        {user && (
+          <div className="sidebar-user" style={{ padding: "12px 18px", borderTop: "1px solid #e5e7eb", fontSize: 13, color: "#475569" }}>
+            Signed in as <strong>{user.username}</strong> ({user.role}){" · "}
+            <button type="button" onClick={async () => { await fetch("/api/logout", { method: "POST" }); window.location.href = "/login"; }}
+              style={{ background: "none", border: "none", color: "#2563eb", cursor: "pointer", padding: 0 }}>Sign out</button>
+          </div>
+        )}
+      </aside>
+    </>
+  );
+}
+
+export default Sidebar;

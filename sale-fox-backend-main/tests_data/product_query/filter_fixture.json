@@ -1,0 +1,264 @@
+{
+ "items": [
+  {
+   "id": "p0",
+   "name": "vivo Z9 Lite 5G (4GB RAM, 64GB, Gold)",
+   "brand": "vivo",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p1",
+   "name": "Vivo Z9 5G (Green, 128 GB)",
+   "brand": "vivo",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p2",
+   "name": "Vivo Z9 Lite 5G (Alpha Blue 2026) (4GB 64GB)",
+   "brand": "Vivo",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p3",
+   "name": "Apple iPhone 91 (Blue, 128 GB)",
+   "brand": "Apple",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p4",
+   "name": "Apple iPhone 91 Pro (128 GB)",
+   "brand": "Apple",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p5",
+   "name": "Apple iPhone 93e 256 GB: 91.40 cm (6.1\u2033) Test Display",
+   "brand": "Apple",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p6",
+   "name": "Samsung Galaxy S94 5G (Black, 128 GB)",
+   "brand": "Samsung",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p7",
+   "name": "Samsung S94 5G AI Smartphone (Grey, 8GB RAM, 256GB Storage)",
+   "brand": "Samsung",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p8",
+   "name": "Samsung Galaxy S94 Ultra 5G",
+   "brand": "Samsung",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p9",
+   "name": "Samsung Galaxy M97e 5G",
+   "brand": "Samsung",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p10",
+   "name": "Samsung Galaxy A08 4G 64 GB, 4 GB RAM, Red",
+   "brand": "Samsung",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p11",
+   "name": "Redmi Note 93 Pro 5G (Gold, 8GB, 256GB)",
+   "brand": "Redmi",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p12",
+   "name": "OnePlus Test CE9 Lite 5G",
+   "brand": "OnePlus",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p13",
+   "name": "Testbrand Gamma TM340AB J0 34 Inch Curved Gaming Monitor | 120Hz (DP)",
+   "brand": "Testbrand",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p14",
+   "name": "Testbrand Gamma TM340AB X0 34 Inch Curved Gaming Monitor | 200Hz (DP)",
+   "brand": "Testbrand",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p15",
+   "name": "Testbrand Gamma TM270U X1 27 Inch 2560 x 1440 Gaming Monitor",
+   "brand": "Testbrand",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p16",
+   "name": "Samplebrand 34T601B 86cm(34 Inch) 21:9 Curved Monitor",
+   "brand": "Samplebrand",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p17",
+   "name": "Testbrand Airdopes 141 TWS Earbuds with 40H Battery",
+   "brand": "Testbrand",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p18",
+   "name": "Testbrand Delta Gaming Laptop 15-ab0000TX, Test Core 5",
+   "brand": "Testbrand",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p19",
+   "name": "Sony Test 2 139 cm (55 inches) 4K Smart LED TV K-55T00B",
+   "brand": "Sony",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p20",
+   "name": "Google Pixel 98 (Green, 128 GB)",
+   "brand": "Google",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p21",
+   "name": "Apple iPhone 93 (Black, 256 GB)",
+   "brand": "Apple",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p22",
+   "name": "Apple iPhone 93 Pro 256 GB: 91.93 cm (6.3\u2033) Display",
+   "brand": "Apple",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p23",
+   "name": "OnePlus 92R (Grey, 8GB RAM, 128GB Storage)",
+   "brand": "OnePlus",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  },
+  {
+   "id": "p24",
+   "name": "Apple AirPods Pro (2nd Generation) with Test Case",
+   "brand": "Apple",
+   "seller": "Store",
+   "price": "\u20b920,000",
+   "rating": "4.5/5",
+   "inStock": true
+  }
+ ],
+ "queries": [
+  "vivo z9 lite",
+  "vivo z9",
+  "iphone 91",
+  "iphone 91 pro",
+  "samsung galaxy s94",
+  "galaxy s94 ultra",
+  "m97e",
+  "m 97 e",
+  "redmi note 93 pro",
+  "test ce9 lite",
+  "samsung",
+  "phones under 20000",
+  "5g phone",
+  "galaxy a08",
+  "ai pulse 2",
+  "phone",
+  "samsung phones between 10k and 30k",
+  "iphone above 15000",
+  "4 star phones",
+  "Testbrand Gamma TM340AB J0 34-inch Curved Gaming Monitor | 120Hz | USB-C",
+  "testbrand gamma monitor",
+  "34 inch curved monitor",
+  "testbrand airdopes 141",
+  "testbrand delta laptop",
+  "sony test 55 inch tv",
+  "pixel 98",
+  "usb-c 2.1 (test)",
+  "i phone 93",
+  "I Phone 93 Pro",
+  "iphone93",
+  "one plus 92r",
+  "air pods pro",
+  "OnePlus92R"
+ ]
+}

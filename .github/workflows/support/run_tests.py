@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Run Scalefox tests the same way in CI and in scripts/release.py.
+
+  python .github/workflows/support/run_tests.py backend [--shard 2/4] [--smoke]
+  python .github/workflows/support/run_tests.py dir installer/tests [--required]
+
+backend   unittest modules test_*.py in sale-fox-backend-main/ (one process per call).
+          --module NAME  only this module (repeatable)
+          --shard I/N  deterministic split, files balanced by size (I is 1-based)
+          --smoke      only smoke tests: modules containing `mark.smoke` (the updater self-test marker) or a
+                       line `SMOKE = True`; if no module is marked, the fallback list SMOKE_FALLBACK is used
+dir       tests in another folder (installer/tests, updater/tests): `unittest discover -s <folder>` run from
+          the folder's parent; if that finds no tests and pytest is installed, pytest. A missing folder (or no
+          tests) is skipped with a notice unless --required is given.
+
+Every run is isolated: HOME / USERPROFILE / SCALEFOX_* / SALEFOX_* paths point into a fresh scratch folder, so
+tests can never read or write a real ~/.sale-fox, ~/Scalefox or ~/ScalefoxData. Exit code = test exit code.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+BACKEND = REPO / "sale-fox-backend-main"
+# same marker the updater's self-test looks for (`mark.smoke`, i.e. @pytest.mark.smoke), or a plain module line
+SMOKE_MARK = re.compile(r"mark\.smoke\b|^SMOKE\s*=\s*True\b", re.M)
+SMOKE_FALLBACK = ["test_app", "test_security", "test_build_info", "test_js_syntax"]
+
+
+def scratch_root() -> Path:
+    """Scratch space: inside .git when there is one (never tracked, never shows in git status)."""
+    git_dir = REPO / ".git"
+    base = git_dir / "scalefox-tmp" if git_dir.is_dir() else Path(tempfile.gettempdir())
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="tests-", dir=base))
+
+
+def isolated_env(scratch: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    home = scratch / "home"
+    for sub in ("home", "Scalefox", "ScalefoxData", "home/.sale-fox"):
+        (scratch / sub).mkdir(parents=True, exist_ok=True)
+    env.update({
+        "HOME": str(home), "USERPROFILE": str(home),
+        "SCALEFOX_HOME": str(scratch / "Scalefox"), "SCALEFOX_DATA_DIR": str(scratch / "ScalefoxData"),
+        "SALEFOX_DATA_DIR": str(scratch / "ScalefoxData"),
+        "SALEFOX_TOKEN_FILE": str(home / ".sale-fox" / "api_token"),
+        "SCALEFOX_PORT": env.get("SCALEFOX_PORT", "5199"),
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
+    })
+    env.setdefault("AUTOMATION_CHECKOUT_DISABLED", "")
+    # uv / npm caches keep working with a fake HOME
+    real_home = Path.home()
+    env.setdefault("UV_CACHE_DIR", str(real_home / ".cache" / "uv"))
+    env.setdefault("SE_CACHE_PATH", str(real_home / ".cache" / "selenium"))  # chromedriver cache only
+    return env
+
+
+def backend_modules(shard: str | None, smoke: bool, only: list[str] | None = None) -> list[str]:
+    files = sorted(BACKEND.glob("test_*.py"))
+    if only:
+        missing = [m for m in only if not (BACKEND / f"{m}.py").is_file()]
+        if missing:
+            sys.exit(f"[run_tests] no such test module(s): {missing}")
+        files = [BACKEND / f"{m}.py" for m in only]
+    if smoke:
+        marked = [f for f in files if SMOKE_MARK.search(f.read_text(encoding="utf-8", errors="replace"))]
+        if marked:
+            files = marked
+        else:
+            print(f"[run_tests] no module is marked smoke; using fallback smoke list {SMOKE_FALLBACK}")
+            files = [f for f in files if f.stem in SMOKE_FALLBACK]
+    if shard:
+        m = re.fullmatch(r"(\d+)/(\d+)", shard)
+        if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+            sys.exit(f"[run_tests] bad --shard {shard!r} (expected I/N, 1 <= I <= N)")
+        index, total = int(m.group(1)) - 1, int(m.group(2))
+        bins: list[list[Path]] = [[] for _ in range(total)]
+        sizes = [0] * total
+        # greedy by file size (a fair proxy for test count); ties broken by name, so the split is stable
+        for f in sorted(files, key=lambda p: (-p.stat().st_size, p.name)):
+            i = min(range(total), key=lambda k: (sizes[k], k))
+            bins[i].append(f)
+            sizes[i] += f.stat().st_size
+        files = sorted(bins[index])
+    return [f.stem for f in files]
+
+
+def run_backend(args) -> int:
+    if not BACKEND.is_dir():
+        print(f"[run_tests] backend folder not found: {BACKEND}")
+        return 2
+    modules = backend_modules(args.shard, args.smoke, args.module)
+    if not modules:
+        print("[run_tests] no test modules selected")
+        return 2
+    print(f"[run_tests] {len(modules)} module(s): {' '.join(modules)}")
+    if args.list:
+        return 0
+    scratch = scratch_root()
+    try:
+        cmd = [sys.executable, "-m", "unittest", *(["-v"] if args.verbose else []), *modules]
+        return subprocess.call(cmd, cwd=BACKEND, env=isolated_env(scratch))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def run_dir(args) -> int:
+    folder = (REPO / args.path).resolve()
+    if not folder.is_dir():
+        msg = f"[run_tests] {args.path} does not exist"
+        if args.required:
+            print(msg + " (required)")
+            return 2
+        print(msg + " - skipped")
+        return 0
+    if args.list:
+        print("\n".join(str(p.relative_to(REPO)) for p in sorted(folder.rglob("test_*.py"))))
+        return 0
+    scratch = scratch_root()
+    try:
+        env = isolated_env(scratch)
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH", "")]))
+        # the folder's own convention first (updater/README.md: `python -m unittest discover -s tests`)
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", folder.name, "-p", "test_*.py",
+               *(["-v"] if args.verbose else [])]
+        print("[run_tests] " + " ".join(cmd) + f"   (in {folder.parent})")
+        code = subprocess.call(cmd, cwd=folder.parent, env=env)
+        if code == 5:  # unittest: no tests ran -> maybe plain pytest functions
+            try:
+                import pytest  # noqa: F401
+            except ImportError:
+                print(f"[run_tests] no unittest tests in {args.path} and pytest is not installed")
+                return 2 if args.required else 0
+            cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(folder)]
+            print("[run_tests] " + " ".join(cmd))
+            code = subprocess.call(cmd, cwd=REPO, env=env)
+            if code == 5:
+                print(f"[run_tests] no tests collected in {args.path}")
+                return 2 if args.required else 0
+        return code
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def main() -> int:
+    sys.stdout.reconfigure(line_buffering=True)  # keep our lines in order with the test output
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="what", required=True)
+    b = sub.add_parser("backend")
+    b.add_argument("--shard")
+    b.add_argument("--smoke", action="store_true")
+    b.add_argument("--module", action="append", help="run only this module (repeatable), e.g. test_frontend_e2e")
+    b.add_argument("--list", action="store_true", help="print the selected modules and exit")
+    b.add_argument("-v", "--verbose", action="store_true")
+    d = sub.add_parser("dir")
+    d.add_argument("path")
+    d.add_argument("--required", action="store_true")
+    d.add_argument("--list", action="store_true")
+    d.add_argument("-v", "--verbose", action="store_true")
+    args = p.parse_args()
+    return run_backend(args) if args.what == "backend" else run_dir(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

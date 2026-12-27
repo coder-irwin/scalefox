@@ -1,0 +1,17 @@
+{
+ "type": "product",
+ "uid": 1000001,
+ "slug": "test-phone-x-128gb-blue-1000001",
+ "name": "Test Phone X 128GB",
+ "attributes": {"colour": "Blue", "is_available": true, "brand": "Test"},
+ "grouped_attributes": [
+  {"title": "Main", "details": [
+   {"key": "Colour", "type": "text", "value": "Blue"},
+   {"key": "Size", "type": "text", "value": "OS"},
+   {"key": "Item Weight", "type": "text", "value": "200"}]},
+  {"title": "More", "details": [
+   {"key": "Colour", "type": "text", "value": "Blue"},
+   {"key": "Internal Storage", "type": "text", "value": "128 GB"}]}
+ ],
+ "moq": {"maximum": 5, "minimum": 1, "increment_unit": 1}
+}

@@ -1,0 +1,88 @@
+# ---- secrets & credentials: never commit ----
+.env
+.env.*
+!.env.example
+*.env
+mail.env
+api_token
+**/api_token
+creds.txt
+*.pem
+*.key
+.secret-denylist*
+*denylist*.txt
+
+# ---- personal / account / card data ----
+accounts.json
+accounts.json.*
+**/accounts.json*
+cards*.json
+**/cards*.json
+*cards*.csv
+**/*cards*.csv
+demo_virtual_cards.csv
+*.local
+*.local.*
+contact_emails.json
+mailbox_ports.json
+gst_checks.json
+store_answers.json
+
+# ---- runtime state, databases, logs, evidence ----
+data/
+**/data/
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.sqlite*
+*.db
+logs/
+**/logs/
+*.log
+evidence/
+screenshots/
+**/screenshots/
+output/
+outputs/
+analysis/
+scraped_data/
+.build-check-shots/
+_tmp/
+**/_tmp/
+
+# ---- browser / Chrome profiles ----
+*_profiles/
+**/*_profiles/
+reliance_profiles/
+chrome-profile*/
+.sale-fox/
+
+# ---- backups ----
+backups/
+*.bak
+*.bak-*
+.*.bak*
+*.orig
+
+# ---- build output, dependencies, caches ----
+node_modules/
+dist/
+dist-ssr/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ---- OS / editor ----
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# ---- developer data root (backend app_paths.py; the installed app uses ~/ScalefoxData) ----
+.local-data/

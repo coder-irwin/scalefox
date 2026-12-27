@@ -1,0 +1,66 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.oppo.JS_CHECKOUT reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout</title></head>
+<body>
+<header class="header-v2">
+  <button class="user-trigger" type="button" aria-label="Account"><img class="nav-avatar" alt="" src="data:,"></button>
+  <div class="userinfo-nav isLogin"><p class="user-name">Hi, Test</p></div>
+  <div class="cart-box" style="display: none;"><div class="no-sign" role="button" tabindex="0" style="display: none;">Sign in</div></div>
+</header>
+<div id="oppo-app">
+<div class="checkout-page">
+  <div class="checkout__header"><div role="heading" aria-level="1">Checkout</div></div>
+  <div class="checkout-info">
+    <div class="address-wrapper">
+      <div class="shipping-address">
+        <div class="address-header"><div class="title" role="heading" aria-level="2">Shipping Address</div>
+          <button class="add-new-address" type="button">+ New address</button></div>
+        <div class="address-list column">
+        <div class="address-list-item active">
+          <button class="select-action" type="button" aria-pressed="true" aria-labelledby="addr-1-name addr-1-location"></button>
+          <div class="info"><p class="name" id="addr-1-name">Test Person</p><span class="tag"> Default</span>
+            <button class="action-btn" type="button"><span>Edit</span></button></div>
+          <p class="location" id="addr-1-location">Testpur Road, Testnagar, Floor 2, Block T-1, Test Village, Delhi, 110001</p>
+          <p class="tel">+91 9000000010</p>
+        </div>
+        </div>
+        <div class="address-footer"><input type="checkbox" checked aria-label="Billing address same as shipping address"><label>Billing address same as shipping address</label></div>
+      </div>
+      <article class="gstin">
+        <header class="title" role="heading" aria-level="2">GSTIN</header>
+        <div class="oe-input"><input name="gstin" autocomplete="off" placeholder="Please insert your GSTIN here" type="text" maxlength="15"></div>
+        <p class="text-first text-tips"><span>Without GSTIN, the invoice would be retail.</span></p>
+        <p class="text-tips"><span>Cash on delivery would not be available if GSTIN is filled.</span></p>
+      </article>
+    </div>
+    <div class="shipping-method-list">
+      <div class="title" role="heading" aria-level="2">Shipping Method</div>
+      <div role="radiogroup"><div class="method-card active" role="radio" aria-checked="true">Express Delivery <span>Free</span></div></div>
+    </div>
+  </div>
+  <div class="order-info">
+    <div class="order-products">
+      <div class="item-title" role="heading" aria-level="2">Order Detail</div>
+      <div class="product-list">
+        <div class="product-item">
+          <div class="product-display-name"><span>Test Phone X</span><div class="product-attrs">Alpha Blue 6+256 GB</div></div>
+          <div class="product-quantity">× 1</div><div class="now-price">₹14,999</div>
+        </div>
+      </div>
+    </div>
+    <div class="price-detail">
+      <div class="price-item"><div class="price-item--label">Item Subtotal</div><div class="price-item--value">₹14,999</div></div>
+      <div class="price-item"><div class="price-item--label">Total Savings</div><div class="price-item--value">-₹500</div></div>
+      <div class="price-total"><div class="price-item--label">Total</div><div class="price-item--value">₹14,499</div></div>
+    </div>
+  </div>
+  <div class="footer-bar">
+    <p class="footer-link">By placing this order, I agree to the <a href="#">Privacy Policy</a> and <a href="#">Terms of Sale.</a></p>
+    <div class="footer-price"><div>Total</div>
+      <div class="price-info"><div>₹14,499</div><div class="save-amt">Save ₹500</div></div>
+      <button class="oe-button footer-button" aria-disabled="false"><div class="oe-button__content">Place order</div></button>
+    </div>
+  </div>
+</div>
+</div>
+</body></html>

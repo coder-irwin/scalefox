@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout</title>
+<!-- SYNTHETIC test page: only the structure brand_checkout.xiaomi.read_addresses/payment_options/final_review reads; all values made up. -->
+</head><body>
+<main class="site-checkout">
+ <section class="checkout-address checkout-module">
+  <h3 class="checkout-head__title">Delivery address</h3>
+  <div class="show-address-content" role="list">
+   <div class="user-address__card user-address__card--checkout user-address__card--selected" role="listitem">
+    <div class="user-address__card-title" role="radio" tabindex="0" aria-checked="true">Test Person</div>
+    <div class="user-address__card-tel-wrapper"><span class="user-address__card-area">+91</span> <span class="user-address__card-tel">900****001</span></div>
+    <div class="user-address__card-content--wrapper">1 Test Street, Testpur 110001 TESTPUR DELHI</div>
+   </div>
+   <div class="user-address__card--add" aria-label="Add new address" tabindex="0"><span>Add new address</span></div>
+  </div>
+ </section>
+ <section class="checkout-module checkout-invoice">
+  <h3 class="checkout-head__title">Billing address / GSTIN</h3>
+  <div class="invoice-choose"><i class="checkbox__icon" role="checkbox" aria-checked="false" aria-labelledby="invoice-text" tabindex="0">[ ]</i>
+   <span id="invoice-text">Use GSTIN for this order (optional)</span></div>
+ </section>
+ <section class="checkout-delivery checkout-module">
+  <h3 class="checkout-head__title">Delivery method</h3>
+  <section class="checkout-delivery-item"><div class="item-title">Standard Delivery</div>
+   <span class="item-date">Estimated delivery 2 Jan 2027</span> <span class="item-price">Free</span></section>
+ </section>
+ <section class="checkout-product-overview checkout-product-overview--main">
+  <ul class="product-params"><li class="product-params__name"><span class="product-params__name-text">Test Phone X Alpha Blue 6 GB + 128 GB</span></li>
+   <li class="product-params__count">Quantity: 1</li><li class="product-params__dealer">Sold by: Test Seller</li></ul>
+ </section>
+ <section class="checkout-pay checkout-module">
+  <h3 class="checkout-head__title">Payment method</h3>
+  <div class="mi-radio__group" role="radiogroup">
+   <div class="checkout-pay__item checkout-pay__item--active">
+    <div class="pay-item">
+     <input id="hybridpay" class="radio__input" type="radio" name="radio-type" value="hybridpay" style="display:none">
+     <aside class="pay-item__left"><i class="radio__icon" role="radio" tabindex="0" aria-disabled="false" aria-checked="true">(o)</i></aside>
+     <article class="pay-item__right"><div class="pay-item__title">Online payment</div><div class="pay-item__tips"></div></article>
+    </div>
+    <div class="juspay-prompt-content"><div class="juspay-prompt-content__title">Select for following options:</div>
+     <ul class="juspay-prompt-content__list">
+      <li class="juspay-prompt-content__list-item">Credit or Debit card</li>
+      <li class="juspay-prompt-content__list-item">UPI</li>
+      <li class="juspay-prompt-content__list-item">Net Banking</li>
+      <li class="juspay-prompt-content__list-item">EMI / BNPL</li>
+      <li class="juspay-prompt-content__list-item">Wallet</li>
+     </ul></div>
+   </div>
+   <div class="mi-radio__item">
+    <input class="radio__input" type="radio" name="radio-type" value="cod" style="display:none">
+    <div class="checkout-pay__item pay-item"><i class="radio__icon" role="radio" tabindex="-1" aria-disabled="false" aria-checked="false">( )</i>
+     <article class="pay-item__right"><div class="pay-item__title">Cash On Delivery</div><div class="pay-item__tips">Pay in cash on delivery.</div></article></div>
+   </div>
+  </div>
+ </section>
+</main>
+<aside class="order-summary">
+ <h2 class="order-summary__title">Order summary</h2>
+ <section class="price-summary">
+  <div class="price-summary__total"><h3>Total</h3><strong>₹14,399</strong></div>
+  <ul class="price-summary__list">
+   <li class="price-summary__item"><span>Subtotal</span> <strong class="price-summary__item-fee">₹14,499</strong></li>
+   <li class="price-summary__item price-summary__points"><span>Points</span> <strong class="price-summary__item-fee">- ₹100</strong></li>
+   <li class="price-summary__item price-summary__shipment"><span>Shipping fee</span> <strong class="price-summary__item-fee">Free</strong></li>
+  </ul>
+ </section>
+ <button class="checkout-footer__submit--pc checkout-footer">Pay now</button>
+ <div class="checkout-footer--terms"><p class="checkout-terms__item">By placing an order, you agree to the Terms of Use.</p></div>
+</aside>
+</body></html>

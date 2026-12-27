@@ -1,0 +1,14 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.samsung.select_payment/place_order_upi_qr reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Checkout</title><style>mat-form-field{display:block}</style></head><body>
+<div class="payment-modes-type">
+<mat-expansion-panel data-index="5"><mat-expansion-panel-header aria-expanded="true" aria-disabled="false"><span class="payment-title">UPI</span></mat-expansion-panel-header>
+<div class="mat-expansion-panel-body">
+  <mat-radio-group>
+    <mat-radio-button><input type="radio" name="upi-mode" value="UPI_QR" id="upi-qr"><label for="upi-qr">Scan QR and Pay</label></mat-radio-button>
+    <mat-radio-button><input type="radio" name="upi-mode" value="UPI" id="upi-id"><label for="upi-id">Pay with UPI ID</label></mat-radio-button>
+  </mat-radio-group>
+  <app-payment-modes-terms-and-conditions><mat-checkbox class="mat-mdc-checkbox mat-mdc-checkbox-checked"><input type="checkbox" id="upi-terms"><label for="upi-terms">I agree to the Terms of Service, Terms of Use and Privacy Policy.</label></mat-checkbox></app-payment-modes-terms-and-conditions>
+  <button class="pill-btn disabled" disabled>Place Order</button>
+</div></mat-expansion-panel>
+</div>
+</body></html>

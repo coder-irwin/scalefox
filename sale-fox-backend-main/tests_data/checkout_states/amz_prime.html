@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- SYNTHETIC test page: only the structure checkout_states.before_giving_up reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Secure checkout</title></head><body>
+<div>Secure checkout</div>
+<div>Delivering to Test Person</div><div>1 Test Street...</div><div>Paying with card 0000</div>
+<div>Order Total: ₹12,999.00</div>
+<button onclick="sessionStorage.paid=1">Place your order</button>
+<div role="dialog" aria-modal="true" id="pm" style="position:fixed;top:40px;left:100px;width:900px;height:600px;background:#fff">
+ <div>Prime Shopping Edition at ₹1 for 3 months</div>
+ <button onclick="document.getElementById('pm').remove(); sessionStorage.declined=(+sessionStorage.declined||0)+1">No Thanks</button>
+ <button onclick="sessionStorage.joined=1">Join Prime Shopping Edition</button>
+</div></body></html>

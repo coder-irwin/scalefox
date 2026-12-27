@@ -1,0 +1,20 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.samsung.select_payment/choose_bank reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Checkout</title><style>mat-form-field{display:block}</style></head><body>
+<div class="payment-modes-type">
+<mat-expansion-panel data-index="4"><mat-expansion-panel-header aria-expanded="true" aria-disabled="false"><span class="payment-title">Net Banking</span></mat-expansion-panel-header>
+<div class="mat-expansion-panel-body">
+  <mat-radio-group class="bank-tiles">
+    <mat-radio-button><input type="radio" name="nb-bank" value="HDFB"></mat-radio-button>
+    <mat-radio-button><input type="radio" name="nb-bank" value="ICIB"></mat-radio-button>
+    <mat-radio-button><input type="radio" name="nb-bank" value="SBIB"></mat-radio-button>
+    <mat-radio-button><input type="radio" name="nb-bank" value="AXIB"></mat-radio-button>
+    <mat-radio-button><input type="radio" name="nb-bank" value="162B"></mat-radio-button>
+    <mat-radio-button><input type="radio" name="nb-bank" value="CABB"></mat-radio-button>
+  </mat-radio-group>
+  <p>Other banks:</p>
+  <mat-form-field><label>Find your bank*</label><mat-select formcontrolname="bank" style="display:inline-block;min-width:160px;min-height:18px;border:1px solid #999"></mat-select></mat-form-field>
+  <app-payment-modes-terms-and-conditions><mat-checkbox class="mat-mdc-checkbox mat-mdc-checkbox-checked"><input type="checkbox" id="nb-terms"><label for="nb-terms">I agree to the Terms of Service, Terms of Use and Privacy Policy.</label></mat-checkbox></app-payment-modes-terms-and-conditions>
+  <button class="pill-btn disabled" disabled>Confirm order and pay</button>
+</div></mat-expansion-panel>
+</div>
+</body></html>

@@ -1,0 +1,43 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.samsung.sign_in_check/select_address reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Checkout</title></head><body>
+<main>
+<h2>1. Contact Details</h2>
+<form class="customer-form-v2">
+  <div class="fc" hidden><input name="firstName" type="text" disabled><input name="lastName" type="text" disabled><input name="phone" type="tel" disabled><input name="phoneNumber2" type="tel" disabled><input name="email" type="text" disabled></div>
+</form>
+<h3>Delivery Address</h3>
+<form class="shipping-form-v2">
+  <mat-radio-button><input type="radio" name="addressOptionShipping" value="SAVED_ADDRESS" id="opt-saved"><label for="opt-saved">Saved address</label></mat-radio-button>
+  <mat-radio-button><input type="radio" name="addressOptionShipping" value="NEW_ADDRESS" id="opt-new"><label for="opt-new">New address</label></mat-radio-button>
+  <div class="fc" hidden><mat-form-field><label>First Name*</label><input name="firstName" type="text"></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Last Name*</label><input name="lastName" type="text"></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Mobile Number*</label><input name="phone" type="tel"></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Mobile 2</label><input name="phoneNumber2" type="tel" disabled></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Email Address*</label><input name="email" type="text"></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Pincode*</label><input name="postalCode" type="text" disabled></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Flat/House No*</label><input name="line1" type="text" disabled></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Floor*</label><mat-select name="floor" aria-disabled="true" style="display:inline-block;min-width:120px;min-height:18px;border:1px solid #999"></mat-select></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Street/Locality*</label><input name="line2" type="text" disabled></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>City*</label><input name="town" type="text" disabled></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>State*</label><input name="regionIso" type="text" disabled></mat-form-field></div>
+  <div class="fc" hidden><mat-form-field><label>Landmark</label><input name="landmark" type="text" disabled></mat-form-field></div>
+  <div class="fc" hidden><p>Address Type*</p>
+    <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_home" disabled><label>Home</label></mat-radio-button>
+    <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_work" disabled><label>Work</label></mat-radio-button>
+    <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_neighbour" disabled><label>Neighbour</label></mat-radio-button></div>
+  <div class="fc" hidden><input type="checkbox" name="saveInAddressBook" disabled> Save Shipping Address</div>
+</form>
+<div class="shipping-address__list"><mat-radio-group>
+  <div class="address-item-spacing">
+    <div class="address-box">
+      <mat-radio-button><div><input type="radio" name="saved-address" value="1001" id="saved-address-1"><label for="saved-address-1"><div class="address-content"><span> TEST PERSON, 2nd Floor, AB-12C, Village Samplepur, </span><span>Samplepur Road, Testapuri New Delhi, Delhi - 110001 </span><span> guest@example.invalid, 9000000003 </span></div></label></div></mat-radio-button>
+      <div class="saved-address__actions"><a class="actions__edit" href="javascript:;">Edit</a></div>
+    </div>
+  </div>
+</mat-radio-group></div>
+<button class="customer-details--continue">Continue to delivery options</button>
+<h2>2. Delivery Options</h2>
+<h2>3. Payment</h2>
+<aside><p>Order Summary: You have 1 item in your cart</p><p>Total ₹12999.00</p><p>Thanks for being a Samsung Rewards member.</p></aside>
+</main>
+</body></html>

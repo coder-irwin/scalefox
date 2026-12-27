@@ -1,0 +1,9 @@
+{"errno": 0, "errmsg": "", "data": {"keyword": "test phone x", "data_provider": {"data": {"product_list": [
+ {"product": {"id": "1001", "name": "Test Phone X 5G", "is_sale": 1, "price_min_num": 12999, "price_max_num": 14499,
+  "market_price_min_num": 15999, "comb_sec_spec": "6 GB + 128 GB|8 GB + 256 GB", "image": "",
+  "item_link": "https://www.mi.com/in/product/test-phone-x-5g/"}},
+ {"product": {"id": "1002", "name": "Test Phone X Pro 5G", "is_sale": 0, "price_min_num": 14499, "price_max_num": 14499,
+  "market_price_min_num": 16999, "comb_sec_spec": "8 GB + 256 GB", "image": "",
+  "item_link": "https://www.mi.com/in/product/test-phone-x-pro-5g/"}},
+ {"product": {"id": "1003", "name": "Test Phone X Lite", "is_sale": 1, "price_min_num": 0}}
+]}}}}

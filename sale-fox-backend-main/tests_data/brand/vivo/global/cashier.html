@@ -1,0 +1,90 @@
+<!-- SYNTHETIC test page: only the structure payment_systems.brand_pay_pages.pay_upi/pay_netbanking/card_form reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Cashier</title>
+<style>
+body{font-family:Arial;margin:0;background:#f5f5f5} .hdr{background:#fff;padding:20px 120px;font-size:22px}
+.box{background:#fff;margin:10px 120px;padding:30px}
+.tiles{display:flex;flex-wrap:wrap;gap:30px} .tile{width:300px;height:80px;border:1px solid #ddd;display:flex;align-items:center;padding:10px;cursor:pointer}
+.tile.z-active{border-color:#e00;background:#fff5f5} .tile .nm{font-size:22px;font-weight:bold}
+.pay{display:flex;justify-content:flex-end;align-items:center;gap:30px;margin-top:30px} .amt{color:#c00;font-size:30px}
+.paybtn{background:#b00;color:#fff;border-radius:30px;padding:14px 50px;cursor:pointer}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.4)} .ptm-box{position:fixed;left:500px;top:30px;width:420px;height:690px;background:#fff;border-radius:10px}
+.ptm-cross{position:absolute;right:15px;top:10px;cursor:pointer;font-size:22px} .qr{width:130px;height:130px;background:#000}
+iframe.ptm-frame{position:fixed;left:500px;top:30px;width:430px;height:700px;border:0;background:#fff}
+</style></head>
+<body>
+<div class="hdr">Cashier</div>
+<div class="box">
+  <div style="font-size:22px">Amount payable: <span style="color:#e00">₹ 12,999.00</span></div>
+</div>
+<div class="box">
+  <h3>Choose payment method:</h3>
+  <div class="tiles">
+    <div class="tile method-item-content z-active" data-m="debit"><div><div class="sub-item-main"><p class="sub-label nm">Debit Card</p></div></div></div>
+    <div class="tile method-item-content" data-m="credit"><div><div class="sub-item-main"><p class="sub-label nm">Credit Card</p></div></div></div>
+    <div class="tile method-item-content" data-m="emi"><div><div class="sub-item-main"><p class="sub-label nm">EMI</p></div></div></div>
+    <div class="tile method-item-content" data-m="upi"><div><div class="sub-item-main"><p class="sub-label nm">UPI</p></div></div></div>
+    <div class="tile method-item-content" data-m="nb"><div><div class="sub-item-main"><p class="sub-label nm">Net Banking</p></div></div></div>
+  </div>
+  <div class="pay"><span class="amt">₹12,999.00</span><div class="paybtn submit-btn-content"><span>Pay Now</span></div></div>
+</div>
+<script>
+const log = (k, v) => sessionStorage.setItem(k, v);
+const count = k => log(k, String(+(sessionStorage.getItem(k) || 0) + 1));
+document.addEventListener('input', ev => { const t = JSON.parse(sessionStorage.getItem('typed') || '[]');
+  t.push([ev.target.name || ev.target.placeholder || ev.target.tagName, ev.target.value]); log('typed', JSON.stringify(t)); }, true);
+for (const t of document.querySelectorAll('.tile')) t.addEventListener('click', ev => {
+  if (!ev.isTrusted) { count('untrusted'); return; }
+  document.querySelectorAll('.tile').forEach(x => x.classList.remove('z-active')); t.classList.add('z-active'); log('tile', t.dataset.m);
+});
+document.querySelector('.paybtn').addEventListener('click', ev => {
+  if (!ev.isTrusted) { count('untrusted'); return; }
+  count('paynow');
+  const m = document.querySelector('.tile.z-active').dataset.m;
+  const mask = document.createElement('div'); mask.className = 'mask'; document.body.appendChild(mask);
+  if (m === 'upi') {
+    const box = document.createElement('div'); box.className = 'ptm-box';
+    box.innerHTML = '<span class="ptm-cross">×</span><div style="padding:30px 20px">' +
+      '<h3>Pay ₹12,999</h3><div style="display:flex;gap:10px"><canvas class="qr" width="130" height="130"></canvas>' +
+      '<div><b>Scan with any UPI App</b></div></div></div>';
+    document.body.appendChild(box);
+    box.querySelector('.ptm-cross').addEventListener('click', () => { box.innerHTML = '<div style="padding:20px">' +
+      '<h3>Please let us know your reason for cancelling this payment</h3><button>Skip Feedback</button></div>'; });
+  } else if (m === 'nb') {
+    const f = document.createElement('iframe'); f.className = 'ptm-frame'; f.src = '/paytm_nb.html'; document.body.appendChild(f);
+  } else if (m === 'debit' || m === 'credit') {
+    const kind = m === 'debit' ? 'Debit' : 'Credit';
+    const app = document.createElement('div'); app.id = 'paytm-app';
+    app.innerHTML = '<div class="ptm-box"><span class="ptm-cross ptm-pos-r">×</span><div style="padding:20px">' +
+      '<div class="ptm-paytxtlbl">Amount to be paid ₹12,999</div>' +
+      '<div class="ptm-paytxtlbl">Enter ' + kind + ' Card details</div>' +
+      '<iframe class="ptm-card-iframe" src="/paytm_card.html?kind=' + m + '" style="min-height:220px;width:380px;border:0"></iframe></div>' +
+      '<div class="ptm-btn-wrapper" style="position:absolute;bottom:10px;left:10px;right:10px">' +
+      '<button class="ptm-custom-btn" style="width:100%;padding:16px;background:#00b9f5;color:#fff;border:0">Pay Securely ₹12,999</button></div></div>' +
+      '<div class="ptm-offers" style="position:fixed;left:940px;top:60px;width:320px;background:#e8f8ef;padding:20px"><b>Offer</b>' +
+      '<p>TESTCODE</p><p class="ptm-pointer-cursor apply">Apply Offer</p></div>';
+    document.body.appendChild(app);
+    app.querySelector('.apply').addEventListener('click', () => count('apply_offer'));
+    app.querySelector('.ptm-cross').addEventListener('click', ev => {
+      if (!ev.isTrusted) { count('untrusted'); return; }
+      app.querySelector('.ptm-box').innerHTML = '<div style="padding:20px"><h3>Please let us know your reason for cancelling this payment</h3>' +
+        '<button class="skip">Skip Feedback</button></div>';
+      app.querySelector('.skip').addEventListener('click', e2 => { if (!e2.isTrusted) { count('untrusted'); return; }
+        app.remove(); mask.remove(); count('popup_closed'); });
+    });
+    app.querySelector('.ptm-custom-btn').addEventListener('click', ev => {
+      if (!ev.isTrusted) { count('untrusted'); return; }
+      const d = app.querySelector('iframe').contentDocument, v = id => d.getElementById(id).value;
+      log('save_card_at_pay', String(d.getElementById('storeCard').checked));
+      if (v('cardNumber').replace(/\D/g, '').length < 12 || v('cardExpirationMonth').length < 2 || v('cardExpirationYear').length < 2
+          || v('cvv').length < 3 || d.querySelector('.ptm-msg-red:not(.ptm-hidden)')) { count('pay_refused'); return; }
+      log('paysecure_card', m);
+      setTimeout(() => { location.href = '/bank_otp.html'; }, 100);
+    });
+  } else {
+    const box = document.createElement('div'); box.className = 'ptm-box';
+    box.innerHTML = '<div style="padding:30px"><h3>EMI</h3></div>'; document.body.appendChild(box);
+  }
+});
+</script>
+</body></html>

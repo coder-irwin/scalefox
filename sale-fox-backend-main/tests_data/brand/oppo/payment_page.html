@@ -1,0 +1,107 @@
+<!-- SYNTHETIC test page: only the structure payment_systems.brand_pay_pages._OPPO_SECTION_JS reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Payment</title>
+<style>.oe-select__dropdown{position:absolute;background:#fff;z-index:5;border:1px solid #ccc;width:600px}
+.oe-select{position:relative} .method-item{border:1px solid #ddd;margin:8px;padding:8px}
+.bank-list__item{display:inline-block;padding:20px;border:1px solid #eee;cursor:pointer}
+.bank-list__item.active{border-color:#000} button{padding:10px 30px}</style></head>
+<body>
+<div class="transaction">
+  <div role="heading" aria-level="1">Payment</div>
+  <div class="wrapper">
+    <div class="payment-method">
+      <p class="payment-method__title" role="heading" aria-level="2">Select Payment Method</p>
+      <div class="payment-method__list">
+        <div class="method-item">
+          <div class="header" role="button" tabindex="0" aria-disabled="false" aria-expanded="true">
+            <p class="label"><span>EMI</span><span class="tag">Offer</span></p></div>
+          <div class="pay-emi content">
+            <p class="title">Card information</p>
+            <input autocomplete="cc-number" maxlength="19" placeholder=" Card Number" type="text">
+            <div class="payment-bar"><button class="oe-button"><div class="oe-button__content">Pay now</div></button></div>
+          </div>
+        </div>
+        <div class="method-item">
+          <div class="header" role="button" tabindex="0" aria-disabled="false" aria-expanded="false">
+            <p class="label"><span>Credit/Debit Card</span></p></div>
+          <div class="content pay-card" style="display: none;">
+            <div class="card-form form">
+              <div class="oe-input"><input autocomplete="cc-number" maxlength="19" placeholder=" Card Number" type="text"></div>
+              <div class="oe-input"><input autocomplete="cc-name" placeholder=" Name on Card" type="text"></div>
+              <div class="oe-input"><input autocomplete="cc-exp" maxlength="5" placeholder=" Expiry Date ( MM / YY )" type="text"></div>
+              <div class="oe-input"><input autocomplete="cc-csc" inputmode="numeric" maxlength="3" placeholder=" CVV/CVC (3-4 digits)" type="tel"></div>
+            </div>
+            <div class="payment-bar"><button class="oe-button"><div class="oe-button__content">Pay now</div></button></div>
+          </div>
+        </div>
+        <div class="method-item">
+          <div class="header" role="button" tabindex="0" aria-disabled="false" aria-expanded="false">
+            <p class="label"><span>Net Banking</span></p></div>
+          <div class="pay-net-bank content" style="display: none;">
+            <div class="bank-list">
+              <div class="bank-list__item active"><span class="label">ICICI Bank</span></div>
+              <div class="bank-list__item"><span class="label">AXIS bank</span></div>
+              <div class="bank-list__item"><span class="label">SBI</span></div>
+              <div class="bank-list__item"><span class="label">Bank Of India</span></div>
+            </div>
+            <div class="oe-select select">
+              <div class="oe-input oe-select__input">
+                <input aria-haspopup="listbox" placeholder=" Additional Bank" readonly="readonly" role="combobox" type="text"></div>
+              <div class="oe-select__dropdown" style="display: none;">
+                <ul class="oe-select__dropdown--wrap" role="listbox">
+                  <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span>Canara Bank</span></p></li>
+                  <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span>Kotak Mahindra Bank</span></p></li>
+                  <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span>Punjab National Bank - Corporate Banking</span></p></li>
+                  <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span>Punjab National Bank - Retail Banking</span></p></li>
+                  <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span>Union Bank of India</span></p></li>
+                </ul>
+              </div>
+            </div>
+            <div class="payment-bar"><button class="oe-button"><div class="oe-button__content">Pay now</div></button></div>
+          </div>
+        </div>
+        <div class="method-item">
+          <div class="header" role="button" tabindex="0" aria-disabled="false" aria-expanded="false">
+            <p class="label"><span>Wallet</span></p></div>
+          <div class="content pay-wallet" style="display: none;">
+            <div class="payment-bar"><button class="oe-button"><div class="oe-button__content">Pay now</div></button></div>
+          </div>
+        </div>
+        <div class="method-item">
+          <div class="header" role="button" tabindex="0" aria-disabled="false" aria-expanded="false">
+            <p class="label"><span>UPI</span></p></div>
+          <div class="pay-upi content" style="display: none;">
+            <div class="vpa">
+              <p class="title active"><span>Enter your Virtual Payment Address (VPA)</span></p>
+              <div class="oe-select select">
+                <div class="oe-input oe-select__input">
+                  <input aria-haspopup="listbox" placeholder="username@bank" role="combobox" type="text"></div>
+                <div class="oe-select__dropdown" style="display: none;">
+                  <ul class="oe-select__dropdown--wrap" role="listbox">
+                    <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span class="sub">@upi</span></p></li>
+                    <li class="oe-option" role="option" aria-selected="false" tabindex="0"><p class="content"><span class="sub">@bank</span></p></li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+            <div class="payment-bar"><button class="oe-button"><div class="oe-button__content">Pay now</div></button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="order-detail">
+      <div class="order-detail__item form">
+        <p class="form-item title"><span class="label">Order Total</span><span class="value">₹14,499</span></p>
+        <p class="form-item"><span class="label">Shipping Fee</span><span class="value">₹0</span></p>
+      </div>
+      <div class="order-detail__item order-number">
+        <p class="form-item"><span class="label">Order Number</span><span class="value">TEST000123</span></p>
+      </div>
+      <div class="order-detail__item order-info">
+        <p class="form-item"><span class="label">Test Phone X Alpha Blue 6+256 GB</span><span class="value">x1</span></p>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/payment_replica.js"></script>
+</body></html>

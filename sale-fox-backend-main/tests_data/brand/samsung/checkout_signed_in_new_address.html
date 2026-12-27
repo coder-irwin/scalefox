@@ -1,0 +1,35 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.samsung.sign_in_check/select_address reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Checkout</title></head><body>
+<main>
+<h2>1. Contact Details</h2>
+<form class="customer-form-v2">
+  <div class="fc" hidden><input name="firstName" type="text"><input name="lastName" type="text"><input name="phone" type="tel"><input name="phoneNumber2" type="tel" disabled><input name="email" type="text"></div>
+</form>
+<h3>Delivery Address</h3>
+<form class="shipping-form-v2">
+  <div class="fc" hidden><mat-radio-button><input type="radio" name="addressOptionShipping" value="SAVED_ADDRESS" disabled> Saved address</mat-radio-button>
+    <mat-radio-button><input type="radio" name="addressOptionShipping" value="NEW_ADDRESS" disabled> New address</mat-radio-button></div>
+  <mat-form-field><label>First Name*</label><input name="firstName" type="text"></mat-form-field>
+  <mat-form-field><label>Last Name*</label><input name="lastName" type="text"></mat-form-field>
+  <mat-form-field><label>Mobile Number*</label><input name="phone" type="tel"></mat-form-field>
+  <mat-form-field><label>Mobile 2</label><input name="phoneNumber2" type="tel"></mat-form-field>
+  <mat-form-field><label>Email Address*</label><input name="email" type="text"></mat-form-field>
+  <mat-form-field><label>Pincode*</label><input name="postalCode" type="text"></mat-form-field>
+  <mat-form-field><label>Flat/House No*</label><input name="line1" type="text"></mat-form-field>
+  <mat-form-field><label>Floor*</label><mat-select name="floor" aria-disabled="false" style="display:inline-block;min-width:120px;min-height:18px;border:1px solid #999"></mat-select></mat-form-field>
+  <mat-form-field><label>Street/Locality*</label><input name="line2" type="text"></mat-form-field>
+  <mat-form-field><label>City*</label><input name="town" type="text"></mat-form-field>
+  <mat-form-field><label>State*</label><input name="regionIso" type="text"></mat-form-field>
+  <mat-form-field><label>Landmark</label><input name="landmark" type="text"></mat-form-field>
+  <p>Address Type*</p>
+  <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_home" checked><label>Home</label></mat-radio-button>
+  <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_work"><label>Work</label></mat-radio-button>
+  <mat-radio-button><input type="radio" name="checkoutAddressType" value="in_neighbour"><label>Neighbour</label></mat-radio-button>
+  <mat-checkbox><input type="checkbox" name="saveInAddressBook" id="save-address"><label for="save-address">Save Shipping Address</label></mat-checkbox>
+</form>
+<button class="customer-details--continue" disabled>Continue to delivery options</button>
+<h2>2. Delivery Options</h2>
+<h2>3. Payment</h2>
+<aside><p>Order Summary: You have 1 item in your cart</p><p>Total ₹12999.00</p><p>Thanks for being a Samsung Rewards member.</p></aside>
+</main>
+</body></html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- SYNTHETIC test page: only the structure checkout_states.before_giving_up reads; all values made up. -->
+<html><head><meta charset="utf-8"><title>Secure checkout</title></head><body>
+<div>Secure checkout</div>
+<h2>Make updates to your items</h2>
+<div>There was a problem with some of the items in your order:</div>
+<div class="item"><div>Test Phone X 128GB</div><div>₹12,999.00</div>
+ <div>Quantity: 1</div><div><span>Test Person 1 Test...</span></div>
+ <div>With</div><div>₹199.00 Test add-on</div><div>Sold by Test Seller</div>
+ <div>₹199.00 Test add-on</div><div>Sold by Test Seller</div>
+ <a href="#" onclick="sessionStorage.removed=1">Remove item</a></div>
+<a href="#">Ship items to one address</a>
+<span class="a-button" style="display:inline-block;padding:6px;background:gold"><span class="a-button-text"
+  onclick="sessionStorage.cont=(+sessionStorage.cont||0)+1; location.href='/checkout/p/p-addon/pay'">Continue</span></span>
+<div>Order Total: ₹13,397.00</div>
+</body></html>

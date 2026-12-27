@@ -1,0 +1,26 @@
+/* 27 Dec 2026 (public app step 11): first-run guided setup, a full-page layer above the dashboard, its sidebar (1000)
+   and navbar (1200). The sign-in live view (.lw-overlay) opens inside this layer, so it still covers the wizard.
+   Cards, buttons and fields come from SetupPage.css. */
+.frw-overlay { position: fixed; inset: 0; z-index: 1300; background: #e2e8f0; overflow-y: auto; text-align: left; color: #0f172a; }
+.frw { max-width: 1000px; margin: 24px auto 40px; padding: 24px 28px; background: #f8fafc; border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .12); }
+.frw-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.frw-head h2 { margin: 0 0 4px; font-size: 24px; color: #0f172a; }
+.frw-head small { color: #475569; }
+.frw-steps { margin: 16px 0 18px; }
+.frw-steps .setup-step { cursor: default; }
+.frw-steps .setup-step.skipped .num { background: #fde68a; color: #92400e; }
+.frw-list { margin: 8px 0 14px 18px; padding: 0; color: #334155; line-height: 1.6; }
+.frw-privacy { margin-top: 6px; }
+.frw-note { color: #475569; margin: 0 0 10px; }
+.frw-store-group h4 { margin: 14px 0 8px; color: #334155; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; }
+.frw-store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.frw-store { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px;
+  background: #fff; cursor: pointer; }
+.frw-store.on { border-color: #2874f0; background: #eff6ff; }
+.frw-store strong { display: block; }
+.frw-store small { color: #64748b; }
+.frw-add { border-top: 1px dashed #e2e8f0; margin-top: 10px; padding-top: 10px; }
+.frw-checks { display: grid; gap: 6px; font-size: 14px; color: #334155; }
+.frw-amazon-business { margin-top: 6px; color: #1e3a8a; }
+.frw-foot { position: sticky; bottom: 0; background: #f8fafc; padding: 12px 0 4px; border-top: 1px solid #e2e8f0; }

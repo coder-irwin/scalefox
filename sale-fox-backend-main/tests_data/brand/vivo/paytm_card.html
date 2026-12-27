@@ -1,0 +1,25 @@
+<!-- SYNTHETIC test page: only the structure payment_systems.brand_pay_pages.form_document/card_errors/press_card_pay reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Card</title>
+<style>.ptm-hidden{display:none} .ptm-msg-red{color:red}</style></head><body>
+<div><div class="ptm-placetxt">Card Number</div><input id="cardNumber" name="cardNumber" type="tel" autocomplete="off">
+<p class="ptm-msg-red ptm-hidden" id="numErr">Please enter valid card number</p>
+<p class="ptm-msg-red ptm-hidden" id="kindErr"></p></div>
+<div><div class="ptm-placetxt">MM / YY</div><input id="cardExpirationMonth" name="cardExpirationMonth" type="tel" maxlength="2">
+<input id="cardExpirationYear" name="cardExpirationYear" type="tel" maxlength="2">
+<p class="ptm-msg-red ptm-hidden">Invalid Expiry Date</p></div>
+<div><div class="ptm-placetxt">CVV</div><input id="cvv" type="tel" maxlength="4"><p class="ptm-msg-red ptm-hidden">Please enter valid CVV</p></div>
+<div class="ptm-hidden"><input id="storeCard" type="checkbox"><span>Save this card</span></div>
+<script>
+const ss = sessionStorage, kind = new URLSearchParams(location.search).get('kind');
+document.addEventListener('input', ev => { const t = JSON.parse(ss.getItem('typed') || '[]');
+  t.push([ev.target.id, ev.target.value]); ss.setItem('typed', JSON.stringify(t)); }, true);
+document.getElementById('cardNumber').addEventListener('input', ev => {
+  const is = ss.getItem('card_is'), err = document.getElementById('kindErr');
+  if (is && is !== kind && ev.target.value.replace(/\D/g, '').length >= 6) {
+    err.textContent = 'This is a ' + is + ' card. Please use the ' + is[0].toUpperCase() + is.slice(1) + ' Card option.';
+    err.classList.remove('ptm-hidden');
+  } else { err.classList.add('ptm-hidden'); }
+});
+if (ss.getItem('store_card_ticked')) document.getElementById('storeCard').checked = true;
+</script></body></html>

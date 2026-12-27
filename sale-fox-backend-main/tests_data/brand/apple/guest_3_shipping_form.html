@@ -1,0 +1,38 @@
+<!-- SYNTHETIC test page: only the structure brand_checkout.apple.select_address reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout - Test Store</title></head>
+<body>
+<main>
+<button type="button" id="companionbar-button" data-autom="companionbar-button">Show Order Summary: ₹12999.00</button>
+<h1>Where should we send your order?</h1>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.firstName">First Name</label>
+  <input type="text" id="checkout.shipping.addressSelector.newAddress.address.firstName" name="firstName" maxlength="14" autocomplete="given-name" data-autom="form-field-firstName" value=""></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.lastName">Last Name</label>
+  <input type="text" id="checkout.shipping.addressSelector.newAddress.address.lastName" name="lastName" maxlength="20" autocomplete="family-name" data-autom="form-field-lastName" value=""></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.street">Address Line 1</label>
+  <input type="text" id="checkout.shipping.addressSelector.newAddress.address.street" name="street" maxlength="35" autocomplete="address-line1" data-autom="form-field-street" value=""></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.street2">Address Line 2 (Optional)</label>
+  <input type="text" id="checkout.shipping.addressSelector.newAddress.address.street2" name="street2" maxlength="35" autocomplete="address-line2" data-autom="form-field-street2" value=""></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.street3">Landmark (Optional)</label>
+  <input type="text" id="checkout.shipping.addressSelector.newAddress.address.street3" name="street3" maxlength="20" autocomplete="address-line3" data-autom="form-field-street3" value=""></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.zipLookup.postalCode">PIN Code</label>
+  <input type="number" id="checkout.shipping.addressSelector.newAddress.address.zipLookup.postalCode" name="postalCode" maxlength="6" autocomplete="postal-code" data-autom="form-field-postalCode" value="110001"></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.zipLookup.zipLookupCityState">City, State</label>
+  <select id="checkout.shipping.addressSelector.newAddress.address.zipLookup.zipLookupCityState" name="zipLookupCityState" data-autom="form-field-zipLookupCityState">
+    <option>Testpur West, Delhi</option><option>Testnagar, Delhi</option></select></div>
+<div><label for="checkout.shipping.addressSelector.newAddress.address.countryCode">Country</label>
+  <input type="text" id="checkout.shipping.addressSelector.newAddress.address.countryCode" name="countryCode" data-autom="form-field-countryCode" value="India" disabled></div>
+<div><input type="checkbox" id="checkout.shipping.addressSelector.newAddress.address.isBusinessAddress" name="isBusinessAddress" data-autom="form-field-isBusinessAddress">
+  <label for="checkout.shipping.addressSelector.newAddress.address.isBusinessAddress">This is a business address</label></div>
+<h2>What’s your contact information?</h2>
+<div><label for="checkout.shipping.addressContactEmail.address.emailAddress">Email Address</label>
+  <input type="email" id="checkout.shipping.addressContactEmail.address.emailAddress" name="emailAddress" maxlength="50" autocomplete="email" data-autom="form-field-emailAddress" value=""></div>
+<div><label for="checkout.shipping.addressContactPhone.address.mobilePhone">India Mobile Number</label>
+  <input type="tel" id="checkout.shipping.addressContactPhone.address.mobilePhone" name="mobilePhone" autocomplete="tel-local" data-autom="form-field-mobilePhone" value=""></div>
+<p>Test note: a One-Time Password (OTP) is sent to this phone.</p>
+<button type="button" data-autom="shipping-enter-email-button">Enter an email address</button>
+<div style="display:none"><label for="checkout.shipping.addressNotification.address.emailAddress">Email</label>
+  <input type="email" id="checkout.shipping.addressNotification.address.emailAddress" name="emailAddress" maxlength="50" autocomplete="email" data-autom="form-field-emailAddress" value=""></div>
+<button type="button" id="rs-checkout-continue-button-bottom" data-autom="shipping-continue-button">Continue to Payment</button>
+</main>
+</body></html>

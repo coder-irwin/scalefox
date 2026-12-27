@@ -1,0 +1,38 @@
+<!-- SYNTHETIC test page: only the structure payment_systems.brand_pay_pages.bank_choices/pay_netbanking reads; all values made up. -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Net Banking</title>
+<style>body{font-family:Arial;margin:0} .banks{display:flex;flex-wrap:wrap;gap:20px;padding:10px 20px}
+.bank{width:70px;text-align:center;cursor:pointer} .logo{width:46px;height:46px;border-radius:50%;border:1px solid #ddd;margin:auto}
+.bank.selected .logo{border:2px solid #0af}
+.all{display:none;padding:0 20px} .row{padding:8px;cursor:pointer} .row.selected{background:#e8f6ff}
+.see{margin:10px auto;display:block} .paysec{position:absolute;bottom:10px;left:10px;right:10px;background:#00b9f5;color:#fff;border:0;padding:16px;font-size:16px}</style>
+</head><body>
+<div style="padding:0 20px"><h3>Amount to be paid ₹12,999</h3><h3>Select your Bank</h3></div>
+<div class="banks">
+  <div class="bank selected"><div class="logo"></div><div>HDFC</div></div>
+  <div class="bank"><div class="logo"></div><div>SBI</div></div>
+  <div class="bank"><div class="logo"></div><div>ICICI</div></div>
+  <div class="bank"><div class="logo"></div><div>AXIS</div></div>
+  <div class="bank"><div class="logo"></div><div>Kotak</div></div>
+  <div class="bank"><div class="logo"></div><div>Canara</div></div>
+  <div class="bank"><div class="logo"></div><div>PNB</div></div>
+</div>
+<button class="see">See all</button>
+<div class="all">
+  <div class="row">IndusInd Bank</div><div class="row">Yes Bank</div>
+</div>
+<button class="paysec">Pay Securely ₹12,999</button>
+<script>
+const count = k => sessionStorage.setItem(k, String(+(sessionStorage.getItem(k) || 0) + 1));
+const pick = el => { document.querySelectorAll('.bank, .row').forEach(x => x.classList.remove('selected')); el.classList.add('selected'); };
+document.querySelectorAll('.bank, .row').forEach(b => b.addEventListener('click', ev => {
+  if (!ev.isTrusted) { count('untrusted'); return; } pick(b); }));
+document.querySelector('.see').addEventListener('click', ev => { if (!ev.isTrusted) { count('untrusted'); return; }
+  document.querySelector('.all').style.display = 'block'; });
+document.querySelector('.paysec').addEventListener('click', ev => {
+  if (!ev.isTrusted) { count('untrusted'); return; }
+  const p = document.querySelector('.selected'); const name = p ? p.innerText.trim() : '';
+  sessionStorage.setItem('paysecure', name);
+  window.open('/bank_login.html?bank=' + encodeURIComponent(name), '_blank');
+});
+</script></body></html>

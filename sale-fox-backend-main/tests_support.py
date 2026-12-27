@@ -1,0 +1,48 @@
+"""Imported by tests: a fixed test token and a Flask test client that sends it (tests never touch the real data root)."""
+import os
+os.environ.setdefault("ORDER_TRACKING_AFTER_ORDER", "0")  # 17 Dec 2026: no store reads from tests
+
+os.environ.setdefault("SALEFOX_API_TOKEN", "test-token-for-unit-tests")
+os.environ.setdefault("SALEFOX_RATE_LIMIT", "0")
+os.environ.setdefault("AUTOMATION_CHECKOUT_DISABLED", "")  # 16 Dec 2026 (#33): tests mirror the live app (Croma on)
+os.environ.setdefault("PORT", "5077")
+import tempfile  # noqa: E402
+# 27 Dec 2026 (public app): every default data path (app_paths) lands in a throwaway data root, never the real one
+os.environ.setdefault("SALEFOX_DATA_DIR", tempfile.mkdtemp(prefix="salefox_data_"))
+os.environ.setdefault("SALEFOX_PROFILE_BLOCKS_OFF", "1")  # bulk tests start clean; test_profile_blocks turns it on
+os.environ.setdefault("SALEFOX_PROFILE_BLOCKS", os.path.join(tempfile.mkdtemp(prefix="salefox_blocks_"), "blocks.json"))
+os.environ.setdefault("SALEFOX_DAILY_REPORT_AT", "off")  # tests never start the nightly report
+os.environ.setdefault("SALEFOX_JOURNAL_DIR", tempfile.mkdtemp(prefix="salefox_journal_"))  # 18 Dec 2026: tests never write data/journal
+os.environ.setdefault("SALEFOX_EVIDENCE_DIR", tempfile.mkdtemp(prefix="salefox_evidence_"))
+os.environ.setdefault("SALEFOX_STORE_ANSWERS", os.path.join(tempfile.mkdtemp(prefix="salefox_answers_"), "answers.json"))
+# 18 Dec 2026 (#17): an order with no chosen address is refused when the address book has entries; tests never read
+# the real address book (data/delivery_addresses.json), so they start with an empty one
+os.environ.setdefault("SALEFOX_ADDRESSES", os.path.join(tempfile.mkdtemp(prefix="salefox_addresses_"), "addresses.json"))
+
+from flask.testing import FlaskClient  # noqa: E402
+
+
+class AuthedClient(FlaskClient):
+    def open(self, *args, **kwargs):
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers.setdefault("X-SaleFox-Token", os.environ["SALEFOX_API_TOKEN"])
+        kwargs["headers"] = headers
+        kwargs.setdefault("base_url", "http://127.0.0.1:5077")
+        return super().open(*args, **kwargs)
+
+
+def use_authed_client(app):
+    app.test_client_class = AuthedClient
+    return app
+
+
+def reset_order_store(csv_path) -> None:
+    """Remove a test's order CSV AND the SQLite file derived from it (db.db_path), so each test starts empty."""
+    from pathlib import Path
+    import db
+    csv_path = Path(csv_path)
+    csv_path.unlink(missing_ok=True)
+    base = csv_path.with_suffix(".sqlite3")
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(base) + suffix).unlink(missing_ok=True)
+    db._initialised.discard(str(base))
