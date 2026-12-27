@@ -74,6 +74,8 @@ class LaunchAgentTests(SandboxEnv):
         self.assertEqual(c["bootstrap"], ["launchctl", "bootstrap", "gui/501",
                                           "/h/Library/LaunchAgents/in.scalefox.user.plist"])
 
+    @unittest.skipIf(os.name == "nt", "macOS LaunchAgent (os.getuid, plutil); the Windows twin is "
+                                      "WindowsInstallerFlowTests.test_scheduled_task_and_token_acl")
     def test_install_autostart_generates_plist_but_never_runs_launchctl(self):
         inst = I.Installer(make_args(), system="Darwin")
         inst.setup_logging(self.root / "unit.log")
@@ -174,6 +176,8 @@ class WindowsPathTests(unittest.TestCase):
         self.assertEqual(tree.find("t:Actions/t:Exec/t:Command", NS).text, f'"{pyw}"')
         self.assertEqual(tree.find("t:Actions/t:Exec/t:Arguments", NS).text, f'"{launcher}" --wait-lock')
         self.assertIn("R&amp;D", xml)
+        # audit P1-4: 7 = BELOW_NORMAL, inherited by the launcher, the app and every Chrome window; 5 = normal
+        self.assertEqual(tree.find("t:Settings/t:Priority", NS).text, "5")
 
     def test_schtasks_icacls_kill_lines(self):
         c = I.schtasks_commands(r"C:\S\scalefox-task.xml")
@@ -317,6 +321,125 @@ class WindowsInstallerFlowTests(SandboxEnv):
         self.assertEqual(seen[1], ["uv.exe", "python", "find", "--managed-python", "3.12"])
 
 
+class Utf8ChildOutputTests(SandboxEnv):
+    """Windows audit P0-2: uv prints UTF-8; text=True alone decodes with the ANSI code page (cp1252 on Windows)."""
+
+    def test_run_decodes_utf8_for_a_non_ascii_user_name(self):
+        inst = I.Installer(make_args(), system="Windows")
+        path = "C:\\Users\\R\u0101j K\u00fcmar\\AppData\\Local\\Scalefox\\python\\python.exe"
+        script = f"import sys; sys.stdout.buffer.write({path!r}.encode('utf-8'))"
+        # a parent whose locale is ASCII/ANSI must still read the bytes as UTF-8 (0x81 is undefined in cp1252)
+        with mock.patch.dict(os.environ, {"PYTHONUTF8": "0", "PYTHONIOENCODING": "ascii"}):
+            out = inst.run([S.sys.executable, "-c", script]).stdout
+        self.assertEqual(out, path)
+
+    def test_every_child_call_names_utf8_and_no_console_window(self):
+        inst = I.Installer(make_args(), system="Windows")
+        seen = []
+
+        def fake(cmd, **kw):
+            seen.append(kw)
+            return subprocess.CompletedProcess(cmd, 0, "uv 0.11.26", "")
+
+        uv = Path("uv.exe")
+        with mock.patch.object(I.subprocess, "run", side_effect=fake), \
+                mock.patch.object(I, "no_window_kwargs", return_value={"creationflags": 0x08000000}):
+            inst.run(["uv", "python", "find"])
+            self.assertEqual(inst._uv_version(uv), "uv 0.11.26")
+        self.assertEqual(len(seen), 2)
+        for kw in seen:
+            self.assertEqual((kw.get("encoding"), kw.get("errors")), ("utf-8", "replace"))
+            self.assertEqual(kw.get("creationflags"), 0x08000000)  # CREATE_NO_WINDOW
+        with mock.patch.object(I.os, "name", "nt"):
+            self.assertEqual(I.no_window_kwargs(), {"creationflags": 0x08000000})
+        with mock.patch.object(I.os, "name", "posix"):
+            self.assertEqual(I.no_window_kwargs(), {})
+
+    def test_windows_scripts_set_utf8_and_quiet_progress(self):
+        bat = (S.REPO_ROOT / "installer" / "install_windows.bat").read_text(encoding="utf-8")
+        ps1 = (S.REPO_ROOT / "installer" / "bootstrap_windows.ps1").read_text(encoding="utf-8")
+        self.assertIn('set "PYTHONUTF8=1"', bat)
+        self.assertLess(bat.index("PYTHONUTF8"), bat.index('"%HERE%install.py"'))
+        self.assertIn('$env:PYTHONUTF8 = "1"', ps1)
+        self.assertIn("$ProgressPreference = 'SilentlyContinue'", ps1)
+        self.assertLess(ps1.index("$ProgressPreference"), ps1.index("Invoke-WebRequest"))
+
+
+class PortCheckTests(SandboxEnv):
+    """Windows audit P1-5: a port in a Hyper-V/WSL/Docker excluded range cannot be bound although nothing listens."""
+
+    NETSH = """
+Protocol tcp Port Exclusion Ranges
+
+Start Port    End Port
+----------    --------
+      5040        5139
+     50000       50059     *
+
+* - Administered port exclusions.
+"""
+
+    def test_parse_excluded_ranges(self):
+        self.assertEqual(I.parse_excluded_ranges(self.NETSH), [(5040, 5139), (50000, 50059)])
+        self.assertEqual(I.parse_excluded_ranges("Anfangsport  Endport\n  1 2\n 9 3\n"), [(1, 2)])
+        self.assertEqual(I.parse_excluded_ranges(""), [])
+
+    def test_port_problem_real_sockets(self):
+        import socket
+        free = S.free_port()
+        self.assertEqual(I.port_problem(free), "")
+        with socket.socket() as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            self.assertEqual(I.port_problem(srv.getsockname()[1]), "busy")
+
+    def test_port_problem_maps_bind_errors(self):
+        import socket as sk
+        cases = [(OSError(10013, "forbidden"), 10013, "reserved"), (OSError(13, "denied"), None, "reserved"),
+                 (OSError(10048, "in use"), 10048, "in_use"), (OSError(48, "in use"), None, "in_use")]
+        for exc, winerror, want in cases:
+            exc.winerror = winerror
+            sock = mock.MagicMock()
+            sock.__enter__.return_value = sock
+            sock.connect_ex.return_value = 111
+            sock.bind.side_effect = exc
+            with self.subTest(want=want), mock.patch.object(I.socket, "socket", return_value=sock):
+                self.assertEqual(I.port_problem(5077), want)
+        self.assertTrue(hasattr(sk, "SO_REUSEADDR"))
+
+    def test_suggest_port_skips_excluded_ranges_and_busy_ports(self):
+        probe = lambda p: "busy" if p == 5141 else ""  # noqa: E731
+        self.assertEqual(I.suggest_port(5077, [(5040, 5139), (5140, 5140)], probe=probe), 5142)
+        self.assertIsNone(I.suggest_port(5077, [(5078, 65535)], probe=probe))
+
+    def test_reserved_port_stops_the_install_with_a_clear_message(self):
+        inst = I.Installer(make_args(port=5077), system="Windows")
+        with mock.patch.object(I, "port_problem", side_effect=lambda p, *a: "reserved" if p == 5077 else ""), \
+                mock.patch.object(I, "windows_excluded_ranges", return_value=[(5040, 5139)]):
+            with self.assertRaises(I.InstallError) as ctx:
+                inst.check_port()
+        self.assertIn("Port 5077 cannot be used", str(ctx.exception))
+        self.assertIn("excluded port range 5040-5139", str(ctx.exception))
+        self.assertIn("install_windows.bat --port 5140", ctx.exception.hint)
+
+    def test_busy_port_message_and_free_port_passes(self):
+        inst = I.Installer(make_args(port=5077), system="Darwin")
+        with mock.patch.object(I, "port_problem", side_effect=lambda p, *a: "busy" if p == 5077 else ""):
+            with self.assertRaises(I.InstallError) as ctx:
+                inst.check_port()
+        self.assertIn("already used by another program", str(ctx.exception))
+        self.assertIn("--port 5078", ctx.exception.hint)
+        with mock.patch.object(I, "port_problem", return_value=""):
+            inst.check_port()  # no exception
+
+    def test_brief_in_use_after_a_stop_is_waited_for(self):
+        inst = I.Installer(make_args(port=5077), system="Windows")
+        answers = iter(["in_use", "in_use", ""])
+        with mock.patch.object(I, "port_problem", side_effect=lambda p, *a: next(answers)), \
+                mock.patch.object(I.time, "sleep"):
+            inst.check_port()
+
+
 # ----------------------------------------------------------------------------------------------- uv download
 
 class UvDownloadTests(SandboxEnv):
@@ -340,6 +463,7 @@ class UvDownloadTests(SandboxEnv):
                 zf.writestr("uvx.exe", b"MZ")
         return path
 
+    @unittest.skipIf(os.name == "nt", "runs the extracted #!/bin/sh fake uv; Windows: test_zip_member_extract")
     def test_download_verify_extract(self):
         archive = self._fake_archive("tar")
         sha = I.sha256_file(archive)
@@ -441,7 +565,7 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(any("/tags?" in c[0] or c[0].endswith("/tags") for c in calls))
 
     def test_repo_placeholder(self):
-        self.assertFalse(I.repo_configured(I.GITHUB_REPO))
+        self.assertTrue(I.repo_configured(I.GITHUB_REPO))  # the public repo is set (coder-irwin/scalefox)
         self.assertFalse(I.repo_configured("OWNER/scalefox"))
         self.assertFalse(I.repo_configured("not a repo"))
         self.assertTrue(I.repo_configured("acme/scalefox"))
@@ -487,8 +611,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(I.LAUNCHD_LABEL, "in.scalefox.user")
         self.assertEqual(I.WINDOWS_TASK_NAME, "Scalefox")
         self.assertEqual(I.PYTHON_VERSION, "3.12")
-        self.assertIn("OWNER/", I.REPO_URL, "REPO_URL is still the placeholder until the owner publishes")
-        self.assertIn("OWNER/", I.GITHUB_REPO)
+        self.assertNotIn("OWNER/", I.GITHUB_REPO)
+        self.assertEqual(I.REPO_URL, f"https://github.com/{I.GITHUB_REPO}.git")
         self.assertEqual(I.GITHUB_API, "https://api.github.com")
 
 

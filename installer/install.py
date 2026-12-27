@@ -278,7 +278,7 @@ def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str) -> st
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>5</Priority>
     <RestartOnFailure>
       <Interval>PT1M</Interval>
       <Count>999</Count>
@@ -379,6 +379,70 @@ def clean_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     for k in L.SCRUB_ENV:
         env.pop(k, None)
     return env
+
+
+def no_window_kwargs() -> Dict[str, int]:
+    """CREATE_NO_WINDOW for console children on Windows (the bootstrap console is not theirs to flash); {} elsewhere."""
+    return {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
+# 27 Dec 2026 (Windows audit P1-5): Hyper-V / WSL / Docker reserve "excluded port ranges" on Windows. A port inside one
+# cannot be bound (WSAEACCES) although nothing listens on it, so a connect-only check passed and the install timed out.
+_EACCES = {13, 10013}        # EACCES / WSAEACCES
+_EADDRINUSE = {48, 98, 10048}  # EADDRINUSE (macOS, Linux) / WSAEADDRINUSE
+
+
+def port_problem(port: int, host: str = "127.0.0.1") -> str:
+    """'' = the app can listen on port; 'busy' = another program listens there; 'reserved' = the system refuses the
+    port (Windows excluded range, permission); 'in_use' = the bind fails with address-in-use but nobody answers."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        if s.connect_ex((host, port)) == 0:
+            return "busy"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if os.name != "nt":  # like waitress on POSIX: a closed connection in TIME_WAIT does not block the port
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError as exc:
+            codes = {getattr(exc, "winerror", None), exc.errno}
+            if codes & _EACCES:
+                return "reserved"
+            return "in_use" if codes & _EADDRINUSE else "reserved"
+    return ""
+
+
+def parse_excluded_ranges(text: str) -> List[Tuple[int, int]]:
+    """`netsh interface ipv4 show excludedportrange protocol=tcp` -> [(start, end)] (headers are localized: only
+    lines with two numbers count)."""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.match(r"\s*(\d{1,5})\s+(\d{1,5})\b", line)
+        if m and int(m.group(1)) <= int(m.group(2)) <= 65535:
+            out.append((int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def windows_excluded_ranges() -> List[Tuple[int, int]]:
+    if os.name != "nt":
+        return []
+    try:
+        proc = subprocess.run(["netsh", "interface", "ipv4", "show", "excludedportrange", "protocol=tcp"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+                              **no_window_kwargs())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return parse_excluded_ranges(proc.stdout)
+
+
+def suggest_port(port: int, excluded: List[Tuple[int, int]], probe=port_problem) -> Optional[int]:
+    """The first port after `port` that is outside every excluded range and free right now."""
+    for cand in range(port + 1, min(port + 400, 65535)):
+        if any(a <= cand <= b for a, b in excluded):
+            continue
+        if probe(cand) == "":
+            return cand
+    return None
 
 
 def path_inside(child: Path, parent: Path) -> bool:
@@ -496,8 +560,10 @@ class Installer:
             cwd: Optional[str] = None, timeout: Optional[float] = 1800) -> subprocess.CompletedProcess:
         log.debug("run: %s", cmd)
         try:
+            # 27 Dec 2026 (Windows audit P0-2): uv writes UTF-8; text=True alone decodes with the ANSI code page
+            # (cp1252), so a user name like 'Rāj' garbled the `uv python find` path or crashed with UnicodeDecodeError.
             proc = subprocess.run([str(c) for c in cmd], env=env, cwd=cwd, capture_output=True, text=True,
-                                  timeout=timeout)
+                                  encoding="utf-8", errors="replace", timeout=timeout, **no_window_kwargs())
         except FileNotFoundError as exc:
             raise InstallError(f"Program not found: {cmd[0]}") from exc
         except subprocess.TimeoutExpired as exc:
@@ -556,6 +622,7 @@ class Installer:
         self.step("Stopping Scalefox if it is already running (repair)")
         # --no-autostart on a repair also removes an autostart entry left by an earlier install
         self.stop_everything(remove_autostart=bool(self.args.no_autostart))
+        self.check_port()
 
         self.step("Getting uv (Python/package manager)")
         self.uv = self.ensure_uv(arch)
@@ -665,10 +732,10 @@ class Installer:
 
     def _uv_version(self, uv: Path) -> str:
         try:
-            out = subprocess.run([str(uv), "--version"], capture_output=True, text=True, timeout=60,
-                                 env=self.uv_env())
+            out = subprocess.run([str(uv), "--version"], capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=60, env=self.uv_env(), **no_window_kwargs())
             return out.stdout.strip() if out.returncode == 0 else ""
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, ValueError):
             return ""
 
     def ensure_uv(self, arch: str) -> Path:
@@ -1010,6 +1077,34 @@ class Installer:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(1)
             return s.connect_ex(("127.0.0.1", port)) == 0
+
+    def check_port(self, wait: float = 5.0) -> None:
+        """Stop with a clear message when the app port cannot be used (another program, or reserved by Windows)."""
+        port = self.port()
+        problem = port_problem(port)
+        deadline = time.monotonic() + wait
+        while problem == "in_use" and time.monotonic() < deadline:  # a just-stopped app may still hold it briefly
+            time.sleep(0.5)
+            problem = port_problem(port)
+        if not problem:
+            self.info("port %d is free", port)
+            return
+        excluded = windows_excluded_ranges() if self.is_win else []
+        hit = [r for r in excluded if r[0] <= port <= r[1]]
+        free = suggest_port(port, excluded)
+        again = (f"Run the installer again with another port, e.g.  "
+                 f"{'install_windows.bat' if self.is_win else 'install.py'} --port {free}  "
+                 "(the choice is saved in settings.json)." if free else
+                 "Restart the computer and run the installer again.")
+        if problem == "busy":
+            raise InstallError(f"Port {port} is already used by another program, so Scalefox cannot start.",
+                               "Close that program (or restart the computer) and run the installer again. " + again)
+        if problem == "reserved" or hit:
+            where = (f" (Windows excluded port range {hit[0][0]}-{hit[0][1]}, used by Hyper-V, WSL or Docker)"
+                     if hit else " (reserved by the system; on Windows Hyper-V, WSL or Docker reserve port ranges - "
+                     "see: netsh interface ipv4 show excludedportrange protocol=tcp)")
+            raise InstallError(f"Port {port} cannot be used{where}, so Scalefox cannot start.", again)
+        self.warn(f"Port {port} still looks in use although nothing answers on it; trying anyway. {again}")
 
     def launcher_env(self) -> Dict[str, str]:
         env = clean_env()

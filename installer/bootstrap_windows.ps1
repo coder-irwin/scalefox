@@ -1,6 +1,11 @@
 # Scalefox: used by install_windows.bat when no Python 3.9+ is installed.
 # Downloads the pinned uv release, verifies its SHA-256, gets a private Python 3.12 and runs install.py with it.
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 redraws a progress bar per received block: downloads and Expand-Archive get many times slower
+$ProgressPreference = 'SilentlyContinue'
+# UTF-8 for the installer's Python (non-ASCII user names in paths and uv output)
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 $UvVersion = "0.11.26"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = if ($env:SCALEFOX_HOME) { $env:SCALEFOX_HOME } else { Join-Path $env:LOCALAPPDATA "Scalefox" }
