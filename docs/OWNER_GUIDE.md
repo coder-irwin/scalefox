@@ -35,7 +35,40 @@ Full details: [installer/README.md](../installer/README.md).
    `%LOCALAPPDATA%\Scalefox\launcher-venv\Scripts\python.exe %LOCALAPPDATA%\Scalefox\launcher.py --status`
 8. Sit with the user for the first store sign-ins.
 
-No admin rights are needed on either system. The installer uses the laptop's Python 3.9+ if there is one,
+### Linux
+
+Desktop Linux with a graphical session (store windows are real Chrome windows), x86_64 or arm64, glibc-based (for
+example Ubuntu 22.04 or newer; other distributions untested). Folders are the Mac ones: code `~/Scalefox`, data `~/ScalefoxData`.
+
+1. Install Google Chrome (.deb / .rpm from https://www.google.com/chrome/) or the distribution's Chromium. The
+   installer looks for `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` (on PATH, then
+   `/usr/bin`, `/opt/google/chrome`, `/snap/bin`) and only warns, with the link, when none is found.
+2. Copy the `installer` folder to the laptop, open a terminal there and run `sh install_linux.sh` as the user
+   (never with sudo; the script refuses root). It uses python3 >= 3.9 if present, else downloads the pinned uv
+   (0.11.26, glibc build, SHA-256 checked) and a private Python 3.12.
+3. Wait for **Scalefox ... is installed and running**. The browser opens http://127.0.0.1:5077.
+4. Check start at login: `systemctl --user status scalefox.service` shows **active (running)** and **enabled**.
+   The unit is `~/.config/systemd/user/scalefox.service`: `Restart=on-failure` (a clean `launcher.py --stop`
+   stays stopped until the next login), `KillMode=process` (a stop signals only the launcher, which stops the app;
+   the app's Chrome windows and an in-app update survive), `WantedBy=default.target`. Without a systemd user
+   manager the installer writes `~/.config/autostart/scalefox.desktop` instead and starts the launcher itself.
+5. Check the link: **Scalefox** in the app menu (`~/.local/share/applications/scalefox.desktop`, opens
+   http://127.0.0.1:5077 with `xdg-open`).
+6. Check that `~/Scalefox/update.py` exists and run
+   `~/Scalefox/launcher-venv/bin/python ~/Scalefox/launcher.py --status`.
+7. Sit with the user for the first store sign-ins.
+
+Linux notes:
+- User services run while the user is logged in. A machine that must run Scalefox with nobody logged in needs
+  `loginctl enable-linger <user>` (not done by the installer; store windows still need a desktop session).
+- At login the service may start before the desktop has published `DISPLAY` / `WAYLAND_DISPLAY`; the launcher
+  waits up to 20 s and copies them from the user manager before it starts the app.
+- Keep-awake: while on mains power the launcher holds a `systemd-inhibit --what=sleep:idle` lock (released on
+  battery). If logind / polkit refuses it, the launcher logs that once and runs on.
+- Updates restart the app with `systemctl --user stop` / `start scalefox.service`, then the usual health check and
+  automatic rollback; if systemctl cannot start it, the updater starts `launcher.py` directly.
+
+No admin rights are needed on any system. The installer uses the laptop's Python 3.9+ if there is one,
 otherwise it downloads the pinned `uv` (checksum checked) and a private Python 3.12. It does not change any
 Python already on the laptop.
 
@@ -138,7 +171,7 @@ Other files on the user's laptop (data folder, see section 4):
 
 ### Code folder vs data folder
 
-| | Mac | Windows | Contents |
+| | Mac / Linux | Windows | Contents |
 |---|---|---|---|
 | Install (code) | `~/Scalefox` | `%LOCALAPPDATA%\Scalefox` | `releases/<tag>/`, `current`, `venv-<tag>/`, `launcher-venv/`, `launcher.py`, `install.py`, `update.py`, `VERSION`, `installer.log`, `update_status.json` |
 | Data | `~/ScalefoxData` | `%LOCALAPPDATA%\ScalefoxData` | `db/`, `accounts.json`, `cards/`, `chrome-profiles/`, `logs/`, `backups/`, `api_token`, `settings.json` |
@@ -208,6 +241,10 @@ When a user reports a problem:
 - The laptop must be awake. It is kept awake only while plugged in.
 - Windows parts (installer, launcher, updater and the app's Windows port) must be verified on a real Windows
   laptop before the first release. Until then they are tested only on GitHub runners or not at all.
+- Linux (28 Dec 2026): installer, autostart, launcher and updater are tested with fakes on every OS and end to end
+  on a Linux host with systemctl in dry-run. A real systemd user session (login autostart, `systemctl --user`
+  restarts during an update, keep-awake, store windows under Wayland/X11) has not been run on a real Linux laptop
+  yet.
 - An install made with `--no-autostart` is updated in place too: with no autostart registered, the updater stops the launcher (`launcher.py --stop`) and starts it again directly, with the same health check and automatic rollback.
 - With light mode on, a run that needs a fifth store window waits (up to 30 minutes) for a busy one to finish.
   There is no screen for the window limit: to allow more, raise `max_chrome_windows` in `settings.json` (the

@@ -697,7 +697,8 @@ class MacRestarterTests(unittest.TestCase):
                                   update.TaskSchedulerRestarter)
             # the macOS branch asks launchctl for gui/<uid>; a Windows host has no os.getuid (simulated here)
             with mock.patch.object(update.os, "getuid", create=True, return_value=501):
-                self.assertIsInstance(update.default_restarter(update.Layout("/a/h", "/a/d", 5199, windows=False), ok),
+                self.assertIsInstance(update.default_restarter(update.Layout("/a/h", "/a/d", 5199, windows=False), ok,
+                                                               system="Darwin"),
                                       update.LaunchAgentRestarter)
 
 
@@ -1266,14 +1267,17 @@ class DirectLauncherRestarterTests(unittest.TestCase):
         mac, win = self.layout(), self.layout(windows=True)
         with mock.patch.dict(os.environ, {"SCALEFOX_LAUNCHAGENTS_DIR": str(agents)}):
             if os.name != "nt":  # the macOS part asks launchctl for gui/<uid> (os.getuid does not exist on Windows)
-                # macOS, no plist: direct, launchctl never asked
-                self.assertIsInstance(update.default_restarter(mac, runner(0)), update.DirectLauncherRestarter)
+                # macOS, no plist: direct, launchctl never asked (system="Darwin": the same on a Linux host)
+                self.assertIsInstance(update.default_restarter(mac, runner(0), system="Darwin"),
+                                      update.DirectLauncherRestarter)
                 self.assertEqual(calls, [])
                 (agents / "in.scalefox.user.plist").write_text("<plist/>")
-                self.assertIsInstance(update.default_restarter(mac, runner(0)), update.LaunchAgentRestarter)
+                self.assertIsInstance(update.default_restarter(mac, runner(0), system="Darwin"),
+                                      update.LaunchAgentRestarter)
                 self.assertEqual(calls[-1], ["launchctl", "print", f"gui/{os.getuid()}/in.scalefox.user"])
                 # plist present but not loaded in launchd (registration failed): direct
-                self.assertIsInstance(update.default_restarter(mac, runner(113)), update.DirectLauncherRestarter)
+                self.assertIsInstance(update.default_restarter(mac, runner(113), system="Darwin"),
+                                      update.DirectLauncherRestarter)
                 self.assertEqual(update.LaunchAgentRestarter().plist, agents / "in.scalefox.user.plist")
         # Windows: install-state says autostart off -> direct without asking schtasks
         calls.clear()

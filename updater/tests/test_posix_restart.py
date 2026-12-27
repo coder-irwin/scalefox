@@ -92,7 +92,7 @@ class LaunchAgentFallbackTests(unittest.TestCase):
         ok = lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, "", "")  # noqa: E731
         with mock.patch.dict(os.environ, {"SCALEFOX_LAUNCHAGENTS_DIR": str(agents)}), \
                 mock.patch.object(update.os, "getuid", create=True, return_value=501):
-            r = update.default_restarter(lay, ok)
+            r = update.default_restarter(lay, ok, system="Darwin")
         self.assertIsInstance(r, update.LaunchAgentRestarter)
         self.assertIs(r.layout, lay)
 

@@ -120,6 +120,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+        # Linux leg: real pinned-uv download (x86_64), B/C/D/E/F through the direct launcher restarter. Autostart off:
+        # the gate's autostart checks know launchctl + schtasks only, and a hosted runner has no systemd user manager.
+        include:
+          - os: ubuntu-latest
+            gate_args: --autostart off
     defaults:
       run:
         shell: bash
@@ -142,7 +147,7 @@ jobs:
         run: >-
           python .github/workflows/support/release_e2e.py
           --repo . --tag "$TAG" --prev-tag "$PREV_TAG" --port 5199
-          --work "$RUNNER_TEMP/scalefox-gate"
+          --work "$RUNNER_TEMP/scalefox-gate" ${{ matrix.gate_args }}
       - name: Upload gate logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

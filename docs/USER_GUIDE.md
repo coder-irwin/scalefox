@@ -13,8 +13,10 @@
 
 ## 2. What you need
 
-- A laptop with Windows 10, Windows 11 or macOS, and about 16 GB of memory.
-- Google Chrome (https://www.google.com/chrome/). Scalefox uses Chrome to place orders.
+- A laptop with Windows 10, Windows 11, macOS or a desktop Linux (for example Ubuntu 22.04 or newer, x86_64 or
+  arm64), and about 16 GB of memory.
+- Google Chrome (https://www.google.com/chrome/). Scalefox uses Chrome to place orders. On Linux, Chromium works
+  too.
 - An internet connection.
 - Your phone, for store OTPs and UPI payments.
 - You do not need admin rights. Everything goes into your own user folder.
@@ -47,9 +49,23 @@ Usually the owner installs Scalefox for you once. If you install it yourself, fo
 6. When the window says **Scalefox ... is installed and running**, your browser opens the dashboard.
 7. Press any key to close the black window.
 
+### Linux
+
+1. Install Google Chrome (the .deb or .rpm from https://www.google.com/chrome/) or Chromium from your
+   distribution, if neither is there yet.
+2. Download the Scalefox installer folder you were given and unpack it.
+3. Open a terminal in that folder and type `sh install_linux.sh`. Do not use `sudo`: everything goes into your home
+   folder.
+4. The terminal prints each step. This can take several minutes the first time (it downloads Python and the app).
+5. When it says **Scalefox ... is installed and running**, your browser opens the dashboard.
+
+Where things go on Linux: the app in `~/Scalefox`, your data in `~/ScalefoxData` (the same folders as on a Mac).
+Scalefox starts at every login as a systemd user service called `scalefox.service`. On a system without systemd
+user services it uses a login autostart entry instead (`~/.config/autostart/scalefox.desktop`).
+
 ### After install
 
-- The desktop has a **Scalefox** shortcut.
+- The desktop has a **Scalefox** shortcut. On Linux it is in the app menu (search for **Scalefox**).
 - Scalefox starts by itself every time you log in to the laptop. You do not need to start it.
 - If Chrome is missing, the installer says so and shows the download link. Install Chrome and run the installer
   again.
@@ -242,6 +258,8 @@ At the bottom of the menu on the left:
 - On battery, the laptop can sleep as usual. Nothing runs while it sleeps.
 - An order that was running when the laptop went to sleep may stop. Check **Orders** and start it again.
 - Closing the lid usually puts the laptop to sleep, even when plugged in.
+- Linux: Scalefox asks the system not to sleep while plugged in (`systemd-inhibit`). If your system does not allow
+  that, set the power settings to "never sleep when plugged in" yourself.
 
 ## 10. Send logs
 
@@ -276,10 +294,11 @@ Ask the owner, or do this:
 
 - **Mac:** open Terminal in the installer folder and type `bash install_mac.command --uninstall`.
 - **Windows:** open Command Prompt in the installer folder and type `install_windows.bat --uninstall`.
+- **Linux:** open a terminal in the installer folder and type `sh install_linux.sh --uninstall`.
 
 This removes the app, the start at login and the desktop shortcut. **Your data folder is kept**:
 
-- Mac: `ScalefoxData` in your home folder.
+- Mac and Linux: `ScalefoxData` in your home folder.
 - Windows: `%LOCALAPPDATA%\ScalefoxData`.
 
 If you install Scalefox again later, your data is still there.
@@ -297,6 +316,10 @@ cannot be undone. It deletes your accounts, cards, store sign-ins and order hist
 4. Still nothing: run the installer again, the same way as the first time. This repairs the app and keeps your
    data.
 5. Still nothing: tell the owner.
+
+Linux: `systemctl --user status scalefox.service` shows whether Scalefox runs, and
+`systemctl --user restart scalefox.service` restarts it. Store windows need a desktop session: Scalefox started
+on a machine without a screen (a server) can not open them.
 
 ### A store logged you out
 

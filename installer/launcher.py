@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Scalefox launcher: keeps the local Scalefox app running on this computer.
 
-Started at login (macOS LaunchAgent ``in.scalefox.user`` / Windows scheduled task ``Scalefox``)
-or by the installer. What it does:
+Started at login (macOS LaunchAgent ``in.scalefox.user`` / Windows scheduled task ``Scalefox`` / Linux systemd
+user unit ``scalefox.service``, or an XDG autostart entry where systemd --user is missing) or by the installer.
+What it does:
 
 * sets the app environment (waitress on 127.0.0.1:<port>, data paths -> the data root,
   FRONTEND_DIST_DIR -> the release's prebuilt ``frontend-dist/``),
 * starts the app from the ``current`` release with that release's venv (``venv-<tag>``, fallback ``venv/``),
 * checks ``GET /health`` every 60 s and restarts the app on crash or hang, with backoff,
-* keeps the computer awake while it is on mains (AC) power,
+* keeps the computer awake while it is on mains (AC) power (macOS caffeinate, Windows SetThreadExecutionState,
+  Linux systemd-inhibit),
 * writes a rotated log to ``<data root>/logs/launcher.log``,
 * allows only one running copy (lock file in ``<data root>/run/``),
 * shuts down cleanly on SIGTERM / Ctrl+C / ``launcher.py --stop``.
@@ -284,7 +286,7 @@ def pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
-    # A zombie still "exists" for kill(0): reap it if it is our child, otherwise ask ps for its state.
+    # A zombie still "exists" for kill(0): reap it if it is our child, otherwise ask /proc (Linux) or ps for its state.
     try:
         done, _ = os.waitpid(pid, os.WNOHANG)
         return done != pid
@@ -292,12 +294,48 @@ def pid_alive(pid: int) -> bool:
         pass
     except OSError:
         return True
+    state = proc_state(pid)
+    if state is not None:
+        return state != "Z" and state != "X"
     try:
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
                                timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return True
     return bool(state) and not state.startswith("Z")
+
+
+PROC_ROOT = "/proc"  # Linux process table (tests point it at a fake folder)
+
+
+def proc_state(pid: int, root: Optional[str] = None) -> Optional[str]:
+    """Linux: the one-letter state from /proc/<pid>/stat (R, S, D, Z, ...), None when /proc cannot answer (not
+    Linux, hidepid, gone). The command name in field 2 may contain spaces and ')', so the state is read after the
+    LAST ')'."""
+    if system_name() != "Linux":
+        return None
+    try:
+        with open(os.path.join(root or PROC_ROOT, str(int(pid)), "stat"), "rb") as fh:
+            raw = fh.read().decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    rest = raw.rsplit(")", 1)[-1].split()
+    return rest[0] if rest else None
+
+
+def proc_cmdline(pid: int, root: Optional[str] = None) -> Optional[str]:
+    """Linux: /proc/<pid>/cmdline (NUL-separated argv) joined with spaces like `ps -o command=`. '' for a zombie or
+    kernel thread, None when /proc cannot answer (not Linux, no permission) so the caller falls back to ps."""
+    if system_name() != "Linux":
+        return None
+    try:
+        with open(os.path.join(root or PROC_ROOT, str(int(pid)), "cmdline"), "rb") as fh:
+            raw = fh.read()
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        return None
+    return " ".join(a.decode("utf-8", errors="replace") for a in raw.split(b"\0") if a)
 
 
 def kill_command(pid: int, force: bool, system: Optional[str] = None) -> List[str]:
@@ -380,6 +418,9 @@ def process_cmdline(pid: int) -> str:
             out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                                  capture_output=True, text=True, errors="replace", timeout=10, **no_window).stdout
             return out.strip()
+        linux = proc_cmdline(pid)
+        if linux is not None:
+            return linux
         out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=10).stdout
         return out.strip()
@@ -542,8 +583,53 @@ def caffeinate_command(launcher_pid: int) -> List[str]:
     return ["/usr/bin/caffeinate", "-s", "-w", str(launcher_pid)]
 
 
+# Linux: `systemd-inhibit` holds a logind "sleep:idle" block lock for as long as its child runs. The child is a tiny
+# Python loop that exits when the launcher is gone (the counterpart of caffeinate -w), so a SIGKILLed launcher never
+# leaves a lock behind. Only while on AC power (macOS caffeinate -s and the Windows branch do the same).
+WATCH_PID_SNIPPET = ("import os, sys, time\n"
+                     "pid = int(sys.argv[1])\n"
+                     "while True:\n"
+                     "    time.sleep(5)\n"
+                     "    try:\n"
+                     "        os.kill(pid, 0)\n"
+                     "    except OSError:\n"
+                     "        break\n")
+POWER_SUPPLY_ROOT = "/sys/class/power_supply"
+EXTERNAL_POWER_TYPES = ("Mains", "USB", "USB_C", "USB_PD", "USB_PD_DRP")
+
+
+def inhibit_command(launcher_pid: int, python: Optional[str] = None) -> List[str]:
+    return ["systemd-inhibit", "--what=sleep:idle", f"--who={APP_NAME}",
+            "--why=Scalefox keeps running store work while the computer is on mains power", "--mode=block",
+            python or sys.executable, "-c", WATCH_PID_SNIPPET, str(launcher_pid)]
+
+
+def on_ac_power_linux(root: str = POWER_SUPPLY_ROOT) -> bool:
+    """True on mains power: an external supply (Mains / USB-C ...) reports online=1, or the machine has no battery at
+    all (a desktop, a VM). False only when a battery exists and no external supply is online."""
+    battery = False
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return True
+    for name in names:
+        def read(field: str) -> str:
+            try:
+                with open(os.path.join(root, name, field), "r", encoding="utf-8", errors="replace") as fh:
+                    return fh.read().strip()
+            except OSError:
+                return ""
+        kind = read("type")
+        if kind == "Battery":
+            battery = battery or read("scope") != "Device"  # a mouse / headset battery is not the laptop's
+        elif kind in EXTERNAL_POWER_TYPES and read("online") == "1":
+            return True
+    return not battery
+
+
 class KeepAwake:
-    """macOS: a `caffeinate -s` child. Windows: SetThreadExecutionState while on AC power."""
+    """macOS: a `caffeinate -s` child. Windows: SetThreadExecutionState while on AC power. Linux: a `systemd-inhibit`
+    child while on AC power (stopped on battery); if systemd-inhibit is missing or refused, logged once, no retries."""
 
     def __init__(self, system: Optional[str] = None, enabled: bool = True, kernel32=None, popen=None):
         self.system = system or system_name()
@@ -552,6 +638,7 @@ class KeepAwake:
         self._popen = popen or subprocess.Popen
         self.proc = None
         self.win_state = None  # True = awake requested, False = released
+        self.linux_failed = False  # systemd-inhibit missing / refused: not retried every minute
 
     def _k32(self):
         if self._kernel32 is None:
@@ -584,6 +671,8 @@ class KeepAwake:
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     log.info("keep-awake: caffeinate -s started (pid %s; macOS applies it on AC power only)",
                              self.proc.pid)
+            elif self.system == "Linux":
+                self._tick_linux(on_ac_power_linux())
             elif self.system == "Windows":
                 on_ac = self.on_ac_power_windows()
                 want = bool(on_ac)
@@ -594,6 +683,37 @@ class KeepAwake:
                     log.info("keep-awake: %s", "on (AC power)" if want else "off (battery)")
         except Exception:  # noqa: BLE001 - keep-awake must never take the launcher down
             log.exception("keep-awake update failed")
+
+    def _tick_linux(self, on_ac: bool) -> None:
+        running = self.proc is not None and self.proc.poll() is None
+        if self.proc is not None and not running:
+            code = self.proc.returncode
+            self.proc = None
+            if code not in (0, None) and not self.linux_failed:
+                self.linux_failed = True  # e.g. no logind / polkit refused the lock: say so once, keep running
+                log.warning("keep-awake: systemd-inhibit exited with code %s; the computer may sleep on its own "
+                            "(not retried)", code)
+        if on_ac and not running and not self.linux_failed:
+            try:
+                self.proc = self._popen(inhibit_command(os.getpid()), stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                log.info("keep-awake: systemd-inhibit started (pid %s, AC power)", self.proc.pid)
+            except OSError as exc:
+                self.linux_failed = True
+                log.warning("keep-awake: systemd-inhibit is not available (%s); the computer may sleep on its own",
+                            exc)
+        elif not on_ac and running:
+            self._end_proc()
+            log.info("keep-awake: off (battery)")
+
+    def _end_proc(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
 
     def stop(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -609,6 +729,69 @@ class KeepAwake:
             except Exception:  # noqa: BLE001
                 pass
             self.win_state = False
+
+
+# --------------------------------------------------------------------------- Linux desktop session
+
+# A systemd --user service starts with the user manager's environment, which may not have the desktop session's
+# display variables yet at login (default.target is reached before the desktop imports them). The app opens visible
+# Chrome windows (store sign-in, mailbox), so before an app start the launcher copies them from the user manager
+# (`systemctl --user show-environment`, read-only). Only when the unit marks the launcher (SCALEFOX_SERVICE=systemd).
+SESSION_ENV_NAMES = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+                     "DBUS_SESSION_BUS_ADDRESS")
+DISPLAY_WAIT = 20.0  # SCALEFOX_DISPLAY_WAIT: a launcher started by systemd waits this long for a desktop session
+
+
+def under_systemd(env: Optional[Dict[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return system_name() == "Linux" and env.get("SCALEFOX_SERVICE") == "systemd"
+
+
+def has_display(env: Optional[Dict[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    return bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+
+
+def import_session_env(env: Optional[Dict[str, str]] = None, runner=None) -> List[str]:
+    """Copy the desktop session variables the user manager knows into `env` (default os.environ) when no display is
+    set yet. Returns the names added. Never overwrites a value; skips shell-escaped values."""
+    env = os.environ if env is None else env
+    if not under_systemd(env) or has_display(env):
+        return []
+    runner = runner or subprocess.run
+    try:
+        out = runner(["systemctl", "--user", "show-environment"], capture_output=True, text=True, encoding="utf-8",
+                     errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    added = []
+    for line in (out.stdout or "").splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name in SESSION_ENV_NAMES and value and not value.startswith("$'") and not env.get(name):
+            env[name] = value
+            added.append(name)
+    return added
+
+
+def wait_for_display(timeout: float, poll: float = 2.0, runner=None, should_stop=lambda: False) -> bool:
+    """Under systemd: wait up to `timeout` s for the desktop session's display (import_session_env). True = a display
+    is set. A machine without a desktop (server) just starts the app after the wait."""
+    if not under_systemd() or has_display():
+        return has_display()
+    deadline = time.monotonic() + timeout
+    while True:
+        added = import_session_env(runner=runner)
+        if added:
+            log.info("desktop session found: %s", ", ".join(added))
+        if has_display():
+            return True
+        if time.monotonic() >= deadline or should_stop():
+            log.warning("no desktop session (DISPLAY / WAYLAND_DISPLAY) after %.0fs; starting anyway: store windows "
+                        "need a desktop session", timeout)
+            return False
+        time.sleep(poll)
 
 
 # --------------------------------------------------------------------------- supervisor
@@ -716,6 +899,9 @@ class Supervisor:
         if not Path(str(python)).exists():
             log.error("python not found for release %s: %s", release.name, python)
             return None
+        added = import_session_env()  # Linux under systemd: display variables the desktop imported after login
+        if added:
+            log.info("desktop session variables taken from the user manager: %s", ", ".join(added))
         if check_health(self.port, timeout=2):
             log.warning("port %s already answers /health before the app started: another program may be "
                         "using it; the new app will probably fail to start", self.port)
@@ -776,6 +962,7 @@ class Supervisor:
     # -- main loop
     def run_forever(self) -> int:
         self.kill_stale_app()
+        wait_for_display(_env_float("SCALEFOX_DISPLAY_WAIT", DISPLAY_WAIT), should_stop=self._should_stop)
         attempt = 0
         last_awake = 0.0
         while not self._should_stop():

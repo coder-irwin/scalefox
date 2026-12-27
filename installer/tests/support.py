@@ -2,9 +2,9 @@
 <repo parent>/analysis/public_release/tmp/installer-tests when that workspace folder exists, else the system temp dir.
 Each test removes its own temp dir in tearDown.
 
-Safety: tests never use port 5077, never touch the real home (HOME is a temp folder), ~/Scalefox, ~/ScalefoxData or
-~/Library/LaunchAgents, never run launchctl/schtasks/icacls (SCALEFOX_SYSTEM_DRY_RUN=1), never open a browser
-(--no-browser) and never start Chrome.
+Safety: tests never use port 5077, never touch the real home (HOME is a temp folder), ~/Scalefox, ~/ScalefoxData,
+~/Library/LaunchAgents or ~/.config/systemd/user, never run launchctl/schtasks/icacls/systemctl
+(SCALEFOX_SYSTEM_DRY_RUN=1), never open a browser (--no-browser) and never start Chrome.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ INSTALL_PY = INSTALLER_DIR / "install.py"
 LAUNCHER_PY = INSTALLER_DIR / "launcher.py"
 OWNER_PORT = 5077
 IS_WIN = os.name == "nt"
+IS_LINUX = sys.platform.startswith("linux")
 # exit code of a hard-killed app as the launcher reports it: SIGKILL on POSIX, TerminateProcess(handle, 9) on Windows
 KILLED_EXIT = 9 if IS_WIN else -9
 UV_NAME = "uv.exe" if IS_WIN else "uv"
@@ -218,6 +219,16 @@ def _windows_exe_for(script: Path, exe: Path) -> Path:
         raise AssertionError(f"distlib made no .exe (made {made})")
     shutil.copyfile(built[0], exe)
     return exe
+
+
+def link_file(env: dict) -> Path:
+    """Where the installer puts the 'desktop link' on this OS: Windows Desktop\\Scalefox.url, macOS
+    Desktop/Scalefox.webloc, Linux ~/.local/share/applications/scalefox.desktop (the app menu)."""
+    if IS_WIN:
+        return Path(env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.url"
+    if IS_LINUX:
+        return Path(env["SCALEFOX_APPLICATIONS_DIR"]) / "scalefox.desktop"
+    return Path(env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.webloc"
 
 
 def current_ref(home: Path) -> str:
@@ -401,7 +412,7 @@ def make_env(root: Path, port: int, **extra) -> dict:
     (home / "Desktop").mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("SCALEFOX_", "SALEFOX_", "UV_")) and k not in
-           ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "CONDA_PREFIX")}
+           ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "CONDA_PREFIX", "XDG_CONFIG_HOME", "XDG_DATA_HOME")}
     env.update({
         "HOME": str(home),
         "SCALEFOX_HOME": str(root / "Scalefox"),
@@ -410,6 +421,10 @@ def make_env(root: Path, port: int, **extra) -> dict:
         "SCALEFOX_SYSTEM_DRY_RUN": "1",
         "SCALEFOX_DESKTOP_DIR": str(home / "Desktop"),
         "SCALEFOX_LAUNCHAGENTS_DIR": str(home / "LaunchAgents"),
+        # Linux: systemd user unit, XDG autostart entry and app-menu link go into the fake home only
+        "SCALEFOX_SYSTEMD_USER_DIR": str(home / ".config" / "systemd" / "user"),
+        "SCALEFOX_XDG_AUTOSTART_DIR": str(home / ".config" / "autostart"),
+        "SCALEFOX_APPLICATIONS_DIR": str(home / ".local" / "share" / "applications"),
         "SCALEFOX_KEEP_AWAKE": "0",
         "SCALEFOX_HEALTH_INTERVAL": "1",
         "SCALEFOX_HEALTH_TIMEOUT": "1",

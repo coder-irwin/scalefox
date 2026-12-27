@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scalefox updater (stdlib only, Python 3.9+, macOS + Windows).
+"""Scalefox updater (stdlib only, Python 3.9+, macOS + Windows + Linux).
 
 CLI:
     python update.py --check              is a newer release available?
@@ -33,6 +33,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -74,6 +75,7 @@ BACKUP_EXCLUDE_FILES = ("*.tmp",)
 SANDBOX_EXCLUDE = ("cards",)  # card data is never copied into the self-test sandbox
 LAUNCH_AGENT_LABEL = "in.scalefox.user"
 WINDOWS_TASK = "Scalefox"
+SYSTEMD_UNIT = "scalefox.service"  # Linux: systemd --user unit written by install.py
 UV_PYTHON = "3.12"
 # uv settings for every uv call (Python + package cache inside the install root, uv-managed Python only, no uv.toml).
 # MUST stay identical to UV_ENV_NAMES / uv_env in installer/launcher.py (a test compares both functions).
@@ -1117,8 +1119,10 @@ class DirectLauncherRestarter:
 
     def env(self) -> Dict[str, str]:
         lay = self.layout
-        return _clean_env({"SCALEFOX_HOME": str(lay.home), "SCALEFOX_DATA_DIR": str(lay.data),
-                           "SCALEFOX_PORT": str(lay.port)})
+        env = _clean_env({"SCALEFOX_HOME": str(lay.home), "SCALEFOX_DATA_DIR": str(lay.data),
+                          "SCALEFOX_PORT": str(lay.port)})
+        env.pop("SCALEFOX_SERVICE", None)  # inherited from a systemd-started app: this launcher is NOT systemd's
+        return env
 
     def _check_files(self, python: Path) -> None:
         for path in (python, self.launcher_py):
@@ -1166,6 +1170,84 @@ class DirectLauncherRestarter:
             self._started.append(proc)
 
 
+def systemd_unit_path(unit: str = SYSTEMD_UNIT) -> Path:
+    """Where the installer writes the systemd user unit (it honours SCALEFOX_SYSTEMD_USER_DIR the same way)."""
+    base = os.environ.get("SCALEFOX_SYSTEMD_USER_DIR")
+    if base:
+        return Path(base) / unit
+    cfg = os.environ.get("XDG_CONFIG_HOME") or ""
+    if not (cfg and os.path.isabs(cfg)):
+        cfg = str(Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".config")
+    return Path(cfg) / "systemd" / "user" / unit
+
+
+def systemctl_env() -> Dict[str, str]:
+    """systemctl --user finds the user manager through XDG_RUNTIME_DIR; a process started outside the login session
+    may miss it, so the standard /run/user/<uid> is filled in when it exists."""
+    env = _clean_env()
+    if not env.get("XDG_RUNTIME_DIR") and hasattr(os, "getuid"):
+        run = f"/run/user/{os.getuid()}"
+        if os.path.isdir(run):
+            env["XDG_RUNTIME_DIR"] = run
+    return env
+
+
+class SystemdRestarter:
+    """Linux: the launcher runs as the systemd --user unit scalefox.service (Restart=on-failure, KillMode=process).
+    stop  = `systemctl --user stop`: systemd sends the LAUNCHER SIGTERM (KillMode=process: only the launcher; its
+            handler stops the app; the app's Chrome windows and this updater - which the in-app button starts inside
+            the unit's cgroup - survive), then `launcher.py --stop` (DirectLauncherRestarter.stop): stops a launcher
+            that runs outside systemd and verifies by PID that nothing of the old version is left (exit 1 -> error).
+    start = `systemctl --user reset-failed` + `start`. If systemctl cannot start it and the install layout is known,
+            launcher.py is started directly like DirectLauncherRestarter (no "ROLLBACK INCOMPLETE"); the next login
+            starts the unit again (its instance lock makes it wait for this launcher).
+    Health check, recovery and rollback are the Updater's, as with every restarter."""
+
+    TIMEOUT = 90  # the unit's TimeoutStopSec is 60 s
+
+    def __init__(self, unit: str = SYSTEMD_UNIT, runner=run_cmd, layout: Optional["Layout"] = None,
+                 popen=subprocess.Popen, log: Callable = lambda *_a, **_k: None):
+        self.unit, self.runner, self.layout, self.popen, self.log = unit, runner, layout, popen, log
+
+    def describe(self) -> str:
+        return f"systemd user unit {self.unit}"
+
+    def _systemctl(self, verb: str) -> subprocess.CompletedProcess:
+        cmd = ["systemctl", "--user", verb, self.unit]
+        try:
+            return self.runner(cmd, timeout=self.TIMEOUT, env=systemctl_env())
+        except (OSError, subprocess.SubprocessError) as exc:
+            return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+    def _direct(self) -> "DirectLauncherRestarter":
+        return DirectLauncherRestarter(self.layout, runner=self.runner, popen=self.popen, log=self.log)
+
+    def stop(self, port: int) -> None:
+        out = self._systemctl("stop")
+        if out.returncode != 0:
+            self.log(f"systemctl --user stop {self.unit} failed: {_tail(out.stderr or out.stdout, 3)}; "
+                     "stopping the launcher directly", "WARNING")
+        if self.layout is not None:
+            self._direct().stop(port)
+        elif out.returncode != 0:
+            raise UpdateError("restart", f"systemctl could not stop {self.unit}: {_tail(out.stderr or out.stdout)}")
+
+    def start(self) -> None:
+        self._systemctl("reset-failed")  # a unit that hit its start limit refuses `start` until reset
+        out = self._systemctl("start")
+        if out.returncode == 0:
+            return
+        reason = f"systemctl could not start {self.unit}: {_tail(out.stderr or out.stdout)}"
+        if self.layout is None:
+            raise UpdateError("restart", reason)
+        self.log(f"{reason}; starting launcher.py directly instead", "WARNING")
+        self._direct().start()
+
+
+def host_system() -> str:
+    return platform.system()  # "Darwin", "Windows", "Linux"
+
+
 def launch_agent_plist(label: str = LAUNCH_AGENT_LABEL) -> Path:
     """Where the installer writes the LaunchAgent (it honours SCALEFOX_LAUNCHAGENTS_DIR the same way)."""
     base = os.environ.get("SCALEFOX_LAUNCHAGENTS_DIR")
@@ -1174,16 +1256,26 @@ def launch_agent_plist(label: str = LAUNCH_AGENT_LABEL) -> Path:
     return Path(os.environ.get("HOME") or os.path.expanduser("~")) / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
-def autostart_installed(layout: Layout, runner=run_cmd) -> bool:
+def autostart_installed(layout: Layout, runner=run_cmd, system: Optional[str] = None) -> bool:
     """Is the launcher managed by autostart? macOS: the LaunchAgent plist exists AND launchd has it loaded
     (`launchctl print`, read-only). Windows: install-state.json does not say autostart is off AND
-    `schtasks /Query` finds the task. Any error answering means "no" (then the launcher is restarted directly)."""
+    `schtasks /Query` finds the task. Linux: install-state.json says "systemd" (or says nothing), the unit file
+    exists AND `systemctl --user is-enabled` succeeds (read-only); an XDG autostart entry starts the launcher
+    directly, so it is restarted directly. Any error answering means "no" (then the launcher is restarted directly)."""
+    system = "Windows" if layout.windows else (system or host_system())
     try:
+        state = _read_json(layout.home / "install-state.json", {}) or {}
         if layout.windows:
-            state = _read_json(layout.home / "install-state.json", {}) or {}
             if isinstance(state, dict) and "autostart" in state and not state["autostart"]:
                 return False
             return runner(["schtasks", "/Query", "/TN", WINDOWS_TASK], timeout=60).returncode == 0
+        if system == "Linux":
+            if isinstance(state, dict) and "autostart" in state and state["autostart"] != "systemd":
+                return False
+            if not systemd_unit_path().is_file():
+                return False
+            return runner(["systemctl", "--user", "is-enabled", SYSTEMD_UNIT], timeout=60,
+                          env=systemctl_env()).returncode == 0
         if not launch_agent_plist().is_file():
             return False
         return runner(["launchctl", "print", f"gui/{os.getuid()}/{LAUNCH_AGENT_LABEL}"], timeout=60).returncode == 0
@@ -1191,12 +1283,16 @@ def autostart_installed(layout: Layout, runner=run_cmd) -> bool:
         return False
 
 
-def default_restarter(layout: Layout, runner=run_cmd, log: Callable = lambda *_a, **_k: None):
+def default_restarter(layout: Layout, runner=run_cmd, log: Callable = lambda *_a, **_k: None,
+                      system: Optional[str] = None):
     """Autostart entry if there is one, else restart launcher.py directly (DirectLauncherRestarter)."""
-    if not autostart_installed(layout, runner):
+    system = "Windows" if layout.windows else (system or host_system())
+    if not autostart_installed(layout, runner, system=system):
         return DirectLauncherRestarter(layout, runner=runner, log=log)
     if layout.windows:
         return TaskSchedulerRestarter(runner=runner, layout=layout, log=log)
+    if system == "Linux":
+        return SystemdRestarter(runner=runner, layout=layout, log=log)
     return LaunchAgentRestarter(runner=runner, layout=layout, log=log)
 
 

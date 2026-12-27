@@ -195,6 +195,65 @@ class ApplyTests(InstalledCase):
         self.assertTrue(prog["log"][-1].endswith("line 499"))
 
 
+class StatusFileReadTests(InstalledCase):
+    """28 Dec 2026 (H12 open item): update_status.json is read open-read-close, a half-written file never blanks the
+    dashboard (last good status is kept), and no handle stays open that would block the updater's os.replace."""
+
+    def write_status(self, text):
+        (self.home / "update_status.json").write_text(text, encoding="utf-8")
+
+    def test_half_written_file_keeps_the_last_good_status(self):
+        app_update._last_status.clear()
+        self.write_status(json.dumps({"state": "ok", "updated_at": "2026-12-28 10:00:00",
+                                      "result": {"changed": True, "to": "v1.3.0"}}))
+        self.assertEqual(app_update.status()["result"]["headline"], "Updated to v1.3.0")
+        for broken in ('{"state": "running", "step": "fet', "", "\xff"):
+            self.write_status(broken)
+            with patch.object(app_update.time, "sleep") as sleep:
+                st = app_update.status()
+                prog = app_update.progress()
+            self.assertEqual(st["result"]["headline"], "Updated to v1.3.0", repr(broken))
+            self.assertEqual(prog["state"], "ok", repr(broken))
+            self.assertEqual(sleep.call_count, 2 * (app_update.STATUS_READ_TRIES - 1), "retried briefly, then kept")
+
+    def test_missing_file_is_empty_and_a_retry_can_succeed(self):
+        app_update._last_status.clear()
+        path = self.home / "update_status.json"
+        self.assertEqual(app_update.read_status_file(path), {})
+        reads = iter([b'{"state": "runn', b'{"state": "running", "percent": 40}'])
+        real_open = open
+
+        def fake_open(p, mode="r", *a, **kw):
+            if str(p) == str(path) and "b" in mode:
+                from io import BytesIO
+                return BytesIO(next(reads))
+            return real_open(p, mode, *a, **kw)
+
+        with patch("builtins.open", side_effect=fake_open), patch.object(app_update.time, "sleep"):
+            self.assertEqual(app_update.read_status_file(path), {"state": "running", "percent": 40})
+
+    def test_no_handle_is_left_open(self):
+        path = self.home / "update_status.json"
+        self.write_status('{"state": "running"}')
+        opened = []
+        real_open = open
+
+        def spy(p, *a, **kw):
+            fh = real_open(p, *a, **kw)
+            if str(p) == str(path):
+                opened.append(fh)
+            return fh
+
+        with patch("builtins.open", side_effect=spy):
+            app_update.read_status_file(path)
+        self.assertTrue(opened)
+        self.assertTrue(all(fh.closed for fh in opened))
+        tmp = self.home / "update_status.json.new"
+        tmp.write_text('{"state": "ok"}')
+        os.replace(tmp, path)  # what the updater does right after
+        self.assertEqual(app_update.read_status_file(path), {"state": "ok"})
+
+
 class RealUpdaterTests(InstalledCase):
     """The same calls against a copy of the real updater/update.py (signature check; no network, nothing started)."""
     updater_source = HERE.parent / "updater" / "update.py"

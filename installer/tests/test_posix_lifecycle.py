@@ -8,7 +8,6 @@ case-insensitive on Windows; Windows-only commands never run on POSIX.
 from __future__ import annotations
 
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -71,27 +70,34 @@ class ForeignPythonInAppPidTests(unittest.TestCase):
         self.assertIsNotNone(proc.returncode)
 
 
+# Runs on every OS: the POSIX branch is forced and `signal` is faked too (Windows has no SIGKILL: CI run 52169835216
+# raised AttributeError inside terminate_pid when only the platform was patched).
+FAKE_SIGNAL = mock.Mock(SIGTERM=15, SIGKILL=9)
+
+
 class PosixTerminateTests(unittest.TestCase):
     def test_sigterm_then_sigkill_on_that_pid_only(self):
         alive = iter([True] * 3 + [False] * 5)  # ignores SIGTERM for the whole grace period, gone after SIGKILL
         with mock.patch.object(L, "system_name", return_value="Darwin"), \
+                mock.patch.object(L, "signal", FAKE_SIGNAL), \
                 mock.patch.object(L, "pid_alive", side_effect=lambda pid: next(alive)), \
                 mock.patch.object(L.os, "kill", create=True) as kill, \
                 mock.patch.object(L.os, "killpg", create=True) as killpg, \
                 mock.patch.object(L.subprocess, "run") as run, mock.patch.object(L.time, "sleep"), \
                 mock.patch.object(L.time, "monotonic", side_effect=[float(i) for i in range(400)]):
             self.assertTrue(L.terminate_pid(4321, grace=3))
-        self.assertEqual(kill.call_args_list, [mock.call(4321, signal.SIGTERM), mock.call(4321, signal.SIGKILL)])
+        self.assertEqual(kill.call_args_list, [mock.call(4321, 15), mock.call(4321, 9)])  # SIGTERM, then SIGKILL
         killpg.assert_not_called()
         run.assert_not_called()  # no taskkill, no creationflags on POSIX
 
     def test_graceful_exit_needs_no_sigkill(self):
         alive = iter([True, False])
         with mock.patch.object(L, "system_name", return_value="Darwin"), \
+                mock.patch.object(L, "signal", FAKE_SIGNAL), \
                 mock.patch.object(L, "pid_alive", side_effect=lambda pid: next(alive)), \
                 mock.patch.object(L.os, "kill", create=True) as kill, mock.patch.object(L.time, "sleep"):
             self.assertTrue(L.terminate_pid(4321, grace=3))
-        self.assertEqual(kill.call_args_list, [mock.call(4321, signal.SIGTERM)])
+        self.assertEqual(kill.call_args_list, [mock.call(4321, 15)])  # SIGTERM only
 
 
 class PortCheckIsConnectBasedTests(unittest.TestCase):

@@ -127,15 +127,19 @@ class InstallFlowTests(unittest.TestCase):
         self.assertEqual(py_call["env"]["UV_CACHE_DIR"], str(self.home / "cache" / "uv"))
 
         # desktop link (fake home), and no autostart files anywhere
-        desktop = Path(self.env["SCALEFOX_DESKTOP_DIR"])
+        link = S.link_file(self.env)
         if S.IS_WIN:
-            self.assertIn(f"URL=http://127.0.0.1:{self.port}/", (desktop / "Scalefox.url").read_text(encoding="utf-8"))
+            self.assertIn(f"URL=http://127.0.0.1:{self.port}/", link.read_text(encoding="utf-8"))
             self.assertNotIn("schtasks /Create", log_text)  # --no-autostart
+        elif S.IS_LINUX:  # the app-menu entry opens the app in the default browser
+            self.assertIn(f"Exec=xdg-open http://127.0.0.1:{self.port}/\n", link.read_text(encoding="utf-8"))
         else:
-            webloc = desktop / "Scalefox.webloc"
-            self.assertEqual(plistlib.loads(webloc.read_bytes())["URL"], f"http://127.0.0.1:{self.port}/")
+            self.assertEqual(plistlib.loads(link.read_bytes())["URL"], f"http://127.0.0.1:{self.port}/")
         self.assertFalse(Path(self.env["SCALEFOX_LAUNCHAGENTS_DIR"]).exists())
+        self.assertFalse(Path(self.env["SCALEFOX_SYSTEMD_USER_DIR"]).exists())
+        self.assertFalse(Path(self.env["SCALEFOX_XDG_AUTOSTART_DIR"]).exists())
         self.assertNotIn("launchctl", log_text)
+        self.assertNotIn("systemctl", log_text)
 
     def test_layout_matches_updater(self):
         """The updater's own Layout class (imported read-only) must read what the installer wrote."""
@@ -228,8 +232,7 @@ class InstallFlowTests(unittest.TestCase):
         self.assertTrue((self.data / "api_token").is_file())
         self.assertTrue((self.data / "accounts.json").is_file())
         self.assertTrue((self.data / "logs" / "uninstall.log").is_file())
-        self.assertFalse((Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.webloc").exists())
-        self.assertFalse((Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.url").exists())
+        self.assertFalse(S.link_file(self.env).exists())
         self.assertFalse(S.alive(launcher_pid))
         self.assertFalse(S.alive(app_pid))
         self.assertIsNone(S.get_health(self.port)[0])
@@ -263,7 +266,7 @@ class InstallFlowTests(unittest.TestCase):
         self.install("--source", str(repo), "--no-autostart", "--no-shortcut")
         self.assertEqual(S.current_ref(self.home), "releases/v2.0.0")
         self.assertEqual(self.health_version(), "2.0.0")
-        self.assertFalse((Path(self.env["SCALEFOX_DESKTOP_DIR"]) / "Scalefox.webloc").exists())
+        self.assertFalse(S.link_file(self.env).exists())
 
     def test_missing_requirements_lock_fails_clearly(self):
         repo = S.make_fake_repo(self.root, tags=("v1.0.0",), lock=None)

@@ -99,8 +99,9 @@ class LaunchAgentTests(SandboxEnv):
         self.assertEqual(content["ProgramArguments"][0], str(self.home / "launcher-venv" / "bin" / "python"))
         self.assertEqual(content["ProgramArguments"][1], str(self.home / "launcher.py"))
         self.assertFalse(inst.autostart_started, "dry run must not claim the agent started")
-        lint = subprocess.run(["plutil", "-lint", str(plist)], capture_output=True, text=True)  # read-only check
-        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
+        if shutil.which("plutil"):  # macOS only (read-only check); the generated content is asserted above anyway
+            lint = subprocess.run(["plutil", "-lint", str(plist)], capture_output=True, text=True)
+            self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
         log = (self.root / "unit.log").read_text()
         self.assertIn("DRY RUN (not executed): launchctl bootstrap gui/", log)
 
@@ -451,6 +452,56 @@ Start Port    End Port
         self.assertIn("--port 5078", ctx.exception.hint)
         with mock.patch.object(I, "port_problem", return_value=""):
             inst.check_port()  # no exception
+
+    def test_listener_that_refuses_connects_is_busy_time_wait_is_not(self):
+        # Windows CI run 52169835216: a listen(1) socket that never accepts, its backlog filled by earlier connect
+        # checks -> Windows refuses the connect, the bind says address-in-use -> was 'in_use' -> 240 s hang
+        sock = mock.MagicMock()
+        sock.__enter__.return_value = sock
+        sock.connect_ex.return_value = 10061  # WSAECONNREFUSED
+        exc = OSError(10048, "in use")
+        exc.winerror = 10048
+        sock.bind.side_effect = exc
+        with mock.patch.object(I.socket, "socket", return_value=sock):
+            self.assertEqual(I.port_problem(5077, listeners=lambda p: [6476]), "busy")
+            self.assertEqual(I.port_problem(5077, listeners=lambda p: []), "in_use")  # TIME_WAIT: no LISTENING row
+            self.assertEqual(I.port_problem(5077, listeners=mock.Mock(side_effect=OSError("netstat"))), "in_use")
+
+    def test_never_accepting_listener_with_full_backlog_stops_the_install(self):
+        """Real sockets on every OS: a listen(1) server that never accepts, plus connects that fill its backlog."""
+        import socket
+        port = S.free_port(7680)
+        inst = I.Installer(make_args(port=port), system=L.system_name())
+        clients = []
+        try:
+            with socket.socket() as srv:
+                srv.bind(("127.0.0.1", port))
+                srv.listen(1)
+                for _ in range(8):
+                    c = socket.socket()
+                    c.settimeout(0.3)
+                    c.connect_ex(("127.0.0.1", port))
+                    clients.append(c)
+                self.assertNotEqual(I.port_problem(port), "", "the port is taken")
+                with self.assertRaises(I.InstallError) as ctx:
+                    inst.check_port(wait=1.0)
+                self.assertIn(f"Port {port} is already used by another program", str(ctx.exception))
+        finally:
+            for c in clients:
+                c.close()
+
+    def test_lasting_in_use_on_posix_is_busy_windows_still_tries(self):
+        with mock.patch.object(I, "port_problem", return_value="in_use"), mock.patch.object(I.time, "sleep"):
+            with self.assertRaises(I.InstallError) as ctx:
+                I.Installer(make_args(port=5077), system="Linux").check_port(wait=0)
+            self.assertIn("already used by another program", str(ctx.exception))
+            with self.assertRaises(I.InstallError):
+                I.Installer(make_args(port=5077), system="Darwin").check_port(wait=0)
+            win = I.Installer(make_args(port=5077), system="Windows")
+            with mock.patch.object(I, "windows_excluded_ranges", return_value=[]), \
+                    mock.patch.object(I, "suggest_port", return_value=5078):
+                win.check_port(wait=0)  # TIME_WAIT-like in_use without a listener: warned, install goes on
+            self.assertTrue(any("still looks in use" in w for w in win.warnings))
 
     def test_brief_in_use_after_a_stop_is_waited_for(self):
         inst = I.Installer(make_args(port=5077), system="Windows")

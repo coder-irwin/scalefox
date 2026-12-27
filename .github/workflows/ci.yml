@@ -275,7 +275,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]   # Linux: installer + systemd/XDG autostart (H17)
     defaults:
       run:
         shell: bash

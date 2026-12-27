@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scalefox installer (macOS + Windows). Standard library only, Python 3.9+.
+"""Scalefox installer (macOS, Windows, Linux). Standard library only, Python 3.9+.
 
     python install.py                 install, or repair an existing install (safe to re-run)
     python install.py --latest        re-run and move to the newest published release
@@ -9,8 +9,11 @@
 Every step is printed and appended to <install root>/installer.log.
 
 Layout:
-    install root  macOS ~/Scalefox        Windows %LOCALAPPDATA%\\Scalefox      (code, venv-<tag>, launcher)
-    data root     macOS ~/ScalefoxData    Windows %LOCALAPPDATA%\\ScalefoxData  (never touched by updates)
+    install root  macOS / Linux ~/Scalefox        Windows %LOCALAPPDATA%\\Scalefox      (code, venv-<tag>, launcher)
+    data root     macOS / Linux ~/ScalefoxData    Windows %LOCALAPPDATA%\\ScalefoxData  (never touched by updates)
+Start at login: macOS LaunchAgent in.scalefox.user; Windows scheduled task "Scalefox"; Linux systemd --user unit
+scalefox.service (fallback: an XDG autostart entry ~/.config/autostart/scalefox.desktop when systemd --user is not
+available).
 Overrides (tests): SCALEFOX_HOME, SCALEFOX_DATA_DIR, SCALEFOX_PORT.
 """
 from __future__ import annotations
@@ -59,6 +62,8 @@ GITHUB_API = "https://api.github.com"
 LAUNCHD_LABEL = "in.scalefox.user"
 FORBIDDEN_LAUNCHD_LABELS = ("com.scalefox.app",)  # reserved for the developer build; never touched
 WINDOWS_TASK_NAME = "Scalefox"
+SYSTEMD_UNIT = "scalefox.service"          # Linux: systemd --user unit (~/.config/systemd/user/scalefox.service)
+XDG_DESKTOP_FILE = "scalefox.desktop"       # Linux: autostart fallback + app-menu link use this file name
 PYTHON_VERSION = "3.12"
 CHROME_DOWNLOAD_URL = "https://www.google.com/chrome/"
 
@@ -74,6 +79,12 @@ UV_ASSETS: Dict[Tuple[str, str], Tuple[str, str]] = {
                             "4e1278ede866be6c0bf32d2f466cc6de7a9fb399ecf20c9ce2d186e52424be47"),
     ("Windows", "arm64"): ("uv-aarch64-pc-windows-msvc.zip",
                            "98246149741f558e25e45ecf2b0b20f34de0634269f2bf0dcb4012d4b6ba289a"),
+    # Linux (glibc builds, as uv's own installer picks on glibc systems); 28 Dec 2026: from the release's
+    # <asset>.sha256 files, and the downloaded archives hashed to the same values.
+    ("Linux", "x86_64"): ("uv-x86_64-unknown-linux-gnu.tar.gz",
+                          "6426a73c3837e6e2483ee344cbc00f36394d179afcba6183cb77437e67db4af0"),
+    ("Linux", "arm64"): ("uv-aarch64-unknown-linux-gnu.tar.gz",
+                         "befa1a59c91e96eb601b0fd9a97c03dd666f17baba644b2b4db9c59a767e387e"),
 }
 
 DATA_SUBDIRS = ("db", "cards", "chrome-profiles", "logs", "backups", "run")
@@ -123,7 +134,8 @@ def uv_asset(system: str, arch: str) -> Tuple[str, str, str]:
     key = (system, arch)
     if key not in UV_ASSETS:
         raise InstallError(f"This computer ({system} {arch}) is not supported.",
-                           "Scalefox supports macOS (Apple silicon / Intel) and Windows 64-bit.")
+                           "Scalefox supports macOS (Apple silicon / Intel), Windows 64-bit and Linux "
+                           "(x86_64 / arm64).")
     asset, sha = UV_ASSETS[key]
     return asset, sha, ("uv.exe" if system == "Windows" else "uv")
 
@@ -325,6 +337,132 @@ def schtasks_commands(xml_path: str = "", name: str = WINDOWS_TASK_NAME) -> Dict
     }
 
 
+# ---------------------------------------------------------------------------------------------------------- Linux
+
+def _no_newline(*values: str) -> None:
+    for v in values:
+        if "\n" in str(v) or "\r" in str(v):
+            raise InstallError(f"Refusing a folder name with a line break: {v!r}")
+
+
+def systemd_quote(arg: str) -> str:
+    """One ExecStart= argument: double-quoted, C escapes for \\ and ", %% for systemd specifiers, $$ so no variable
+    is expanded (paths may contain spaces, %, $)."""
+    arg = str(arg)
+    return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+
+def _systemd_env_assignment(name: str, value: str) -> str:
+    value = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{name}={value}"'
+
+
+def systemd_unit(python: str, launcher: str, install_root: str, data_root: str) -> str:
+    """The systemd --user unit (Linux autostart), the counterpart of the LaunchAgent / scheduled task.
+    - Restart=on-failure: a crashed / killed launcher is restarted; a clean stop (`launcher.py --stop`, exit 0) stays
+      stopped until the next login, like the LaunchAgent's KeepAlive {SuccessfulExit: false}.
+    - KillMode=process: `systemctl --user stop` signals ONLY the launcher, whose SIGTERM handler stops the app. The
+      default (control-group) would also kill every Chrome window the app opened (even mid-payment) AND the in-app
+      updater, which runs inside this unit's cgroup and is the one calling `systemctl --user stop/start`.
+    - --home / --data-dir are passed explicitly (like the scheduled task) plus the same environment variables."""
+    _no_newline(python, launcher, install_root, data_root)
+    exec_start = " ".join([systemd_quote(python), systemd_quote(launcher), "--wait-lock",
+                           "--home", systemd_quote(install_root), "--data-dir", systemd_quote(data_root)])
+    return "\n".join([
+        "# Scalefox: starts the local Scalefox app at login and keeps it running. Written by install.py;",
+        "# removed by `install.py --uninstall` (your data folder is kept).",
+        "[Unit]",
+        "Description=Scalefox local app (launcher)",
+        "After=graphical-session.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"ExecStart={exec_start}",
+        f"WorkingDirectory={str(install_root).replace('%', '%%')}",
+        f"Environment={_systemd_env_assignment('SCALEFOX_HOME', install_root)}",
+        f"Environment={_systemd_env_assignment('SCALEFOX_DATA_DIR', data_root)}",
+        # tells launcher.py it runs under systemd: it then copies the desktop session's DISPLAY / WAYLAND_DISPLAY
+        # from the user manager before starting the app (they may arrive after login; Chrome windows need them)
+        f"Environment={_systemd_env_assignment('SCALEFOX_SERVICE', 'systemd')}",
+        "Restart=on-failure",
+        "RestartSec=30",
+        "KillMode=process",
+        "TimeoutStopSec=60",
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+        "",
+    ])
+
+
+def systemctl_commands(unit: str = SYSTEMD_UNIT) -> Dict[str, List[str]]:
+    base = ["systemctl", "--user"]
+    return {
+        "daemon_reload": base + ["daemon-reload"],
+        "enable_now": base + ["enable", "--now", unit],
+        "disable": base + ["disable", unit],
+        "stop": base + ["stop", unit],
+        "reset_failed": base + ["reset-failed", unit],
+        "is_enabled": base + ["is-enabled", unit],
+        "probe": base + ["show-environment"],  # read-only: is there a systemd user manager for this login?
+    }
+
+
+def desktop_exec_quote(arg: str) -> str:
+    """One argument of a .desktop Exec= key (freedesktop Desktop Entry spec): quoted, with ", `, $ and \\ escaped
+    inside the quotes, % doubled, then the string-value escaping of \\ applied on top."""
+    arg = str(arg)
+    inner = "".join("\\" + c if c in '"`$\\' else c for c in arg).replace("%", "%%")
+    return '"' + inner.replace("\\", "\\\\") + '"'
+
+
+def xdg_autostart_entry(python: str, launcher: str, install_root: str, data_root: str) -> str:
+    """Linux login autostart when systemd --user is not available (~/.config/autostart/scalefox.desktop). No
+    --wait-lock: a launcher that is still running (e.g. it survived a logout) is kept and this copy exits."""
+    _no_newline(python, launcher, install_root, data_root)
+    exec_line = " ".join([desktop_exec_quote(python), desktop_exec_quote(launcher),
+                          "--home", desktop_exec_quote(install_root), "--data-dir", desktop_exec_quote(data_root)])
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name={APP_NAME}",
+        "Comment=Starts the local Scalefox app at login",
+        f"Exec={exec_line}",
+        "Terminal=false",
+        "NoDisplay=true",
+        "X-GNOME-Autostart-enabled=true",
+        "",
+    ])
+
+
+def app_menu_entry(url: str) -> str:
+    """~/.local/share/applications/scalefox.desktop: the Linux 'desktop link' (app menu entry) that opens the app."""
+    _no_newline(url)
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name={APP_NAME}",
+        "Comment=Open the local Scalefox app in your browser",
+        f"Exec=xdg-open {url.replace('%', '%%')}",
+        "Icon=web-browser",
+        "Terminal=false",
+        "Categories=Network;Office;",
+        "",
+    ])
+
+
+def xdg_dir(kind: str, env: Optional[Dict[str, str]] = None) -> Path:
+    """$XDG_CONFIG_HOME (default ~/.config) or $XDG_DATA_HOME (default ~/.local/share); relative values are ignored
+    (XDG Base Directory spec)."""
+    env = os.environ if env is None else env
+    var, default = {"config": ("XDG_CONFIG_HOME", (".config",)),
+                    "data": ("XDG_DATA_HOME", (".local", "share"))}[kind]
+    value = env.get(var) or ""
+    if value and os.path.isabs(value):
+        return Path(value)
+    return Path(env.get("HOME") or os.path.expanduser("~")).joinpath(*default)
+
+
 def icacls_command(path: str, user: str) -> List[str]:
     """Windows equivalent of chmod 600: drop inherited ACEs, grant only the current user full control."""
     return ["icacls", path, "/inheritance:r", "/grant:r", f"{user}:F"]
@@ -354,7 +492,9 @@ def shortcut_spec(system: str, desktop: str, url: str) -> Tuple[str, bytes]:
         path = str(PureWindowsPath(desktop) / f"{APP_NAME}.url")
         body = f"[InternetShortcut]\r\nURL={url}\r\nIconIndex=0\r\n".encode("utf-8")
         return path, body
-    path = str(PurePosixPath(desktop) / f"{APP_NAME}.webloc")  # macOS / Linux link: POSIX path on any host
+    if system == "Linux":  # `desktop` is the applications folder here: an app-menu entry, not a Desktop file
+        return str(PurePosixPath(desktop) / XDG_DESKTOP_FILE), app_menu_entry(url).encode("utf-8")
+    path = str(PurePosixPath(desktop) / f"{APP_NAME}.webloc")  # macOS link: POSIX path on any host
     return path, plistlib.dumps({"URL": url})
 
 
@@ -371,7 +511,18 @@ def chrome_candidates(system: str, env: Optional[Dict[str, str]] = None) -> List
             if base:
                 out.append(str(PureWindowsPath(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
         return out
-    return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"]
+    # Linux: the same names and places the app itself looks at (automation/chrome_session.chrome_candidates)
+    out = []
+    for name in LINUX_CHROME_NAMES:
+        found = shutil.which(name, path=env.get("PATH"))
+        if found:
+            out.append(found)
+    out += ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/opt/google/chrome/chrome",
+            "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"]
+    return list(dict.fromkeys(out))
+
+
+LINUX_CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
 
 def find_chrome(system: str, env: Optional[Dict[str, str]] = None) -> Optional[str]:
@@ -412,9 +563,11 @@ _EACCES = {13, 10013}        # EACCES / WSAEACCES
 _EADDRINUSE = {48, 98, 10048}  # EADDRINUSE (macOS, Linux) / WSAEADDRINUSE
 
 
-def port_problem(port: int, host: str = "127.0.0.1") -> str:
+def port_problem(port: int, host: str = "127.0.0.1", listeners=None) -> str:
     """'' = the app can listen on port; 'busy' = another program listens there; 'reserved' = the system refuses the
-    port (Windows excluded range, permission); 'in_use' = the bind fails with address-in-use but nobody answers."""
+    port (Windows excluded range, permission); 'in_use' = the bind fails with address-in-use but nobody answers.
+    `listeners(port) -> [pid]` (default on Windows: launcher.listening_pids, netstat LISTENING rows; tests pass a
+    fake): consulted when the bind says address-in-use although the connect got no answer."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(1)
         if s.connect_ex((host, port)) == 0:
@@ -428,7 +581,19 @@ def port_problem(port: int, host: str = "127.0.0.1") -> str:
             codes = {getattr(exc, "winerror", None), exc.errno}
             if codes & _EACCES:
                 return "reserved"
-            return "in_use" if codes & _EADDRINUSE else "reserved"
+            if not codes & _EADDRINUSE:
+                return "reserved"
+            # 28 Dec 2026 (Windows CI run 52169835216): a program that listens but never accepts (or a full backlog,
+            # e.g. filled by our own earlier connect checks) makes Windows REFUSE new connects, so the connect above
+            # failed although the port is taken; the install then waited 240 s for /health. A LISTENING socket means
+            # busy; a connection in TIME_WAIT has no LISTENING row, so that case stays 'in_use'.
+            find = listeners if listeners is not None else (L.listening_pids if os.name == "nt" else None)
+            try:
+                if find is not None and find(port):
+                    return "busy"
+            except Exception:  # noqa: BLE001 - netstat trouble must not hide the in_use answer
+                pass
+            return "in_use"
     return ""
 
 
@@ -597,7 +762,7 @@ class Installer:
         return proc
 
     def run_system(self, cmd: List[str], check: bool = False) -> subprocess.CompletedProcess:
-        """Commands that change the computer (launchctl / schtasks / icacls). Dry-run for tests."""
+        """Commands that change the computer (launchctl / schtasks / icacls / systemctl). Dry-run for tests."""
         if self.dry_system:
             log.info("    DRY RUN (not executed): %s", " ".join(map(str, cmd)))
             return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -636,8 +801,8 @@ class Installer:
         self.step("Checking this computer")
         arch = detect_arch(self.system)
         self.info("%s %s, installer running on Python %s", self.system, arch, platform.python_version())
-        if self.system not in ("Darwin", "Windows"):
-            self.warn(f"{self.system} is not an officially supported system (macOS and Windows are).")
+        if self.system not in ("Darwin", "Windows", "Linux"):
+            self.warn(f"{self.system} is not an officially supported system (macOS, Windows and Linux are).")
 
         self.step("Stopping Scalefox if it is already running (repair)")
         # --no-autostart on a repair also removes an autostart entry left by an earlier install
@@ -723,6 +888,21 @@ class Installer:
             if remove_autostart:
                 self.run_system(cmds["delete"])
                 self.info("removed scheduled task %s", WINDOWS_TASK_NAME)
+        elif self.system == "Linux":
+            unit = self.systemd_unit_path()
+            if unit.exists():
+                cmds = systemctl_commands()
+                self._systemctl(cmds["stop"])  # systemd sends the launcher SIGTERM; it stops its app (KillMode=process)
+                self.info("systemd user service %s stopped", SYSTEMD_UNIT)
+                if remove_autostart:
+                    self._systemctl(cmds["disable"])
+                    unit.unlink()
+                    self._systemctl(cmds["daemon_reload"])
+                    self.info("removed %s", unit)
+            xdg = self.xdg_autostart_path()
+            if remove_autostart and xdg.exists():
+                xdg.unlink()
+                self.info("removed %s", xdg)
         if L.stop_running(self.data_root, port=self.port(), install_root=self.install_root):
             self.info("Scalefox stopped." if was_running else "no Scalefox launcher/app left running")
         else:
@@ -738,6 +918,73 @@ class Installer:
                                                                                   self.install_root)))
         except Exception:  # noqa: BLE001 - only picks the wording of a log line
             return False
+
+    # -- Linux autostart
+    def systemd_unit_path(self) -> Path:
+        base = os.environ.get("SCALEFOX_SYSTEMD_USER_DIR")  # tests
+        return (Path(base) if base else xdg_dir("config") / "systemd" / "user") / SYSTEMD_UNIT
+
+    def xdg_autostart_path(self) -> Path:
+        base = os.environ.get("SCALEFOX_XDG_AUTOSTART_DIR")  # tests
+        return (Path(base) if base else xdg_dir("config") / "autostart") / XDG_DESKTOP_FILE
+
+    def _systemctl(self, cmd: List[str]) -> subprocess.CompletedProcess:
+        """systemctl --user through run_system (dry-run in tests); a missing systemctl is rc 127, never a crash."""
+        try:
+            return self.run_system(cmd)
+        except InstallError as exc:
+            return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+    def systemd_user_available(self) -> bool:
+        """Is there a systemd user manager for this login? SCALEFOX_SYSTEMD_USER=1/0 decides (tests); a dry run
+        assumes yes; otherwise `systemctl --user show-environment` (read-only) must succeed."""
+        forced = os.environ.get("SCALEFOX_SYSTEMD_USER")
+        if forced in ("0", "1"):
+            return forced == "1"
+        if self.dry_system:
+            return True
+        if not shutil.which("systemctl"):
+            return False
+        try:
+            return self.run(systemctl_commands()["probe"], check=False, timeout=30).returncode == 0
+        except InstallError:
+            return False
+
+    def _install_systemd(self) -> bool:
+        unit = self.systemd_unit_path()
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(systemd_unit(str(L.venv_python(self.launcher_venv, system=self.system)),
+                                     str(self.install_root / "launcher.py"), str(self.install_root),
+                                     str(self.data_root)), encoding="utf-8")
+        self.info("wrote %s", unit)
+        cmds = systemctl_commands()
+        self._systemctl(cmds["daemon_reload"])
+        self._systemctl(cmds["reset_failed"])
+        proc = self._systemctl(cmds["enable_now"])
+        if proc.returncode != 0:
+            self.warn("Could not enable the systemd user service (systemctl --user enable --now failed); "
+                      "using a login autostart entry instead.")
+            unit.unlink()
+            self._systemctl(cmds["daemon_reload"])
+            return False
+        xdg = self.xdg_autostart_path()
+        if xdg.exists():  # an earlier fallback entry would start a second launcher at login
+            xdg.unlink()
+            self.info("removed the older autostart entry %s", xdg)
+        self.autostart_started = not self.dry_system
+        self.info("Scalefox will start at every login (systemd user service %s, restarts if it stops)", SYSTEMD_UNIT)
+        self.state["autostart"] = "systemd"
+        return True
+
+    def _install_xdg_autostart(self) -> None:
+        path = self.xdg_autostart_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(xdg_autostart_entry(str(L.venv_python(self.launcher_venv, system=self.system)),
+                                            str(self.install_root / "launcher.py"), str(self.install_root),
+                                            str(self.data_root)), encoding="utf-8")
+        self.info("wrote %s", path)
+        self.info("Scalefox will start at every login (autostart entry; the launcher restarts the app if it stops)")
+        self.state["autostart"] = "xdg"
 
     def _windows_task_exists(self) -> bool:
         if self.dry_system:
@@ -1025,6 +1272,10 @@ class Installer:
         found = find_chrome(self.system)
         if found:
             self.info("found %s", found)
+        elif self.system == "Linux":
+            self.warn("Google Chrome (or Chromium) is not installed. Scalefox needs it to place orders. "
+                      f"Download Google Chrome from {CHROME_DOWNLOAD_URL} (the .deb / .rpm for your system) or "
+                      "install Chromium from your distribution, then you are ready.")
         else:
             self.warn("Google Chrome is not installed. Scalefox needs it to place orders. "
                       f"Download it from {CHROME_DOWNLOAD_URL} , install it, then you are ready.")
@@ -1073,11 +1324,16 @@ class Installer:
                 self.info("Scalefox will start at every logon (scheduled task %s, restarts on failure)",
                           WINDOWS_TASK_NAME)
             self.state["autostart"] = "schtasks"
+        elif self.system == "Linux":
+            if not (self.systemd_user_available() and self._install_systemd()):
+                self._install_xdg_autostart()
         else:
             self.warn("Start at login is not supported on this system; start it with launcher.py.")
             self.state["autostart"] = None
 
     def desktop_dir(self) -> Path:
+        if self.system == "Linux":  # the app menu (~/.local/share/applications), where Linux desktops look
+            return Path(os.environ.get("SCALEFOX_APPLICATIONS_DIR") or xdg_dir("data") / "applications")
         override = os.environ.get("SCALEFOX_DESKTOP_DIR")
         if override:
             return Path(override)
@@ -1106,6 +1362,11 @@ class Installer:
         while problem == "in_use" and time.monotonic() < deadline:  # a just-stopped app may still hold it briefly
             time.sleep(0.5)
             problem = port_problem(port)
+        if problem == "in_use" and not self.is_win:
+            # POSIX binds with SO_REUSEADDR (like waitress): TIME_WAIT never fails it, so an address-in-use that
+            # outlasts the wait is a socket bound/listening there (one that does not accept, or a full backlog).
+            # The app could not bind either: say so now instead of waiting for /health.
+            problem = "busy"
         if not problem:
             self.info("port %d is free", port)
             return
@@ -1371,7 +1632,7 @@ def git_available(system: str) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="install.py",
-        description="Install, repair or uninstall Scalefox on this computer (macOS or Windows). "
+        description="Install, repair or uninstall Scalefox on this computer (macOS, Windows or Linux). "
                     "Re-running it is safe: it repairs the install and keeps your data.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Folders: code in ~/Scalefox (Windows %LOCALAPPDATA%\\Scalefox), data in ~/ScalefoxData "

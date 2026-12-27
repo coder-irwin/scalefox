@@ -15,6 +15,7 @@ A developer checkout (no SCALEFOX_HOME / no update.py there) reports "updates co
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import threading
@@ -30,6 +31,9 @@ DEV_MESSAGE = "Developer checkout: updates come from git (git pull), not from th
 
 _lock = threading.Lock()
 _cache: Dict[str, Any] = {"module": None, "key": None, "check": None, "checked": 0.0}
+_last_status: Dict[str, Dict[str, Any]] = {}  # last update_status.json that parsed, per path
+STATUS_READ_TRIES = 3
+STATUS_RETRY_S = 0.05
 
 
 class UpdateRefused(Exception):
@@ -64,6 +68,41 @@ def load_updater(home: Path):
 
 def _layout(module, home: Path):
     return module.Layout(home=home, data=app_paths.data_root())
+
+
+def _status_path(layout, home: Path) -> Path:
+    return Path(getattr(layout, "status_file", None) or home / "update_status.json")
+
+
+def read_status_file(path: Path) -> Dict[str, Any]:
+    """update_status.json read so that it never gets in the updater's way (28 Dec 2026, H12 open item): open, read
+    everything, close at once - no lock, no handle kept between polls (on Windows an open handle makes the updater's
+    os.replace fail with PermissionError until it is closed; the updater retries for 2 s). A half-written, empty or
+    momentarily unreadable file (a non-atomic writer, a sharing violation during the replace) is retried briefly,
+    then the last status that parsed is returned instead of an empty one, so the dashboard does not flicker."""
+    key = str(path)
+    for attempt in range(STATUS_READ_TRIES):
+        raw = None
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except FileNotFoundError:
+            return {}  # no update has run yet (os.replace never leaves the name missing)
+        except OSError:
+            pass
+        if raw:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except ValueError:  # UnicodeDecodeError is a ValueError too
+                data = None
+            if isinstance(data, dict):
+                with _lock:
+                    _last_status[key] = data
+                return data
+        if attempt + 1 < STATUS_READ_TRIES:
+            time.sleep(STATUS_RETRY_S)
+    with _lock:
+        return dict(_last_status.get(key) or {})
 
 
 def busy_reasons() -> List[str]:
@@ -170,8 +209,8 @@ def status(refresh: bool = False) -> Dict[str, Any]:
     try:
         st = module.Updater(layout=layout).status()
     except Exception:  # noqa: BLE001
-        st = {"update_running": False, "last": module.read_status(layout)}
-    last = st.get("last") or {}
+        st = {"update_running": False}
+    last = read_status_file(_status_path(layout, home))
     running = bool(st.get("update_running"))  # the updater's lock; a 'running' status file without it is stale
     available = bool(check.get("update_available"))
     if running:
@@ -240,7 +279,7 @@ def progress(lines: int = LOG_TAIL_LINES) -> Dict[str, Any]:
     if home is not None:
         try:
             module = load_updater(home)
-            last = module.read_status(_layout(module, home)) or {}
+            last = read_status_file(_status_path(_layout(module, home), home))
         except Exception:  # noqa: BLE001
             last = {}
     return {"log": tail, "state": last.get("state"), "step": last.get("step"), "percent": last.get("percent"),
