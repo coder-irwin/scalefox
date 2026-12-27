@@ -368,6 +368,20 @@ class Writing(TempRoot):
         self.assertEqual(recs[-1]["event"], "cap_reached")
         self.assertLess(len(recs), 30)
 
+    def test_day_cap_counts_bytes_not_characters(self):
+        """27 Dec 2026 (first real Windows CI run): the cap must hold in BYTES with multi-byte text, and lines are
+        written with a bare LF on every OS, so the file never passes the cap without the cap_reached marker."""
+        with patch.object(al, "MAX_DAY_BYTES", 700):
+            for i in range(30):
+                al.write("line", msg=f"line {i} " + "\u20b9" * 40)  # 3 bytes per character in UTF-8
+        recs = self.records()
+        self.assertEqual(recs[-1]["event"], "cap_reached")
+        day_file = self.folder / f"{time.strftime('%Y-%m-%d')}.jsonl"
+        data = day_file.read_bytes()
+        self.assertNotIn(b"\r\n", data)
+        last_line = data.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+        self.assertLess(len(data) - len(last_line) - 1, 700)  # everything before the marker stayed under the cap
+
     def test_signin_watch(self):
         path = self.root / "signin" / "signin_status.json"
         path.parent.mkdir(parents=True)

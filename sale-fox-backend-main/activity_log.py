@@ -454,11 +454,12 @@ def write(event: str, **fields: Any) -> bool:
                 size = 0
             if size >= MAX_DAY_BYTES:
                 return False
-            if size + len(line) >= MAX_DAY_BYTES:
+            # bytes, not characters (non-ASCII text), and '\n' written as-is (Windows text mode would add '\r')
+            if size + len(line.encode("utf-8")) >= MAX_DAY_BYTES:
                 line = json.dumps({"ts": record["ts"], "event": "cap_reached",
                                    "msg": f"today's activity log reached {MAX_DAY_BYTES // (1024 * 1024)} MB; "
                                           "later lines today are not kept"}) + "\n"
-            with open(path, "a", encoding="utf-8") as fh:
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
                 fh.write(line)
         return True
     except Exception:  # noqa: BLE001 - logging never breaks the app
