@@ -876,7 +876,7 @@ class AppDirTests(unittest.TestCase):
         if not launcher.exists():
             self.skipTest("installer/launcher.py not present")
         import re  # read as text, not imported: the launcher belongs to the installer helper
-        m = re.search(r"^APP_DIR_CANDIDATES = \(([^)]*)\)", launcher.read_text(), re.M)
+        m = re.search(r"^APP_DIR_CANDIDATES = \(([^)]*)\)", launcher.read_text(encoding="utf-8"), re.M)  # launcher.py has non-ASCII; cp1252 on Windows
         self.assertIsNotNone(m, "launcher.py no longer defines APP_DIR_CANDIDATES")
         entries = tuple(e.strip().strip("\"'") for e in m.group(1).split(",") if e.strip())
         self.assertEqual(entries, update.APP_DIR_CANDIDATES)
