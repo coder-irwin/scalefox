@@ -22,6 +22,7 @@ ADMIN = {"username": "admin", "role": "admin"}
 
 class OrderTimelineTests(unittest.TestCase):
     def setUp(self):
+        DATA.mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
         self.tmp = tempfile.mkdtemp(prefix="_test_timeline_", dir=str(DATA))
         self.env = patch.dict(os.environ, {"SALEFOX_DB": os.path.join(self.tmp, "timeline.sqlite3"),
                                            "AUTOMATION_ORDERS_LOG": os.path.join(self.tmp, "orders.csv")})

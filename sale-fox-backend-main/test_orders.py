@@ -155,7 +155,9 @@ class OrderUpdateTests(unittest.TestCase):
     def test_update_sets_order_id_and_cancelled(self):
         import tempfile
         from order_log import append_order, read_orders, update_order
-        with tempfile.TemporaryDirectory(dir=str(Path(__file__).resolve().parent / "data")) as tmp:
+        data = Path(__file__).resolve().parent / "data"
+        data.mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
+        with tempfile.TemporaryDirectory(dir=str(data)) as tmp:
             with patch.dict(os.environ, {"AUTOMATION_ORDERS_LOG": os.path.join(tmp, "o.csv")}):
                 row = order_log.append_order({"store": "Flipkart", "status": "Awaiting confirmation", "product_name": "x"})
                 order_log.update_order(row["recorded_at"], "Flipkart", {"order_id": "OD339341159126302100", "status": "Confirmed"})
@@ -174,7 +176,9 @@ class CancelApiTests(unittest.TestCase):
         from app import app
         from order_log import append_order
         client = tests_support.use_authed_client(app).test_client()
-        with tempfile.TemporaryDirectory(dir=str(Path(__file__).resolve().parent / "data")) as tmp:
+        data = Path(__file__).resolve().parent / "data"
+        data.mkdir(exist_ok=True)  # data/ is git-ignored: missing in a fresh checkout (CI)
+        with tempfile.TemporaryDirectory(dir=str(data)) as tmp:
             with patch.dict(os.environ, {"AUTOMATION_ORDERS_LOG": os.path.join(tmp, "o.csv")}):
                 ok = order_log.append_order({"store": "Flipkart", "order_id": "OD339341159126302100", "status": "Confirmed", "account": "1"})
                 done = order_log.append_order({"store": "Flipkart", "order_id": "OD123456789012345678", "status": "Cancelled", "account": "1",
