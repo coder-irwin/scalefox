@@ -23,6 +23,15 @@
 .orders-table th { background: #f3f4f6; position: sticky; top: 0; z-index: 1; font-weight: 600; }
 .orders-table tbody tr:nth-child(even) { background: #fafafa; }
 .orders-table td.wrap { white-space: normal; min-width: 220px; max-width: 360px; }
+/* 28 Dec 2026 (H16 P2): the action columns stay at the right edge of the scrolling table (Invoice is the last column,
+   fixed width; Cancel / manage sits just left of it, overlapping its 1 px collapsed border). Opaque backgrounds so scrolled cells do not show through. */
+.orders-table th.orders-sticky-invoice, .orders-table td.orders-sticky-invoice {
+  position: sticky; right: 0; width: 120px; min-width: 120px; max-width: 120px; white-space: normal; background: #fff; z-index: 1; }
+.orders-table th.orders-sticky-manage, .orders-table td.orders-sticky-manage {
+  position: sticky; right: 119px; min-width: 150px; max-width: 230px; white-space: normal; background: #fff; z-index: 1;
+  box-shadow: -4px 0 6px -4px rgba(15, 23, 42, 0.25); }
+.orders-table tbody tr:nth-child(even) td.orders-sticky-invoice, .orders-table tbody tr:nth-child(even) td.orders-sticky-manage { background: #fafafa; }
+.orders-table th.orders-sticky-invoice, .orders-table th.orders-sticky-manage { background: #f3f4f6; z-index: 3; }
 .orders-empty { text-align: center; color: #6b7280; padding: 28px !important; }
 .order-status { padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
 .order-status.ok { background: #dcfce7; color: #15803d; }

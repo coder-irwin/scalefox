@@ -346,3 +346,30 @@ export function keepAliveBanner(ka) {
   }
   return { tone: last ? "ok" : "warn", text: `${lastText}${auto}` };
 }
+
+// ---------------------------------------------------------------- order window run banners (28 Dec 2026, live test H)
+// The result banner's kind from the run's notification. "COD not available" mentions COD but is NOT a confirmed COD
+// order: it was shown with a green "COD CONFIRMED" badge. Only "Order Confirmed (Cash on Delivery)"-style titles are.
+const COD_WORDS = /\b(cod|cash on delivery)\b/i;
+const NOT_DONE_WORDS = /not available|unavailable|not offered|not selected|not seen|not found|not pressed|failed|declined|refused|blocked|error/i;
+export function notificationKind(notification) {
+  const status = String(notification?.status || "");
+  const reason = String(notification?.reason || "");
+  if (COD_WORDS.test(status) && /confirm|placed/i.test(status) && !NOT_DONE_WORDS.test(status)) return "cod_confirmed";
+  if (!COD_WORDS.test(status) && /\bupi\b/i.test(`${status} ${reason}`) && !/cart|empty|declined/i.test(status)) return "upi";
+  return "alert";
+}
+
+// Headline of the Buy progress box. A Test-only run orders nothing, so units_done stays 0 ("0 of 1 units ·
+// REHEARSED ... All 1 units rehearsed"); it now counts the rehearsed units (total - fill.remaining, the same
+// number the backend's own message uses).
+export function fillProgressHeadline(batch) {
+  const total = Number(batch?.total_units) || 0;
+  if (batch?.rehearsal) {
+    const left = Number(batch?.fill?.remaining);
+    const done = Number.isFinite(left) && batch?.fill?.remaining !== null && batch?.fill?.remaining !== undefined
+      ? Math.max(0, Math.min(total, total - left)) : 0;
+    return `${done} of ${total} units rehearsed (nothing ordered)`;
+  }
+  return `${Number(batch?.units_done) || 0} of ${total} units`;
+}

@@ -994,7 +994,8 @@ def keep_signed_in_route():
         if manual.get("result"):
             manual = {**manual, "result": {**manual["result"], "checked": [i for i in manual["result"].get("checked") or [] if mine(i)],
                                            "skipped": [i for i in manual["result"].get("skipped") or [] if mine(i)],
-                                           "newly_signed_out": [i for i in manual["result"].get("newly_signed_out") or [] if mine(i)]}}
+                                           "newly_signed_out": [i for i in manual["result"].get("newly_signed_out") or [] if mine(i)],
+                                           "not_signed_in": [i for i in manual["result"].get("not_signed_in") or [] if mine(i)]}}
     return jsonify({"warnings": items, "hours": keep_signed_in.interval_hours() if on else 0,
                     "checking": keep_signed_in.current_check(), "last_run": last, "manual": manual,
                     "scheduler_running": keep_signed_in.scheduler_running()})
@@ -1003,7 +1004,8 @@ def keep_signed_in_route():
 @app.post("/api/setup/keep-signed-in/run")
 def keep_signed_in_run_route():
     """18 Dec 2026: 'Check all sign-ins now' (admin): one keep-alive pass in the background, only when every store is
-    idle (409 otherwise). Opens each signed-in profile hidden, reads its account page, closes it. Never types anything."""
+    idle (409 otherwise). Opens every configured profile (28 Dec 2026: not only those recorded signed in) one at a time,
+    reads its account page, closes it. Never types anything."""
     import keep_signed_in
     if not _is_admin():
         return jsonify({"error": "Only the admin can check all sign-ins."}), 403

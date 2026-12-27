@@ -25,6 +25,11 @@ const COLUMNS = [
   { key: "_invoice", label: "Invoice" },
 ];
 
+// 28 Dec 2026 (H16 P2): 19 columns are ~2577 px wide in a ~1012 px box on a 1366x768 laptop, so Cancel order /
+// Get invoice / Open orders sat off-screen to the right. The two action columns stay pinned to the right edge
+// while the rest scrolls (OrdersPage.css .orders-sticky-*).
+const STICKY_CLASS = { _manage: "orders-sticky-manage", _invoice: "orders-sticky-invoice" };
+
 // The store's own "My Orders" page, where an order is cancelled (signed in with that row's ID / browser profile).
 const INVOICE_STORES = ["Flipkart", "Amazon", "JioMart", "Croma", "Reliance Digital"];
 const MANAGE_URLS = {
@@ -353,7 +358,7 @@ export default function OrdersPage() {
             <tr>
               <th>#</th>
               {COLUMNS.map((c) => (
-                <th key={c.key} onClick={() => sortBy(c.key)} style={{ cursor: c.key.startsWith("_") && c.key !== "_person" ? "default" : "pointer" }}
+                <th key={c.key} className={STICKY_CLASS[c.key] || undefined} onClick={() => sortBy(c.key)} style={{ cursor: c.key.startsWith("_") && c.key !== "_person" ? "default" : "pointer" }}
                     title={c.key.startsWith("_") && c.key !== "_person" ? "" : "Sort"}>
                   {c.label}{sort.key === c.key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}
                 </th>
@@ -373,7 +378,7 @@ export default function OrdersPage() {
                   </button>
                 </td>
                 {COLUMNS.map((c) => (
-                  <td key={c.key} className={c.key === "details" || c.key === "delivery_address" ? "wrap" : ""}>
+                  <td key={c.key} className={STICKY_CLASS[c.key] || (c.key === "details" || c.key === "delivery_address" ? "wrap" : "")}>
                     {c.key === "status" ? (
                       <span>
                         <span className={`order-status ${STATUS_CLASS[o.status] || "muted"}`}>{o.status || "—"}</span>

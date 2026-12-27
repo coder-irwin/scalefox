@@ -9,6 +9,7 @@ import {
   SCRAPERS_CONFIG,
   UNIFIED_API_BASE,
 } from "./scrapersConfig.js";
+import { NO_IMAGE_SRC } from "../utils/placeholderImage.js";
 
 const HISTORY_STORAGE_KEY = "scalefox_search_history_v1";
 
@@ -382,7 +383,7 @@ export function transformUniversalScrapedItem(item, scraper = {}, index = 0) {
       ? "https://fdn2.gsmarena.com/vv/bigpic/samsung-galaxy-s24-5g.jpg"
       : channelName === "oppo"
       ? "https://www.oppo.com/content/dam/oppo_com/common/mkt/v2-2/oppo-reno16-series-en/navigation/reno16/440-440-white.png"
-      : "https://placehold.co/300x300?text=Product+Image";
+      : NO_IMAGE_SRC;  // 28 Dec 2026: local picture, no placehold.co request
 
   return {
     id: `${channelName}_${identifier}`,

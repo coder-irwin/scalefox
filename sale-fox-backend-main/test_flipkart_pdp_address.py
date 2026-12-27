@@ -49,7 +49,7 @@ class FlipkartProductPageAddressTests(unittest.TestCase):
         e = self.engine()
         ua._flipkart_pdp_choose_address(self.d, e)
         self.assertIn("AB-12C", self.d.find_element("id", "row").text)
-        self.assertTrue(any("now delivers to the chosen address" in l for l in e.state["logs"]))
+        self.assertTrue(any("now set to the chosen address" in l for l in e.state["logs"]))  # 28 Dec 2026 wording (H18)
 
     def test_not_saved_on_the_account_goes_on_to_add_it_at_checkout(self):
         # 27 Dec 2026 (owner, Phase B / G1): no stop here any more; checkout adds the address with Flipkart's own form

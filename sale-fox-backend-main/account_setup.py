@@ -1209,6 +1209,19 @@ def signed_in_profiles(store: str) -> List[int]:
                   if (data.get(f"{store}:{int(r['account'])}") or {}).get("signed_in"))
 
 
+def configured_profiles(store: str) -> List[int]:
+    """28 Dec 2026 (H15 issue F): every saved profile of the store, in profile order, whatever its sign-in record says
+    (copied / never-checked profiles included). Used by the manual "Check all sign-ins now"."""
+    from accounts import load_accounts
+    out = set()
+    for r in load_accounts().get(store, []) or []:
+        try:
+            out.add(int(r["account"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(out)
+
+
 # ---------------------------------------------------------------- overview
 def mailbox_state(login: Any) -> Dict[str, Any]:
     """12 Dec 2026: Rediffmail login IDs have an inbox the app reads OTPs from; 'ready' = it was signed in once."""

@@ -4,6 +4,7 @@ import { getCrossPlatformComparison, formatINR } from "../services/offersService
 import { parsePriceNumber } from "../services/searchService";
 import LiveProductDetails from "./LiveProductDetails";
 import LivePriceComparison from "./LivePriceComparison";
+import { NO_IMAGE_SRC } from "../utils/placeholderImage";
 
 // Wrapper: the "no product" check happens here, so the modal body below always calls its hooks in
 // the same order (React rules-of-hooks). Each product also gets fresh modal state.
@@ -70,7 +71,7 @@ function BankOffersAndComparisonModalBody({
         <div className="offers-product-hero">
           <div className="hero-img-wrap">
             <img
-              src={product.image || "https://placehold.co/120x120?text=Phone"}
+              src={product.image || NO_IMAGE_SRC}
               alt={product.name}
               className="hero-product-img"
               onError={(e) => {

@@ -5,6 +5,7 @@ import { AddressBookStep } from "./AddressBook";
 import PeopleStep, { KeepAliveBanner } from "./PeopleStep";
 import { InboxPanel, StatusBadge, StoreSigninPanel, profileStatus, useMailboxes } from "./SetupSignin";
 import { cardNetwork, cardNumberProblem, cvvProblem, emailProblem, expiryProblem, gstinProblem, isValidGstin, loginProblem } from "../utils/setupValidation";
+import { CHECK_CEILING_MS, STILL_CHECKING_TEXT, waitForSigninCheck } from "../utils/signinCheck";
 
 export { isValidGstin };
 
@@ -213,14 +214,27 @@ function AccountsStep({ overview, reload, active, setActive, warnings = [], keep
       setBusy("");
     }
   };
+  // 28 Dec 2026 (live test G): no fixed 90 s timeout; a slow first check shows "Still checking…" and the result is also
+  // read from the profile's sign-in record (utils/signinCheck.js), up to a 4 min ceiling.
   const check = async (account) => {
+    const key = active;
+    const name = store.name;
     setBusy(`check-${account}`);
+    setMsg(null);
     try {
-      const res = await api("/setup/signin/check", { method: "POST", body: JSON.stringify({ store: active, account }), timeout: 90000 });
-      setMsg({ kind: res.signed_in ? "ok" : "warn", text: res.signed_in ? `${store.name} profile ${account} is signed in.` : `${store.name} profile ${account} is not signed in: press Sign in.` });
+      const res = await waitForSigninCheck({
+        baseline: profileOf(key, account)?.signin?.checked_at || "",
+        request: () => api("/setup/signin/check", { method: "POST", body: JSON.stringify({ store: key, account }), timeout: CHECK_CEILING_MS }),
+        readSignin: async () => {
+          const ov = await api("/setup/overview", { timeout: 15000 });
+          return (ov?.stores?.[key]?.profiles || []).find((p) => Number(p.account) === Number(account))?.signin || {};
+        },
+        onSlow: () => setMsg({ kind: "info", text: `${name} profile ${account}: ${STILL_CHECKING_TEXT}.` }),
+      });
+      setMsg({ kind: res.signed_in ? "ok" : "warn", text: res.signed_in ? `${name} profile ${account} is signed in.` : `${name} profile ${account} is not signed in: press Sign in.` });
       reload();
     } catch (err) {
-      setMsg({ kind: "error", text: err.message });
+      setMsg({ kind: "error", text: `${name} profile ${account}: ${err.message}` });
     } finally {
       setBusy("");
     }

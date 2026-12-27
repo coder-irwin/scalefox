@@ -8,6 +8,7 @@ import OrdersPage from "./components/OrdersPage";
 import StoreHealthPage from "./components/StoreHealthPage";
 import PaymentTestsPage from "./components/PaymentTestsPage";
 import { writeLast } from "./utils/orderUx";
+import { activeMenuItem, showsSearchHero } from "./utils/navState";
 import { listPriceAlerts } from "./services/priceWatchService";
 import SetupStatusCard from "./components/SetupStatusCard";
 import SetupPage from "./components/SetupPage";
@@ -63,13 +64,19 @@ function App() {
   // 18 Dec 2026: the order window's outcome buttons ("Check it on the Orders page", Setup) switch tabs through this event
   useEffect(() => {
     const onOpen = (e) => {
+      // 28 Dec 2026: "Setup" was mapped to "Account Setup", a tab id nothing renders (blank page); the Account Setup
+      // page's tab id is "Setup" (the menu label is "Account Setup").
       const raw = e?.detail?.tab;
-      const tab = raw === "Setup" ? "Account Setup" : raw;
-      if (tab === "Orders" || tab === "Account Setup" || tab === "Store Health") { setActiveTab(tab); e.preventDefault(); }
+      const tab = raw === "Account Setup" ? "Setup" : raw;
+      if (tab === "Orders" || tab === "Setup" || tab === "Store Health") { setActiveTab(tab); e.preventDefault(); }
     };
     window.addEventListener("salefox:open-tab", onOpen);
     return () => window.removeEventListener("salefox:open-tab", onOpen);
   }, []);
+  // 28 Dec 2026 (H16 content check): a new page starts at its top (the window kept the old page's scroll position)
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
   // Signed-in user (admin / client), 11 Dec 2026
   const [me, setMe] = useState(null);
   useEffect(() => {
@@ -183,7 +190,9 @@ function App() {
         initialStatus[s.id] = {
           name: s.name,
           color: s.color,
-          status: healthMap[s.id] ? "completed" : "idle",
+          // 28 Dec 2026 (H16 P2): "ready" (online, nothing searched yet), not "completed": the monitor counted the
+          // health check as "10/10 RESPONDED" with "(0)" results before any search had run
+          status: healthMap[s.id] ? "ready" : "idle",
           count: 0,
           message: healthMap[s.id] ? `${s.name} Online` : `${s.name} Standby`,
         };
@@ -491,16 +500,20 @@ function matchesPlatform(product, selectedPlatform) {
       {/* Modern Left Sidebar */}
       <Sidebar
         user={me}
-        activeItem={selectedPlatform}
+        activeItem={activeMenuItem(activeTab, selectedPlatform)}
         onSelectItem={(item) => {
           if (item === "Croma" || item === "Amazon" || item === "Flipkart" || item === "Reliance" || item === "Reliance Digital" || item === "JioMart") {
             setSelectedPlatform(item);
             setActiveTab("All Products");
           } else {
+            // 28 Dec 2026: "All Products" in the menu means every store (it kept the last store's filter, so the page
+            // said "Amazon Products" under a lit "All Products")
+            if (item === "All Products") setSelectedPlatform(ALL_STORES_LABEL);
             setActiveTab(item);
           }
           setActiveProductPage(null);
           closeSidebar();
+          window.scrollTo(0, 0);
         }}
         isOpen={isSidebarOpen}
         onClose={closeSidebar}
@@ -571,8 +584,9 @@ function matchesPlatform(product, selectedPlatform) {
           </div>
         )}
 
-        {/* Big Hero Search Bar with unified API scraper monitor (hidden on Account Setup: one task at a time) */}
-        {activeTab !== "Setup" && activeTab !== "Admin" && (
+        {/* Big Hero Search Bar with unified API scraper monitor: search / store pages only (28 Dec 2026, H16: on Orders,
+            Store Health, Price Alerts, Settings, Sellers it pushed the page's own heading below a 1366x768 screen) */}
+        {showsSearchHero(activeTab) && (
           <BigSearchBar
             searchQuery={searchQuery}
             onSearchChange={(val) => {

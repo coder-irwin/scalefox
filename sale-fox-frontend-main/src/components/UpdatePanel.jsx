@@ -109,6 +109,10 @@ export default function UpdatePanel({ user = null }) {
     && (result.changed || result.rolled_back || result.state !== "ok");
   const box = { margin: "8px 12px", padding: "10px 12px", borderRadius: 8, fontSize: 12.5, lineHeight: 1.4 };
   const lastLines = (prog?.log || []).slice(-3);
+  // 28 Dec 2026 (H16 P2): the server says "Up to date (vX)" also when the release feed has no release at all
+  // (latest: null); only a found release that is not newer is "up to date".
+  const idleOk = Boolean(st && st.installed && !st.update_available && !running && !st.check_error);
+  const noRelease = idleOk && (st.latest === null || st.latest === undefined || st.latest === "");
 
   return (
     <div data-testid="update-panel" style={{ borderTop: "1px solid #e5e7eb", paddingBottom: 4 }}>
@@ -179,8 +183,8 @@ export default function UpdatePanel({ user = null }) {
         </div>
       )}
       <div style={{ padding: "6px 18px 2px", fontSize: 11.5, color: "#64748b", display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
-        <span data-testid="update-version" title={st?.installed ? (st.check_error || st.message) : st?.message}>
-          Scalefox {st?.current || ""}{st && !st.installed ? " · developer copy" : st && !st.update_available && !running && !st.check_error ? " · up to date" : ""}
+        <span data-testid="update-version" title={st?.installed ? (st.check_error || (noRelease ? "No published release found yet" : st.message)) : st?.message}>
+          Scalefox {st?.current || ""}{st && !st.installed ? " · developer copy" : idleOk ? (noRelease ? " · no published release found yet" : " · up to date") : ""}
         </span>
         {light && isAdmin && (
           <button type="button" data-testid="light-mode-toggle" onClick={toggleLight}

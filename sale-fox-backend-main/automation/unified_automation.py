@@ -3903,6 +3903,32 @@ def _flipkart_otp_sign_in(driver, engine, check_is_logged_in) -> None:
     engine.log("SUCCESS: Flipkart login verified. Moving to the delivery address.", "SUCCESS")
 
 
+# New Flipkart layout (8 Dec 2026, still so on 28 Dec 2026 per H16's public-page check): no "Add to cart" text; an
+# icon-only cart button (an SVG whose clipPath id starts with "AddToCart") sits left of "Buy with EMI" / "Buy now".
+# 28 Dec 2026: the AddToCart SVG is tried first; the old walk from "Buy now" stays as the fallback.
+_FK_CART_ICON_JS = r"""
+              const sized = e => { const r = e.getBoundingClientRect(); return r.width >= 28 && r.width <= 70 && r.height >= 28 && r.height <= 70; };
+              const clip = document.querySelector('clipPath[id^="AddToCart"], svg[id^="AddToCart"]');
+              if (clip) { let n = clip.closest('svg'); for (let i = 0; i < 6 && n; i++, n = n.parentElement) {
+                if (n.tagName !== 'svg' && sized(n) && !(n.innerText || '').trim()) return n; } }
+
+              const buy = [...document.querySelectorAll('*')].filter(e => e.offsetParent && /^buy now/i.test((e.innerText||'').trim())
+                && (e.innerText||'').length < 40).sort((a, b) => a.innerText.length - b.innerText.length)[0];
+              if (!buy) return null;
+              const by = buy.getBoundingClientRect();
+              let n = buy;
+              for (let i = 0; i < 12 && n; i++) {
+                const prev = n.previousElementSibling;
+                if (prev) {
+                  const r = prev.getBoundingClientRect();
+                  if (r.width >= 28 && r.width <= 70 && r.height >= 28 && r.height <= 70 && !(prev.innerText || '').trim()
+                      && prev.querySelector('svg, img') && Math.abs(r.top - by.top) < 60 && r.left < by.left) return prev;
+                }
+                n = n.parentElement;
+              }
+              return null;"""
+
+
 def run_flipkart_pipeline(
     engine: AutomationEngine,
     account: int,
@@ -3960,6 +3986,12 @@ def run_flipkart_pipeline(
         with engine.lock:
             engine.state["current_step"] = 2
             engine.state["progress"] = 25
+        fk_cart_before = None
+        if (engine.run_context or {}).get("rehearsal"):
+            # 28 Dec 2026 (live): Flipkart's Buy now puts the item in the cart; read the cart first so a Test-only run
+            # can take back exactly the line it added (rehearsal_cart; the other lines are never touched)
+            import rehearsal_cart
+            fk_cart_before = rehearsal_cart.snapshot(driver, "flipkart", product_url, product_name=product_name)
         engine.log(f"Navigating to Flipkart product: {product_name}...", "ACTION")
         if driver.current_url != target_nav_url:
             driver.get(target_nav_url)
@@ -4057,22 +4089,7 @@ def run_flipkart_pipeline(
         elif quantity > 1:
             # New layout (8 Dec 2026): no "Add to cart" text; a 44x44 icon-only cart button sits left of
             # "Buy with EMI" / "Buy now". Find it from the "Buy now" button and click it.
-            icon = driver.execute_script("""
-              const buy = [...document.querySelectorAll('*')].filter(e => e.offsetParent && /^buy now/i.test((e.innerText||'').trim())
-                && (e.innerText||'').length < 40).sort((a, b) => a.innerText.length - b.innerText.length)[0];
-              if (!buy) return null;
-              const by = buy.getBoundingClientRect();
-              let n = buy;
-              for (let i = 0; i < 12 && n; i++) {
-                const prev = n.previousElementSibling;
-                if (prev) {
-                  const r = prev.getBoundingClientRect();
-                  if (r.width >= 28 && r.width <= 70 && r.height >= 28 && r.height <= 70 && !(prev.innerText || '').trim()
-                      && prev.querySelector('svg, img') && Math.abs(r.top - by.top) < 60 && r.left < by.left) return prev;
-                }
-                n = n.parentElement;
-              }
-              return null;""")
+            icon = driver.execute_script(_FK_CART_ICON_JS)
             if icon is not None:
                 driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", icon)
                 try:
@@ -4105,6 +4122,9 @@ def run_flipkart_pipeline(
                     engine.log("No 'Add to cart' button or cart icon on the Flipkart page.", "INFO")
         else:
             engine.log(f"No '{wanted.title()}' button on the Flipkart page; checking whether checkout is already open.", "INFO")
+
+        if buy_clicked and fk_cart_before is not None:
+            _register_rehearsal_restore(engine, "flipkart", product_url, product_name, quantity, fk_cart_before)
 
         def flipkart_checkout_started() -> bool:
             # 11 Dec 2026 (profile 3): Buy Now opened checkout ("/viewcheckout") in a new tab and the product tab went
@@ -5150,6 +5170,70 @@ def _amazon_skip_need_anything_else(driver, engine, seconds: float = 8.0) -> boo
     return False
 
 
+# 28 Dec 2026 02:14 live (test install, Amazon profile 1, Test only, address-book address): the mouse click on the
+# matching address radio landed on the header logo (the run stood on amazon.in/ref=nav_logo and said "no 'Deliver to
+# this address' button"). Amazon's radio INPUT is invisible (opacity 0, position absolute); in the new 'Secure checkout'
+# its box can lie far from its row (under the header). Before a mouse press, check what is really on top at the click
+# point; when it is not the control (or its own row), press the row's visible text, else a script click. Never a
+# blind press on whatever covers the point. (Replica: test_h18_amazon_address_click_replica.py.)
+_AMZ_SAFE_CLICK_JS = r"""const el = arguments[0];
+el.scrollIntoView({block: 'center'});
+const row = el.closest('label') || el.closest('.a-radio') || el.closest('.a-button') || null;  // .a-button: its own invisible input is the real press
+const desc = e => { if (!e) return 'nothing'; const a = (e.closest && e.closest('a[href]')) || e;
+  const href = (a.getAttribute && a.getAttribute('href')) || '';
+  return a.tagName + (a.id ? '#' + a.id : '') + (href ? ' href=' + href.split('?')[0].slice(0, 60) : ''); };
+const onTop = e => { const q = e.getBoundingClientRect(); if (!(q.width > 0 && q.height > 0)) return null;
+  const x = q.left + q.width / 2, y = q.top + q.height / 2;
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+  return document.elementFromPoint(x, y); };
+const hit = onTop(el);
+const ok = !!hit && (hit === el || el.contains(hit) || (!!row && row.contains(hit) && !(hit.closest('a[href]') && !row.contains(hit.closest('a[href]')))));
+let alt = null;
+if (!ok && row && !row.classList.contains('a-button')) alt = [...row.querySelectorAll('span, div, i')].find(s => { const h = onTop(s); return !!h && (h === s || s.contains(h)); }) || null;
+return {ok: ok, hit: desc(hit), row: alt};"""
+
+
+def _amazon_safe_click(driver, engine, el, what: str = "the control") -> str:
+    """Press el like a person only when el (or its own row) is what lies on top at the click point; else press its
+    row's visible text, else a script click. Returns how it was pressed ('mouse' / 'mouse on its row' / 'script
+    click')."""
+    from selenium.webdriver.common.action_chains import ActionChains
+    try:
+        info = driver.execute_script(_AMZ_SAFE_CLICK_JS, el) or {}
+    except Exception:  # noqa: BLE001
+        info = {}
+    time.sleep(0.3)
+    if info.get("ok"):
+        try:
+            ActionChains(driver).move_to_element(el).click().perform()
+            return "mouse"
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        engine.log(f"Amazon: {what} is covered at its click point by {info.get('hit') or 'nothing visible'}; "
+                   "pressed it without the mouse there.", "INFO")
+        alt = info.get("row")
+        if alt is not None:
+            try:
+                ActionChains(driver).move_to_element(alt).click().perform()
+                return "mouse on its row"
+            except Exception:  # noqa: BLE001
+                pass
+    driver.execute_script("arguments[0].click();", el)
+    return "script click"
+
+
+def _amazon_on_checkout(driver) -> bool:
+    """False only when an Amazon page that is not part of checkout is showing (e.g. the home page after a logo press)."""
+    try:
+        u = urlparse(driver.current_url or "")
+    except Exception:  # noqa: BLE001
+        return True
+    if "amazon." not in (u.netloc or "").lower():
+        return True
+    return any(t in u.path.lower() for t in ("/checkout", "/gp/buy", "/buy/", "/address", "/ap/"))
+
+
 def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
     """16 Dec 2026 (owner): deliver to the address chosen in the order window, on Amazon's own checkout (seen live on
     profile 5): 'Delivering to <name> ... Change' -> 'Delivery addresses (N)' radios -> 'Deliver to this address'; or
@@ -5160,13 +5244,8 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
     from selenium.webdriver.common.action_chains import ActionChains
     from selenium.webdriver.support.ui import Select
 
-    def click(el):
-        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
-        time.sleep(0.3)
-        try:
-            ActionChains(driver).move_to_element(el).click().perform()
-        except Exception:  # noqa: BLE001
-            driver.execute_script("arguments[0].click();", el)
+    def click(el, what="the control"):
+        return _amazon_safe_click(driver, engine, el, what)
 
     def button(pattern):
         return driver.execute_script(r"""const re = new RegExp(arguments[0], 'i');
@@ -5193,7 +5272,7 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
             engine._amz_addr_retried = True
             return _amazon_apply_chosen_address(driver, engine, addr)
         raise RuntimeError("Amazon's checkout shows no 'Change' for the delivery address. Nothing was ordered.")
-    click(change)
+    click(change, "'Change' (delivery address)")
     radios = []
     for _ in range(20):
         time.sleep(0.5)
@@ -5208,12 +5287,22 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
         raise RuntimeError("Amazon's address list did not open after 'Change' (the page was still loading). Nothing was ordered.")
     match = next((r for r, text in radios if da.matches(addr, text)), None)
     if match is not None:
-        click(match)
+        click(match, "the chosen address's radio")
         time.sleep(0.6)
+        try:
+            if not driver.execute_script("return !!arguments[0].checked;", match):
+                driver.execute_script("arguments[0].click();", match)  # the row press did not check it
+                time.sleep(0.4)
+        except Exception:  # noqa: BLE001
+            pass
+        if not _amazon_on_checkout(driver):
+            where = urlparse(driver.current_url or "").path[:60]
+            raise RuntimeError(f"Amazon left the checkout while the address was being chosen (it now shows {where or '/'}). "
+                               "Nothing was ordered.")
         go = button(r"^Deliver to this address$|^Use this address$")
         if go is None:
             raise RuntimeError("Amazon showed no 'Deliver to this address' button. Nothing was ordered.")
-        click(go)
+        click(go, "'Deliver to this address'")
         how = "chose the saved address"
     else:
         add = button(r"^\+?\s*Add a new (delivery )?address$")
@@ -5530,6 +5619,21 @@ const heads = [...panel.querySelectorAll('div,label,li')].filter(e => e.offsetWi
 return heads.filter(e => !heads.some(o => o !== e && e.contains(o) && (o.innerText||'').split('\\n').length >= 2));"""
 
 
+def _fk_pdp_says_undeliverable(driver) -> bool:
+    try:
+        return bool(re.search(r"not deliverable|cannot be delivered|currently unavailable",
+                              driver.execute_script(_FK_MAIN_TEXT_JS) or "", re.I))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _fk_pdp_address_line(driver, chosen: dict, verb: str) -> str:
+    line = f"Flipkart's product page {verb} the chosen address ({chosen.get('label')})"
+    if _fk_pdp_says_undeliverable(driver):
+        return line + ", but Flipkart says this item is not deliverable there."
+    return line + "."
+
+
 def _flipkart_pdp_choose_address(driver, engine) -> None:
     """19 Dec 2026 (Phase 1 evidence, 23:10): Flipkart judges the item against the address shown in the product page's
     'Delivery details' (the account's default, e.g. Noida), before checkout applies the chosen one, so profiles whose
@@ -5545,7 +5649,10 @@ def _flipkart_pdp_choose_address(driver, engine) -> None:
         engine.log("Flipkart's product page shows no 'Delivery details' box; the address is chosen at checkout.", "INFO")
         return
     if _same_house(chosen, row.text or ""):
-        engine.log(f"Flipkart's product page already delivers to the chosen address ({chosen.get('label')}).", "SUCCESS")
+        # 28 Dec 2026 (live, H15 issue B): "already delivers to the chosen address" was logged right before "not
+        # deliverable": the box shows the chosen ADDRESS; whether the item can be delivered there is a separate answer
+        engine.log(_fk_pdp_address_line(driver, chosen, "is set to"), "SUCCESS" if not _fk_pdp_says_undeliverable(driver)
+                   else "WARNING")
         return
     driver.execute_script("arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();", row)
     entries = []
@@ -5579,7 +5686,8 @@ def _flipkart_pdp_choose_address(driver, engine) -> None:
     time.sleep(3)
     row = driver.execute_script(_FK_PDP_ROW_JS)
     if row is not None and _same_house(chosen, row.text or ""):
-        engine.log(f"Flipkart's product page now delivers to the chosen address ({chosen.get('label')}).", "SUCCESS")
+        engine.log(_fk_pdp_address_line(driver, chosen, "is now set to"), "SUCCESS" if not _fk_pdp_says_undeliverable(driver)
+                   else "WARNING")
     else:
         engine.log("Chose the address in Flipkart's list; the product page did not show it yet (checkout checks it again).",
                    "WARNING")
@@ -6034,6 +6142,12 @@ def run_generic_store_pipeline(
             _cancel_point(engine)
             _reliance_apply_chosen_address(driver, engine, chosen_addr)  # 16 Dec 2026: the header PIN decides availability
 
+        cart_before = None
+        if (engine.run_context or {}).get("rehearsal") and brand_name == "Amazon":
+            # 28 Dec 2026 (live): Amazon's Buy Now leaves the item in the cart; read the cart first so a Test-only run
+            # can take back exactly the line it added (rehearsal_cart; the other lines are never touched)
+            import rehearsal_cart
+            cart_before = rehearsal_cart.snapshot(driver, "amazon", product_url)
         _cancel_point(engine)  # 18 Dec 2026 (#12): before navigating to the product
         engine.log(f"Navigating to {brand_name} product: {product_name}...", "ACTION")
         driver.get(target_nav_url)
@@ -6087,6 +6201,8 @@ def run_generic_store_pipeline(
             if pdp.get("qty"):  # 17 Dec 2026: the '− N +' stepper: already in the cart; pressing again adds a unit
                 raise RuntimeError("JioMart shows the cart stepper instead of 'Add to Cart'.")
             clicked = _click_purchase_button(driver, engine, brand_name, quantity)
+            if cart_before is not None:
+                _register_rehearsal_restore(engine, "amazon", product_url, product_name, quantity, cart_before)
         except RuntimeError:
             if not (cart_url and (brand_name.lower() == "jiomart" or (brand_name.lower() == "reliance digital" and _visible(driver, "//*[normalize-space()='Go to Cart' or normalize-space()='GO TO CART']")))):
                 raise
@@ -7177,13 +7293,49 @@ def run_brand_pipeline(engine: AutomationEngine, brand_key: str, req: dict):
     return run_order(engine, brand_key, req)
 
 
+def _register_rehearsal_restore(engine, store: str, product_url: str, product_name: str, quantity: int,
+                                before: dict) -> None:
+    """28 Dec 2026: a Test-only run that pressed Buy now / Add to cart puts the cart back afterwards (rehearsal_cart)."""
+    import rehearsal_cart
+
+    def restore():
+        driver = getattr(engine, "driver", None)
+        if driver is not None:
+            rehearsal_cart.restore(driver, engine, store, product_name, quantity, before)
+    engine._rehearsal_restore = restore
+
+
+def _run_rehearsal_restore(engine) -> None:
+    """After a Test-only run (finished at its final step, or failed after the item went into the cart): remove the one
+    cart line the test added. Not after an operator Stop (Stop means: do nothing more). Never raises."""
+    fn = getattr(engine, "_rehearsal_restore", None)
+    engine._rehearsal_restore = None
+    ctx = getattr(engine, "run_context", None) or {}
+    if fn is None or not ctx.get("rehearsal"):
+        return
+    stopped_by_design = bool(ctx.get("rehearsal_reached")) or \
+        ((getattr(engine, "state", None) or {}).get("notification") or {}).get("status") == "Rehearsal passed"
+    cancel = getattr(engine, "cancel_event", None)
+    if cancel is not None and cancel.is_set() and not stopped_by_design:
+        engine.log("Test only: stopped by you, so the store cart was left as it is (the test item may be in it).", "INFO")
+        return
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001
+        engine.log(f"Test only: the store cart was not restored ({str(exc).splitlines()[0][:100]}).", "WARNING")
+
+
 def pipeline_call(engine: AutomationEngine, brand_key: str, req: dict):
     """(function, args) for this store's checkout pipeline, run with final-step approval (review_guard)."""
     target_fn, args = _pipeline_target(engine, brand_key, req)
 
     def guarded_pipeline(*call_args):
         with review_guard.guarded(engine):
-            return target_fn(*call_args)
+            engine._rehearsal_restore = None
+            try:
+                return target_fn(*call_args)
+            finally:
+                _run_rehearsal_restore(engine)
 
     guarded_pipeline.__name__ = getattr(target_fn, "__name__", "pipeline")
     return guarded_pipeline, args

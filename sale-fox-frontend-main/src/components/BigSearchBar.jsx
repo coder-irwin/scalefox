@@ -2,6 +2,10 @@ import React, { useState } from "react";
 import "./BigSearchBar.css";
 import { ALL_STORES_LABEL, SCRAPERS_CONFIG } from "../services/scrapersConfig";
 
+const SEARCH_STATES = new Set(["connecting", "searching", "scraping", "completed", "offline", "error"]);
+// Example searches (not a "trending" list: the app keeps no such data). Plain products sold on most stores.
+const EXAMPLE_SEARCHES = ["iPhone 15", "Galaxy S24 Ultra", "Redmi Note 13", "OnePlus Nord", "USB type C cable", "Bluetooth earbuds"];
+
 export default function BigSearchBar({
   searchQuery = "",
   onSearchChange,
@@ -33,9 +37,11 @@ export default function BigSearchBar({
     }
   };
 
-  const completedCount = Object.values(scraperStatuses).filter(
-    (s) => s.status === "completed" || s.status === "ready"
-  ).length;
+  // 28 Dec 2026 (H16 P2): only a store that answered a search has "responded" ("ready" = online, nothing searched yet).
+  // Before the first search no count is shown (it read "10/10 RESPONDED" with every store at "(0)").
+  const statusList = Object.values(scraperStatuses);
+  const completedCount = statusList.filter((s) => s.status === "completed").length;
+  const searchStarted = statusList.some((s) => SEARCH_STATES.has(s.status));
 
   const totalScrapers = SCRAPERS_CONFIG.length;
   const progressPct = totalScrapers > 0 ? Math.round((completedCount / totalScrapers) * 100) : 0;
@@ -126,8 +132,8 @@ export default function BigSearchBar({
 
       {/* Quick Search Suggestions */}
       <div className="quick-suggestions-row">
-        <span className="suggestion-label">Trending Searches:</span>
-        {["ai pulse 2", "iPhone 15", "Galaxy S24 Ultra", "iPhone 16 Pro", "Samsung S23 5G", "Croma iPhone 17"].map(
+        <span className="suggestion-label">Try:</span>
+        {EXAMPLE_SEARCHES.map(
           (item) => (
             <button
               key={item}
@@ -168,7 +174,11 @@ export default function BigSearchBar({
         <div className="monitor-header">
           <div className="monitor-title">
             <span className="signal-icon">⚡</span>
-            <span>Parallel Scraper Live Engine ({completedCount}/{totalScrapers} Responded)</span>
+            <span data-testid="scraper-monitor-title">
+              {searchStarted
+                ? `Parallel Scraper Live Engine (${completedCount}/${totalScrapers} Responded)`
+                : "Parallel Scraper Live Engine · no search yet: results per store appear here"}
+            </span>
           </div>
           {isScrapingLive && (
             <div className="monitor-progress-bar-wrap">

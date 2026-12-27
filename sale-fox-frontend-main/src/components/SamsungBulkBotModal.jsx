@@ -4,7 +4,7 @@ import "./SamsungBulkBotModal.css";
 import { DeliverToPicker, useAddresses } from "./AddressBook";
 import { clearRunActivity, setRunActivity } from "../runActivity";
 import { outcomeRow, pickDefaultPaymentMethod, pickNotes, profileNick, profileState, profileTitle,
-  profilesSummary, readLast, runOutcome, writeLast } from "../utils/orderUx";
+  profilesSummary, readLast, runOutcome, writeLast, notificationKind, fillProgressHeadline } from "../utils/orderUx";
 
 const CARD_METHODS = ["cards", "card", "credit_debit", "emi"];
 // the server's UPI ID shape (unified_automation.validate_checkout_request)
@@ -199,6 +199,20 @@ export default function SamsungBulkBotModal({ product, onClose }) {
   // 18 Dec 2026 (owner): starts empty and becomes the method used last on this store (never a silent COD) once the
   // store's methods are known (config below)
   const [paymentMethod, setPaymentMethod] = useState("");
+  // 28 Dec 2026 (live test H): a finished run's result banner belongs to that run's payment method; choosing another
+  // method clears it (a running run keeps its banner: the status poll sets it again).
+  // The status poll runs on for 25 s after a run ends; the dismissed result is remembered so it does not come back.
+  const dismissedNoteRef = useRef("");
+  const noteKey = (n) => (n ? `${n.status || ""}|${n.reason || ""}|${n.time || ""}` : "");
+  const choosePaymentMethod = (method) => {
+    setPaymentMethod(method);
+    if (!["starting", "running", "awaiting_otp", "awaiting_upi_qr", "awaiting_bank", "awaiting_confirmation"].includes(botStatus)) {
+      setNotification((current) => {
+        if (current) dismissedNoteRef.current = noteKey(current);
+        return null;
+      });
+    }
+  };
   // 16 Dec 2026 (owner): the delivery address chosen for this order (address book id); "" = each profile's own address.
   // 18 Dec 2026 (owner): null = not chosen yet -> DeliverToPicker pre-selects the last used / first saved address.
   const [deliverTo, setDeliverTo] = useState(null);
@@ -308,9 +322,10 @@ export default function SamsungBulkBotModal({ product, onClose }) {
             }, 25000);
           }
         }
-        if (data.notification) {
-          setNotification(data.notification);
-        }
+        // 28 Dec 2026 (live test H): mirror the server, which clears the notification when a run starts; keeping the
+        // last non-empty one showed the previous run's "COD NOT AVAILABLE" banner after a UPI run.
+        const note = data.notification || null;
+        setNotification(note && noteKey(note) !== dismissedNoteRef.current ? note : null);
       } catch {
         // ignore transient poll errors
       }
@@ -830,14 +845,14 @@ export default function SamsungBulkBotModal({ product, onClose }) {
     if (action.kind === "next_card" && action.cardIndex >= 0) {
       if (!CARD_METHODS.includes(paymentMethod)) {
         const m = ["cards", "card", "credit_debit"].find((x) => availablePaymentMethods.includes(x));
-        if (m) setPaymentMethod(m);
+        if (m) choosePaymentMethod(m);
       }
       setSelectedCardIndex(action.cardIndex);
       setCardCvv("");
       addLog(`Card changed to ••${cards[action.cardIndex]?.last4} after the bank refused the last one.`, "ACTION");
       setOutcomeHidden(bulkBatch?.id || "");
     } else if (action.kind === "use_upi" && availablePaymentMethods.includes("upi")) {
-      setPaymentMethod("upi");
+      choosePaymentMethod("upi");
       setOutcomeHidden(bulkBatch?.id || "");
     } else if (action.kind === "profiles") {
       setProfilesOpen(true);
@@ -861,6 +876,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
 
   const handleBulkStart = async () => {
     setBulkError("");
+    setNotification(null);
     if (upiIdMissing) {
       setBulkError(`${upiIdRequiredMessage}.`);
       return;
@@ -914,6 +930,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
   const handleFillStart = async () => {
     setBulkError("");
     setConfigurationError("");
+    setNotification(null);  // 28 Dec 2026 (live test H): no banner / badge from the previous run
     // 16 Dec 2026: these two checks lived in the old single-order path (unreachable since the showcase change)
     if (CARD_METHODS.includes(paymentMethod) && !cards[selectedCardIndex]) {
       setBulkError("Save a card in Account Setup → Cards (or choose another payment method) to buy with a card.");
@@ -1412,7 +1429,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                       transition: "all 0.15s ease"
                     }}
                     onClick={() => {
-                      setPaymentMethod(opt.id);
+                      choosePaymentMethod(opt.id);
                       addLog(`Selected payment method: ${opt.label}`);
                     }}
                   >
@@ -1826,8 +1843,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                 <div style={{ marginTop: "10px", fontSize: "12px" }} data-testid="buy-progress">
                   {bulkBatch.fill ? (
                     <>
-                      <strong>{bulkBatch.units_done || 0} of {bulkBatch.total_units} units</strong> · {bulkBatch.status.toUpperCase()}
-                      {bulkBatch.rehearsal ? " (test only, nothing ordered)" : ""}. {bulkBatch.message}
+                      <strong data-testid="buy-progress-headline">{fillProgressHeadline(bulkBatch)}</strong> · {bulkBatch.status.toUpperCase()}. {bulkBatch.message}
                       {(bulkBatch.fill.log || []).length > 0 && (
                         <ul style={{ margin: "6px 0 0 16px", padding: 0 }}>
                           {bulkBatch.fill.log.slice(-8).map((line, i) => <li key={i}>{line}</li>)}
@@ -1912,19 +1928,10 @@ export default function SamsungBulkBotModal({ product, onClose }) {
 
             {/* Payment Gateway Alert / UPI QR Code / COD Confirmation Banner */}
             {notification && (botStatus === "completed" || botStatus === "cancelled" || botStatus === "awaiting_upi_qr" || botStatus === "awaiting_bank" || botStatus === "awaiting_confirmation") && (() => {
-              const statusUpper = (notification.status || "").toUpperCase();
-              const reasonUpper = (notification.reason || "").toUpperCase();
-              const isCodConfirmed = Boolean(
-                statusUpper.includes("COD") ||
-                statusUpper.includes("CASH ON DELIVERY")
-              );
-              const isUpiActive = Boolean(
-                !isCodConfirmed &&
-                (statusUpper.includes("UPI") || reasonUpper.includes("UPI")) &&
-                !statusUpper.includes("CART") &&
-                !statusUpper.includes("EMPTY") &&
-                !statusUpper.includes("DECLINED")
-              );
+              // 28 Dec 2026 (live test H): "COD not available" was read as COD CONFIRMED (any status with "COD")
+              const kind = notificationKind(notification);
+              const isCodConfirmed = kind === "cod_confirmed";
+              const isUpiActive = kind === "upi";
               const isSuccessBanner = isCodConfirmed || isUpiActive;
 
               return (

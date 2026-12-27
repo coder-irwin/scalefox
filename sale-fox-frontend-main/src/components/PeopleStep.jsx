@@ -52,7 +52,7 @@ export function KeepAliveBanner({ isAdmin }) {
     setMsg("");
     try {
       await api("/setup/keep-signed-in/run", { method: "POST", body: "{}" });
-      setMsg("Started: each signed-in profile is opened hidden, read and closed, one at a time.");
+      setMsg("Started: each saved profile is opened hidden, read and closed, one at a time.");
     } catch (err) {
       setMsg(err.status === 409 ? (err.data?.reason || "A store is busy; try again when every store is idle.") : err.message);
     } finally {

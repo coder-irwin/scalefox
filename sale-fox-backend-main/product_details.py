@@ -9,7 +9,9 @@ Supported (verified 6 Dec 2026 on real pages, see tests_data/):
              max quantity when the page has a quantity dropdown
   Flipkart - bank offers (bankOfferGrid), "Delivery by ...", seller, colour
   JioMart  - colour, specs, max quantity per order (moq), availability (catalog product API)
-  Croma    - product page is rendered by JavaScript: offers / delivery / quantity not available
+  Croma    - model, colour, specs, price, MRP from the page's server-rendered window.__INITIAL_DATA__, read in the Croma
+             profile's own Chrome (a plain GET of the page is refused with HTTP 403, 28 Dec 2026);
+             offers / delivery / stock / quantity are loaded by JavaScript later: not available
 """
 
 from __future__ import annotations
@@ -225,6 +227,12 @@ _FLIPKART_LABELS = [
     "Primary Camera", "Secondary Camera", "Battery Capacity", "Network Type", "Supported Networks", "Bluetooth Support",
     "Wi-Fi", "Width", "Height", "Depth", "Weight", "Warranty Summary", "Sales Package", "Type", "Screen Size",
     "Panel Type", "Refresh Rate", "Response Time", "Brightness", "Processor Name", "SSD Capacity", "Graphic Processor",
+    # 28 Dec 2026 (live session issue E, shot 31): accessory pages ran one value into the next label
+    # ("Color: Black Suitable For", "Sales Package: 1 cable Number of Contents in")
+    "Suitable For", "Number of Contents in Sales Package", "Cable Length", "Cable Type", "Connector One",
+    "Connector Two", "Compatible Devices", "Compatible Models", "Model ID", "Material", "Other Features",
+    "Brand Color", "Output Current", "Power Output", "Net Quantity", "Warranty Service Type",
+    "Covered in Warranty", "Not Covered in Warranty", "Domestic Warranty", "International Warranty",
 ]
 
 
@@ -295,9 +303,35 @@ def _fetch_jiomart(url: str) -> Dict[str, Any]:
     return resp.json()
 
 
+def _fetch_croma_state(url: str) -> Dict[str, Any]:
+    """28 Dec 2026 (issue D): the Croma product page read in this data root's own Croma profile Chrome (whichever
+    profile's window is open). Croma answers a plain GET of the page with HTTP 403, so there is no HTTP fallback."""
+    import sys
+    sys.path.insert(0, str(BACKEND_ROOT / "automation"))
+    import app_paths
+    import chrome_session
+    import croma_details
+    import price_breakdown
+    root = app_paths.profile_root() / "croma"
+    profiles = sorted((p for p in root.glob("account_*") if p.is_dir()),
+                      key=lambda p: int(p.name.split("_")[-1]) if p.name.split("_")[-1].isdigit() else 0)
+    profile = next((p for p in profiles if chrome_session.own_devtools_port(p) is not None), None)
+    if profile is None:
+        raise RuntimeError("the Croma browser window is not open (Croma refuses plain page requests); "
+                           "it opens with the sign-in check or a checkout run")
+    with price_breakdown._store_lock("croma"):
+        driver = chrome_session.attach_to_profile(profile)
+        driver.set_page_load_timeout(30)
+        driver.switch_to.new_window("tab")
+        try:
+            return croma_details.read_state_in_browser(driver, url)
+        finally:
+            price_breakdown.close_profile_tab(driver)
+
+
 def _ensure_paths() -> None:
     import sys
-    for store in ("amazon", "flipkart", "jiomart"):
+    for store in ("amazon", "flipkart", "jiomart", "croma"):
         path = str(BACKEND_ROOT / "scrapers" / "brand_scrapers" / store)
         if path not in sys.path:
             sys.path.insert(0, path)
@@ -342,7 +376,9 @@ def get_details(store: str, url: str) -> Dict[str, Any]:
             result["source"] = "JioMart product API"
             result["note"] = "JioMart does not expose delivery dates or bank offers through this API."
         elif store == "croma":
-            result["note"] = "Croma loads offers, delivery and quantity with JavaScript; not available yet."
+            import croma_details
+            result["note"] = croma_details.NOTE  # kept when the read fails, next to the error
+            result["fields"] = croma_details.extract_croma_state(_fetch_croma_state(url))
         elif store == "reliance":
             result["note"] = "Reliance Digital blocks automated access (HTTP 403)."
     except Exception as exc:  # network / layout problems are reported, never papered over

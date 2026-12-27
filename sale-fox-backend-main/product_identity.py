@@ -37,6 +37,8 @@ NOISE = {
     "tws", "earbuds", "earbud", "earphones", "earphone", "headphones", "headphone", "headset", "bluetooth",
     "wireless", "truly", "true", "in-ear", "neckband", "gaming",
 }
+# a brand word after these names what the accessory fits, not who made it ("USB-C Cable for iPhone")
+COMPAT_WORDS = {"for", "compatible", "fits", "supports", "support"}
 CATALOG_CODE_RE = re.compile(r"\b[A-Z]{2,3}\d{3,5}\b")  # Croma-style catalogue codes: PP0043, PA0028
 COLOUR_WORDS = {
     "black", "white", "blue", "green", "mint", "navy", "silver", "shadow", "icyblue", "icy", "gray", "grey", "titanium",
@@ -134,11 +136,14 @@ def parse(title: str, store: str = "") -> Dict[str, Any]:
     colour_words = {w.lower() for w in re.findall(r"[A-Za-z]+", colour or "")}
     brand = None
     model: List[str] = []
+    compat = False  # 28 Dec 2026 (issue E): "... Charging Cable for iPhone" is not an Apple iPhone
     for w in words:
         w = w.strip(".,;'\"")
         if not w:
             continue
-        if brand is None and w in BRANDS:
+        if brand is None and w in COMPAT_WORDS:
+            compat = True
+        if brand is None and not compat and w in BRANDS:
             brand = BRANDS[w]
             if w in SERIES_KEEP:
                 model.append(w)

@@ -74,6 +74,45 @@ def clean_text(text: Optional[str]) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _first_priced_text(node: Any, selector: str) -> str:
+    """Text of the first element matching `selector` that holds a digit (a blank span must not hide the next match)."""
+    for el in node.select(selector):
+        text = clean_text(el.get_text())
+        if any(c.isdigit() for c in text):
+            return text
+    return ""
+
+
+def _whole_price_text(node: Any, selector: str) -> str:
+    """'₹1,299' from a visible .a-price-whole span (+ .a-price-fraction when present)."""
+    for whole in node.select(selector):
+        digits = re.sub(r"[^\d,]", "", whole.get_text()).strip(",")
+        if digits:
+            frac = whole.find_next_sibling(class_="a-price-fraction")
+            frac_digits = re.sub(r"\D", "", frac.get_text()) if frac else ""
+            return f"₹{digits}" + (f".{frac_digits}" if frac_digits else "")
+    return ""
+
+
+def amazon_price_text(node: Any) -> str:
+    """Selling price on an Amazon product page or search card ('' when none).
+    28 Dec 2026 (H16 public-page check): the price-to-pay block's .a-offscreen span is blank on today's pages (the
+    number is in .a-price-whole), and the first '#corePriceDisplay... .a-price .a-offscreen' is blank too, so the old
+    first-match selectors found no price. The struck-through M.R.P. (.a-text-price) is never taken as the price.
+    #priceblock_* / #price / .apexPriceToPay no longer appear; kept as a last resort."""
+    not_mrp = ".a-price:not(.a-text-price)"
+    return (_first_priced_text(node, ".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen")
+            or _whole_price_text(node, ".priceToPay .a-price-whole, .apex-pricetopay-value .a-price-whole")
+            or next((f"₹{t}" for t in [clean_text(el.get("value") or el.get_text())
+                                       for el in node.select("#twister-plus-price-data-price")]
+                     if re.fullmatch(r"[\d,]+(?:\.\d+)?", t)), "")
+            or _first_priced_text(node, f"#corePriceDisplay_desktop_feature_div {not_mrp} .a-offscreen")
+            or _whole_price_text(node, f"#corePriceDisplay_desktop_feature_div {not_mrp} .a-price-whole")
+            or _first_priced_text(node, "#priceblock_ourprice, #priceblock_dealprice, #price")
+            or _first_priced_text(node, f"{not_mrp} .a-offscreen")
+            or _whole_price_text(node, f"{not_mrp} .a-price-whole"))
+
+
 def parse_price(price_str: Optional[str]) -> Optional[float]:
     """Convert price string like '₹24,999.00' or '$19.99' to float."""
     if not price_str:
@@ -829,25 +868,7 @@ class AmazonScraper:
                 asin = asin_el["value"].strip()
 
         # 3. Current Price
-        price_text = ""
-        price_selectors = [
-            ".a-price.aok-align-center .a-offscreen",
-            ".apexPriceToPay .a-offscreen",
-            "#corePriceDisplay_desktop_feature_div .a-price .a-offscreen",
-            ".priceToPay .a-offscreen",
-            "#priceblock_ourprice",
-            "#priceblock_dealprice",
-            "#price",
-            ".a-price .a-offscreen",
-        ]
-        for sel in price_selectors:
-            el = soup.select_one(sel)
-            if el and el.text:
-                candidate = clean_text(el.text)
-                if any(c.isdigit() for c in candidate):
-                    price_text = candidate
-                    break
-
+        price_text = amazon_price_text(soup)  # 28 Dec 2026: blank .a-offscreen spans, see amazon_price_text
         price_num = parse_price(price_text)
 
         # 4. MRP / Original Price
@@ -859,12 +880,9 @@ class AmazonScraper:
             "span.a-price.a-text-price[data-a-strike='true'] .a-offscreen",
         ]
         for sel in mrp_selectors:
-            el = soup.select_one(sel)
-            if el and el.text:
-                candidate = clean_text(el.text)
-                if any(c.isdigit() for c in candidate):
-                    mrp_text = candidate
-                    break
+            mrp_text = _first_priced_text(soup, sel)  # every match: the first may be a blank span
+            if mrp_text:
+                break
 
         mrp_num = parse_price(mrp_text)
 
@@ -1079,16 +1097,10 @@ class AmazonScraper:
             full_url = urljoin(self.domain, href)
 
         # Price & MRP
-        price_text = ""
-        price_el = item.select_one(".a-price .a-offscreen")
-        if price_el:
-            price_text = clean_text(price_el.text)
+        price_text = amazon_price_text(item)  # 28 Dec 2026: a blank first .a-offscreen made priced cards 'out of stock'
         price_num = parse_price(price_text)
 
-        mrp_text = ""
-        mrp_el = item.select_one(".a-price.a-text-price .a-offscreen")
-        if mrp_el:
-            mrp_text = clean_text(mrp_el.text)
+        mrp_text = _first_priced_text(item, ".a-price.a-text-price .a-offscreen")
         mrp_num = parse_price(mrp_text)
 
         # Accessory check
@@ -1647,16 +1659,10 @@ class AmazonScraper:
                         full_url = urljoin(self.domain, href)
 
                     # Price & MRP
-                    price_text = ""
-                    price_el = item.select_one(".a-price .a-offscreen")
-                    if price_el:
-                        price_text = clean_text(price_el.text)
+                    price_text = amazon_price_text(item)  # 28 Dec 2026: see amazon_price_text
                     price_num = parse_price(price_text)
 
-                    mrp_text = ""
-                    mrp_el = item.select_one(".a-price.a-text-price .a-offscreen")
-                    if mrp_el:
-                        mrp_text = clean_text(mrp_el.text)
+                    mrp_text = _first_priced_text(item, ".a-price.a-text-price .a-offscreen")
                     mrp_num = parse_price(mrp_text)
 
                     # Strictly filter out accessories (covers, cases, tempered glass, smart watches, speakers) for phone queries

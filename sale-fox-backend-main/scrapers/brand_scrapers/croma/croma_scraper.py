@@ -108,9 +108,10 @@ class CromaScraper:
         detail = api_problem or "no answer"
         if api_problem_kind == "blocked" or "403" in detail or "blocked" in fallback_note:
             return RuntimeError(f"Croma blocked the automated search ({detail}; HTML fallback: {fallback_note or 'no answer'}).")
+        tail = f" HTML fallback: {fallback_note}." if fallback_note else ""
         if api_problem_kind == "parse":
-            return RuntimeError(f"Croma's search could not be parsed (layout changed?): {detail}.")
-        return RuntimeError(f"Croma could not be reached for this search ({detail}).")
+            return RuntimeError(f"Croma's search could not be parsed (layout changed?): {detail}.{tail}")
+        return RuntimeError(f"Croma could not be reached for this search ({detail}).{tail}")
 
     def validate_pincode_location(self, pincode: str) -> Dict[str, Any]:
         """Verify delivery pincode location via Croma geocode API."""
@@ -401,6 +402,12 @@ class CromaScraper:
             elif re.search(r"no results? found|0 results|could ?n.?t find|did not match any|no products found|"
                            r"sorry,? we couldn", page_text, re.I):
                 self._fallback_outcome = "no results"
+            elif "window.__INITIAL_DATA__" in resp.text or soup.select_one("#root:empty, #app:empty"):
+                # 28 Dec 2026 (H16 public-page check): the searchB page is built by JavaScript; its HTML holds only the
+                # site header data (window.__INITIAL_DATA__ = staticPageReducer + headerReducer), never the products.
+                # Say so instead of 'no product cards', which read like a changed card layout.
+                self._fallback_outcome = ("a JavaScript-built page with no product list in its HTML "
+                                          "(only a browser can read it)")
             else:
                 self._fallback_outcome = "no product cards"
         for card in cards:

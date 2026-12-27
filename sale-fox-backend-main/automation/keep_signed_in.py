@@ -116,6 +116,19 @@ def _signed_in_profiles(store: str) -> List[int]:
     return account_setup.signed_in_profiles(store)
 
 
+def _configured_profiles(store: str) -> List[int]:
+    import account_setup
+    return account_setup.configured_profiles(store)
+
+
+def _was_signed_in(store: str, account: int) -> bool:
+    try:
+        import account_setup
+        return bool((account_setup.signin_state(store, int(account)) or {}).get("signed_in"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _last_checked(store: str, account: int) -> Optional[datetime]:
     import account_setup
     raw = (account_setup.signin_state(store, int(account)) or {}).get("checked_at")
@@ -140,10 +153,20 @@ class Deps:
     in_use: Callable[[str, int], str] = lambda store, account: profile_in_use(store, account)
     check: Callable[[str, int], Dict[str, Any]] = lambda store, account: _check_signin(store, account)
     last_checked: Callable[[str, int], Optional[datetime]] = lambda store, account: _last_checked(store, account)
+    # the background pass lists only profiles recorded signed in; manual_deps reads each profile's own record
+    was_signed_in: Callable[[str, int], bool] = lambda store, account: True
     sleep: Callable[[float], None] = lambda seconds: time.sleep(seconds)
     now: Callable[[], datetime] = lambda: datetime.now()
     pause_s: float = field(default_factory=pause_s)
     fresh_s: float = 0.0  # a profile checked less than this long ago is skipped (the scheduler uses half its interval)
+
+
+def manual_deps() -> Deps:
+    """28 Dec 2026 (H15 issue F): "Check all sign-ins now" checks EVERY configured profile (a fresh install / copied
+    profiles have no sign-in record yet, and the person pressing it wants them all checked). Same one-at-a-time and
+    window rules as the background pass, which still opens only profiles recorded signed in."""
+    return Deps(profiles=lambda store: _configured_profiles(store),
+                was_signed_in=lambda store, account: _was_signed_in(store, account))
 
 
 def _first_busy(deps: Deps) -> str:
@@ -170,13 +193,15 @@ def current_check() -> Dict[str, Any]:
 
 
 def run_once(deps: Optional[Deps] = None) -> Dict[str, Any]:
-    """Check every signed-in profile of every store once (see the module text). Returns the run summary:
+    """Check every profile deps.profiles lists (default: recorded signed in; manual_deps: every configured profile)
+    of every store once (see the module text). Returns the run summary:
     {status: done | skipped_busy | stopped_busy | already_running, reason, started_at, finished_at, checked: [...],
-     skipped: [...], newly_signed_out: [{store, account, at, message}], file}. Never raises."""
+     skipped: [...], newly_signed_out: [{store, account, at, message}], not_signed_in: [...], file}. Never raises."""
     deps = deps or Deps()
     started = deps.now()
     summary: Dict[str, Any] = {"started_at": started.strftime("%Y-%m-%d %H:%M:%S"), "finished_at": None,
-                               "status": "done", "reason": "", "checked": [], "skipped": [], "newly_signed_out": []}
+                               "status": "done", "reason": "", "checked": [], "skipped": [], "newly_signed_out": [],
+                               "not_signed_in": []}
     if not _run_lock.acquire(blocking=False):
         summary.update(status="already_running", finished_at=summary["started_at"])
         return summary
@@ -216,7 +241,11 @@ def run_once(deps: Optional[Deps] = None) -> Dict[str, Any]:
                     continue
                 at = deps.now()
                 opened = True
-                row = {"store": store, "account": account, "was_signed_in": True, "signed_in": None,
+                try:
+                    was = bool(deps.was_signed_in(store, account))
+                except Exception:  # noqa: BLE001
+                    was = False
+                row = {"store": store, "account": account, "was_signed_in": was, "signed_in": None,
                        "at": at.strftime("%H:%M"), "checked_at": at.strftime("%Y-%m-%d %H:%M:%S"), "error": ""}
                 _current.update(store=store, account=account, since=row["checked_at"])
                 try:
@@ -232,7 +261,13 @@ def run_once(deps: Optional[Deps] = None) -> Dict[str, Any]:
                     continue
                 _current.clear()
                 summary["checked"].append(row)
-                if row["signed_in"] is False:
+                if row["signed_in"] is False and not row["was_signed_in"]:
+                    # never recorded signed in (fresh install / copied profile): not "signed out at HH:MM"
+                    summary["not_signed_in"].append({
+                        "store": store, "account": account, "at": row["at"], "checked_at": row["checked_at"],
+                        "message": f"{STORE_NAMES.get(store, store)} profile {account} is not signed in; sign it in "
+                                   "once in Account Setup"})
+                elif row["signed_in"] is False:
                     summary["newly_signed_out"].append({
                         "store": store, "account": account, "at": row["at"], "checked_at": row["checked_at"],
                         "message": f"{STORE_NAMES.get(store, store)} profile {account} signed out at {row['at']}, "
@@ -356,7 +391,7 @@ def start_manual_run(by: str = "", deps_factory: Optional[Callable[[], Deps]] = 
         if (thread is not None and thread.is_alive()) or _run_lock.locked():
             return {"started": False, "status": "already_running", "reason": "A sign-in check is already running.",
                     "started_at": _manual.get("started_at", "")}
-        deps = (deps_factory or Deps)()
+        deps = (deps_factory or manual_deps)()
         why = _first_busy(deps)
         if why:
             return {"started": False, "status": "skipped_busy",

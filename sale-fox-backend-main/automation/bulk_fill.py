@@ -112,14 +112,18 @@ def next_quantity(detail: str, quantity: int) -> Optional[int]:
 # failed for a LASTING reason (signed out, the account cannot take the chosen address / its form) is skipped for a few
 # hours; never all profiles (then every profile is tried as before).
 LASTING_FAILURE = re.compile(r"did not show its OTP screen|is not logged in|log in once|asks for an email|"
-                             r"add-address form has no field|delivery address could not be set|"
+                             r"add-address form has no field|did not accept the new address|"
                              r"does not show the chosen address", re.I)
 # 27 Dec 2026 (H9 F7): an ADDRESS refusal belongs to (profile, address), not to the profile: the skip after "Amazon's
 # checkout does not show the chosen address (Home Delhi)" carried over to the next Buy with another address. Those
 # blocks now carry the address and skip the profile only when the next Buy sends it to the SAME address. The profile
 # reasons (signed out, no contact email for the store's address form) still skip it for every address.
 PROFILE_LASTING = re.compile(r"did not show its OTP screen|is not logged in|log in once|asks for an email", re.I)
-ADDRESS_LASTING = re.compile(r"add-address form has no field|delivery address could not be set|"
+# 28 Dec 2026 (live, test install): "the delivery address could not be set (...)" is bulk's OWN wrapper around every
+# address-step failure, so it blocked Amazon profile 1 for 3 h after the app's own click missed ("Amazon showed no
+# 'Deliver to this address' button"). Only the store's answers block now: it did not accept the address, its form has
+# no such field, or it shows another address after the choice. A control the app did not find never blocks.
+ADDRESS_LASTING = re.compile(r"add-address form has no field|did not accept the new address|"
                              r"does not show the chosen address", re.I)
 BLOCK_HOURS = 3.0
 # 18 Dec 2026 (demo prep): Croma profiles 1-2 were signed out since 15 Dec and cost ~1 min each on EVERY Croma run (a
@@ -1095,6 +1099,35 @@ def card_balance_warning(card_last4: Any, orders: Optional[List[Dict[str, Any]]]
     return f"Card ••{last4} was refused for insufficient balance at {max(times)} today"
 
 
+def cart_cleanup_note(brand_key: str, data: Dict[str, Any], planned: List[int], more: bool, names: str) -> str:
+    """28 Dec 2026 (live, H15 issue I): the order window said every order empties the store cart, but a 1-unit order on
+    Amazon / Flipkart uses the store's Buy now and never touches the cart (unified_automation: cart_checkout is only
+    quantity > 1, JioMart, Reliance; Croma always uses its cart; Flipkart's cart orders move other items to 'Save for
+    later'). Say what really happens, per store and per-order quantity, and what Test only does afterwards."""
+    who = f"the profile used ({names}" + (", or the next ticked profile if the store refuses one" if more else "") + ")"
+    store = str(brand_key or "").lower()
+    try:
+        total = max(1, int(data.get("total_units") or 1))
+        per = max(1, min(total, int(data.get("units_per_order") or total)))
+    except (TypeError, ValueError):
+        per = 2
+    test_note = (" Test only: afterwards the app takes back only the cart line the test added (when it can prove it "
+                 "was not there before; otherwise it says the item stays).")
+    if store in ("amazon", "flipkart") and per <= 1:
+        return (f"Each order is 1 unit and uses {store.title()}'s Buy now: the other items in the cart of {who} are not "
+                "touched." + test_note)
+    if store == "flipkart":
+        return (f"Orders of 2 or more units go through the Flipkart cart: before each one, the other items in the cart of "
+                f"{who} are moved to 'Save for later' (kept), so only this product is bought; 1-unit orders use Buy now "
+                "and touch nothing. This also happens in Test only. Pressing Buy approves this; the run report lists "
+                "every item moved.")
+    lead = ("Orders of 2 or more units go through the Amazon cart (1-unit orders use Buy now and touch nothing): before "
+            "each one, " if store == "amazon" else "Before each order, ")
+    return (lead + f"the store cart of {who} is emptied of other items, so only this product is bought. This also "
+            "happens in Test only. Pressing Buy approves this; the run report lists every item removed."
+            + (test_note if store == "amazon" else ""))
+
+
 def check_extras(brand_key: str, data: Dict[str, Any], accounts: List[int]) -> Dict[str, Any]:
     """Extra answers for POST /bulk/check (the order window, before Buy): the sets plan and the card warning.
     Never raises (the check is advisory)."""
@@ -1114,11 +1147,7 @@ def check_extras(brand_key: str, data: Dict[str, Any], accounts: List[int]) -> D
         planned = [int(a) for a in ((out.get("sets_plan") or {}).get("profiles") or [])] or list(accounts or [])
         names = ", ".join(str(a) for a in planned[:12]) + (" ..." if len(planned) > 12 else "")
         if planned:
-            more = len(accounts or []) > len(planned)
-            out["cart_cleanup"] = (f"Before each order, the store cart of the profile used ({names}"
-                                   + (", or the next ticked profile if the store refuses one" if more else "")
-                                   + ") is emptied of other items, so only this product is bought. Pressing Buy approves "
-                                   "this; the run report lists every item removed.")
+            out["cart_cleanup"] = cart_cleanup_note(brand_key, data, planned, len(accounts or []) > len(planned), names)
     except Exception:  # noqa: BLE001
         pass
     try:

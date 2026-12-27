@@ -295,10 +295,10 @@ function Sidebar({ activeItem, onSelectItem, isOpen, onClose, counts = {}, user 
               <div className="sidebar-section-title">{section.title}</div>
               <ul className="sidebar-menu-list">
                 {section.items.map((item) => {
-                  const isActive =
-                    activeItem === item.id ||
-                    (activeItem && item.id && activeItem.toLowerCase().includes(item.id.toLowerCase())) ||
-                    (activeItem && item.id && item.id.toLowerCase().includes(activeItem.toLowerCase()));
+                  // 28 Dec 2026 (H16 sidebar check): exact match only. App passes the open page's item
+                  // (utils/navState.activeMenuItem); the loose "includes" match lit "Amazon Store" and "Lightning Deals"
+                  // together and kept the last store lit on Orders / Store Health.
+                  const isActive = Boolean(activeItem) && activeItem === item.id;
                   let displayBadge = item.badge;
                   if (item.id === "All Products" && counts.all !== undefined) {
                     displayBadge = String(counts.all);
@@ -319,6 +319,7 @@ function Sidebar({ activeItem, onSelectItem, isOpen, onClose, counts = {}, user 
                       <button
                         type="button"
                         className={`sidebar-link ${isActive ? "active" : ""}`}
+                        aria-current={isActive ? "page" : undefined}
                         onClick={() => {
                           onSelectItem(item.id);
                           if (onClose) onClose();

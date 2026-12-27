@@ -139,6 +139,35 @@ def clean_text(text: str) -> str:
     return t
 
 
+def _reliance_profiles() -> List[Tuple[int, Any]]:
+    """(account, folder) candidates of THIS data root: profile 1 (as before) plus every reliance-digital/account_N
+    folder that exists, lowest account first. Paths come from app_paths.store_profile."""
+    accounts = {1}
+    try:
+        for entry in (app_paths.profile_root() / "reliance-digital").iterdir():
+            m = re.fullmatch(r"account_(\d+)", entry.name)
+            if m and entry.is_dir():
+                accounts.add(int(m.group(1)))
+    except OSError:
+        pass
+    return [(n, app_paths.store_profile("reliance-digital", n)) for n in sorted(accounts)]
+
+
+def _browser_profile(chrome_session, open_only: bool = False):
+    """28 Dec 2026 (live session issue C): the browser search only looked at Reliance profile 1, so an install with only
+    profile 2 never searched in a real Chrome and showed 'Blocked by site'. Now: the profile whose own Chrome is open
+    (verified by chrome_session), else the lowest-numbered profile folder that exists. (account, folder) or (None, None)."""
+    profiles = _reliance_profiles()
+    for account, folder in profiles:
+        if chrome_session.own_devtools_port(folder) is not None:
+            return account, folder
+    if not open_only:
+        for account, folder in profiles:
+            if folder.exists():
+                return account, folder
+    return None, None
+
+
 class RelianceScraper:
     def __init__(self, pincode: str = DEFAULT_PINCODE, progress_cb: Optional[Callable[[str, int], None]] = None):
         self.pincode = str(pincode).strip() if pincode else DEFAULT_PINCODE
@@ -155,6 +184,7 @@ class RelianceScraper:
         self.store_answered = False            # the unfiltered API or the listing page gave a readable list (maybe empty)
         self.browser_outcome = ""              # store-browser search: items / empty / blocked / layout / unavailable
         self.stealth_outcome = ""              # fresh headless browser fallback: same words
+        self.no_browser_profile = False        # no Reliance profile folder at all: the browser step could not run
         self.app_id = DEFAULT_APP_ID
         self.token = DEFAULT_TOKEN
         self.auth_header = "Bearer " + base64.b64encode(f"{self.app_id}:{self.token}".encode()).decode()
@@ -1028,6 +1058,9 @@ class RelianceScraper:
                 f"Reliance Digital blocked automated access ({how}). No prices could be fetched; this does NOT "
                 "mean the product is unavailable on Reliance Digital."
             )
+            if self.no_browser_profile:
+                message += (" There is no Reliance Digital profile on this computer, so the search could not run in a "
+                            "real Chrome: add a Reliance Digital profile in Account Setup.")
         elif any("429" in e for e in self.fetch_errors):
             message = "Reliance Digital asked us to slow down (HTTP 429 Too Many Requests). Search again in a minute."
         elif self.fetch_errors or "unreachable" in browsers:
@@ -1048,8 +1081,9 @@ class RelianceScraper:
             import chrome_session
             # 28 Dec 2026 (step-15 fix): only THIS data root's own Reliance Chrome (never a Chrome of another install
             # or program that happens to answer on the port: the step-15 test copy searched in the owner's live window)
-            profile = app_paths.store_profile("reliance-digital", 1)
-            if chrome_session.own_devtools_port(profile) is None:
+            # 28 Dec 2026 (issue C): whichever Reliance profile's window is open, not only profile 1
+            _account, profile = _browser_profile(chrome_session, open_only=True)
+            if profile is None:
                 return None
             driver = chrome_session.attach_to_profile(profile)
             driver.set_page_load_timeout(30)
@@ -1073,14 +1107,15 @@ class RelianceScraper:
     def scrape_via_checkout_browser(self, query: str, pages: int = 1) -> List[Dict[str, Any]]:
         """Reliance answers plain HTTP requests (and fresh browsers) with 403 'Access Denied', but the
         app's own Reliance checkout profile (a real Chrome, <data root>/chrome-profiles/reliance-digital/
-        account_1, DevTools port from chrome_session) loads the site normally. Open a tab there, load the
+        account_N, DevTools port from chrome_session) loads the site normally. 28 Dec 2026 (issue C): the profile whose
+        window is open, else the lowest-numbered one that exists (was: profile 1 only). Open a tab there, load the
         site's own listing page and read window.__INITIAL_STATE__ (same data fetch_ssr_page parses).
         Verified 6 Dec 2026: 'samsung galaxy' -> 12 items per page."""
         import contextlib
         import subprocess
         import sys
         items: List[Dict[str, Any]] = []
-        profile = app_paths.store_profile("reliance-digital", 1)
+        profile = None
         stack = contextlib.ExitStack()
         proc = None
         try:
@@ -1089,18 +1124,21 @@ class RelianceScraper:
             # 28 Dec 2026 (step-15 fix): attach ONLY to this data root's own Reliance profile Chrome (verified by its
             # command line: this profile folder + this port). A Chrome of another install / program on the profile's
             # port is never used; our own window then starts on a free port instead.
+            account, profile = _browser_profile(chrome_session)
+            if profile is None:  # no Reliance profile on this computer: say so in the error (issue C)
+                self.browser_outcome = "unavailable"
+                self.no_browser_profile = True
+                self.log("Reliance browser search skipped: there is no Reliance Digital profile on this computer.", -1)
+                return []
             port = chrome_session.own_devtools_port(profile)
             if port is None:
-                if not profile.exists():
-                    self.browser_outcome = "unavailable"
-                    return []
                 # 28 Dec 2026: a Chrome this search opens counts against light mode's store-window limit (waits for a
                 # free slot, else the browser step is skipped) and, with light mode on, is closed again afterwards
                 # unless the Reliance checkout took it over meanwhile.
                 if not stack.enter_context(_search_slot("Reliance browser search", lambda m: self.log(m, -1))):
                     self.browser_outcome = "unavailable"
                     return []
-                port = chrome_session.launch_port(chrome_session.debug_port("reliance-digital", 1),
+                port = chrome_session.launch_port(chrome_session.debug_port("reliance-digital", account),
                                                   log=lambda m: self.log(m, -1))
                 # 18 Dec 2026: through launch_profile_cmd (adds --use-mock-keychain --password-store=basic, the cookie
                 # key chromedriver uses). The plain launch here made Reliance profile 1's login unreadable for checkout.
