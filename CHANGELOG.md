@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.1
+- First published release (v1.0.0 was tagged but not published: its Windows release check read the wrong
+  setup counts - a test fix, no app change). Everything listed under v1.0.0 below.
+
 ## v1.0.0
 - First public release.
 - One-script install on Windows and macOS (own Python 3.12, nothing changed on the system), starts at login and
