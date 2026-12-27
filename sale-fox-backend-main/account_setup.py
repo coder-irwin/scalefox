@@ -5,16 +5,17 @@ A new person sets up every store account in the app itself (Setup page), no file
   * sign in: the store profile's window opens on this computer at the store's own sign-in page; the person types
     the password / OTP there (the app never types passwords). The app notices when the profile is signed in;
   * cards: name on card, number, expiry, label, network (the number stays in the local cards file, this user only, so the app
-    can type the card at checkout; the dashboard only ever sees the last 4). The CVV is NEVER stored: it is typed in
-    the order window for each buy and lives only in that run's memory (27 Dec 2026, public app step 11). A CVV found
-    in an older cards file is removed when the file is read or saved (migrate_cards_file);
+    can type the card at checkout; the dashboard only ever sees the last 4). The CVV is saved in the same file (owner
+    decision 27 Dec 2026, Phase B: plain text, this user only) so the app fills number, expiry, name and CVV at the
+    store's payment step; only the bank OTP is typed by the person. The dashboard is told "CVV saved" (never the value);
   * payment defaults (net-banking bank, UPI ID) and email alerts (SMTP), with a test email;
   * first-run guided setup (27 Dec 2026): progress in <data root>/settings.json "setup_wizard" (additive, the file's
     schema_version is kept), plus field validation shared by the dashboard and the API (validate_field).
 
 Written files are the ones the app already reads, all under the data root (app_paths): accounts.json,
 cards/cards.local.json (0600), settings/mail.env (0600), settings.json.
-Every write keeps a timestamped backup (settings.json: written atomically, no backup).
+Every write keeps a timestamped backup (settings.json: written atomically, no backup; cards: written atomically, 0600,
+only the newest CARD_BACKUPS_KEPT backups kept because they hold CVVs too).
 """
 from __future__ import annotations
 
@@ -295,8 +296,9 @@ def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
     every store profile (no per-profile ticks). The bot picks the store's own saved card with the same last 4 digits,
     else types this card into the store's card form. A card can still be given by its last 4 digits only (saved on the
     stores by hand).
-    27 Dec 2026 (public app step 11): the CVV is NEVER stored. A CVV sent with a card is ignored (never validated,
-    kept or logged); it is typed in the order window for each buy and kept only in memory for that run."""
+    27 Dec 2026 (owner, Phase B): a CVV sent with a card is validated (digits only: 3, or 4 on Amex) and saved with it.
+    No CVV sent = the CVV already saved for that card is kept (the dashboard never has it); "clear_cvv": true removes
+    it. A card PIN / OTP / password is still refused."""
     errors, clean = [], []
     for i, c in enumerate(cards or []):
         if not isinstance(c, dict):
@@ -308,6 +310,7 @@ def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
         number = re.sub(r"\D", "", str(c.get("number") or c.get("card_number") or ""))
         row = {"label": "", "last4": "", "name": " ".join(str(c.get("name") or "").split())[:40].upper(),
                "bank": str(c.get("bank") or "").strip()[:40], "emi": bool(c.get("emi"))}
+        cvv = card_cvv(c)
         if number:
             problem = card_number_problem(number)
             if problem:
@@ -327,6 +330,14 @@ def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
                 errors.append(f"Card {i + 1}: enter the card number (or at least its last 4 digits).")
                 continue
             row.update(last4=last4, brand=str(c.get("network") or c.get("brand") or "Card")[:20])
+        if cvv:
+            problem = cvv_problem(cvv, row["brand"])
+            if problem:
+                errors.append(f"Card {i + 1}: {problem}")
+                continue
+            row["cvv"] = cvv
+        elif c.get("clear_cvv") is True:
+            row["clear_cvv"] = True
         row["label"] = str(c.get("label") or f"{row['brand']} {row['last4']}").strip()[:60]
         clean.append(row)
     if len({c["last4"] for c in clean}) != len(clean):
@@ -334,68 +345,82 @@ def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
     return clean, errors
 
 
-# ---------------------------------------------------------------- CVV migration (27 Dec 2026, public app step 11)
-# Older builds could save a CVV with a full card ("CVV (optional: saved so the app fills it)"). It is removed from the
-# cards file (and its .bak-* copies) whenever the file is read or saved, for every card - the dummy test cards copied
-# from dummy_cards.json too (they are never typed into a store: card check stops at the card form, other runs refuse
-# them). The user's cards file therefore never holds a CVV key.
+# ---------------------------------------------------------------- CVV (owner decision 27 Dec 2026, Phase B)
+# The CVV is saved with the card in the cards file (plain text, file restricted to this user, written atomically) and
+# filled in by the app at the store's payment step. Older files may name it cvc / cvv2 / csc / security_code: read
+# under any of these names, always written back as "cvv". It never leaves this file: the dashboard gets cvv_saved
+# true/false, logs mask it (activity_log), the bulk job database never stores it (bulk_runner._safe_request).
 CVV_KEYS = ("cvv", "cvc", "cvv2", "csc", "security_code")
+CARD_BACKUPS_KEPT = 5  # older cards-file backups (they hold CVVs too) are deleted beyond this many
 
 
-def strip_saved_cvv(cards: Any) -> Tuple[Any, int]:
-    """(cards without any CVV key, number of cards that had one)."""
-    if not isinstance(cards, list):
-        return cards, 0
-    out, removed = [], 0
-    for c in cards:
-        if isinstance(c, dict) and any(k in c for k in CVV_KEYS):
-            c = {k: v for k, v in c.items() if k not in CVV_KEYS}
-            removed += 1
-        out.append(c)
-    return out, removed
+def card_cvv(card: Any) -> str:
+    """The CVV given with a card under any of CVV_KEYS ('' when none). Surrounding spaces are ignored."""
+    if not isinstance(card, dict):
+        return ""
+    for key in CVV_KEYS:
+        value = card.get(key)
+        if value is not None and not isinstance(value, bool) and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def cvv_problem(value: Any, network: str = "") -> str:
+    """'' for a valid CVV, else a message for the person. 3 digits; 4 on Amex; either when the network is unknown
+    (a card given by its last 4 digits only)."""
+    text = str(value or "").strip()
+    if not re.fullmatch(r"\d+", text):
+        return "the CVV is digits only (3 digits on the back of the card; 4 on the front of an Amex card)."
+    if network == "Amex":
+        return "" if len(text) == 4 else "an Amex card's CVV has 4 digits (printed on the front of the card)."
+    if network in ("Visa", "Mastercard", "RuPay", "Diners"):
+        return "" if len(text) == 3 else f"a {network} card's CVV has 3 digits (on the back of the card)."
+    return "" if len(text) in (3, 4) else "the CVV has 3 digits (4 on Amex)."
 
 
 def _write_cards_file(path: Path, cards: List[Any]) -> None:
     """Atomic write, 0600 from the first byte (POSIX; Windows ignores the mode bits)."""
+    _write_private(path, (json.dumps(cards, indent=2) + "\n").encode("utf-8"))
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Write via a temp file created 0600 (a leftover temp file is removed first, so its old mode cannot carry over),
+    then rename over `path` and restrict it to this user."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(cards, indent=2) + "\n")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
     oscompat.replace_file(tmp, path)
     oscompat.restrict_to_current_user(path)  # after the rename: Windows gives the renamed file the folder's ACL
 
 
-def migrate_cards_file(path: Path | None = None) -> int:
-    """Remove every saved CVV from the cards file and its backups. Returns how many cards had one (values never
-    logged). A file that is not valid JSON is left alone (logged)."""
-    targets = [Path(path)] if path else list(dict.fromkeys([cards_path(), CARDS_LOCAL]))
-    total = 0
-    for target in targets:
-        if target.resolve() == TEST_CARDS.resolve():  # the repository's dummy test cards are code, never rewritten
-            continue
-        for f in [target, *sorted(target.parent.glob(target.name + ".bak-*"))] if target.parent.is_dir() else []:
-            if not f.is_file():
-                continue
-            try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                logger.warning("cards file %s is not readable JSON; CVV check skipped", f.name)
-                continue
-            clean, removed = strip_saved_cvv(data)
-            if removed:
-                _write_cards_file(f, clean)
-                logger.warning("Removed a saved CVV from %d card(s) in %s (CVVs are never stored; values not logged).",
-                               removed, f.name)
-                if f == target:
-                    total += removed
-    return total
+def _backup_cards(path: Path) -> None:
+    """Timestamped copy of the cards file, private from its first byte (it holds card numbers and CVVs)."""
+    if path.is_file():
+        _write_private(path.with_name(path.name + f".bak-{datetime.now():%Y%m%d-%H%M%S}"), path.read_bytes())
 
 
 # ---------------------------------------------------------------- files
 def _backup(path: Path) -> None:
     if path.exists():
         shutil.copy2(path, path.with_name(path.name + f".bak-{datetime.now():%Y%m%d-%H%M%S}"))
+
+
+def _prune_card_backups(path: Path, keep: int = CARD_BACKUPS_KEPT) -> None:
+    """Cards-file backups hold CVVs: keep the newest `keep` (restricted to this user), delete the rest."""
+    backups = sorted(path.parent.glob(path.name + ".bak-*"), key=lambda f: f.name, reverse=True)
+    for i, b in enumerate(backups):
+        try:
+            if i < keep:
+                oscompat.restrict_to_current_user(b)
+            else:
+                b.unlink()
+        except OSError:
+            logger.warning("could not tidy the card backup %s", b.name)
 
 
 def _read_accounts_raw() -> Dict[str, Any]:
@@ -464,57 +489,76 @@ def cards_path() -> Path:
 
 
 def list_cards() -> List[Dict[str, Any]]:
-    """Cards for the dashboard: never the number (only the last 4), never a CVV (none is stored)."""
+    """Cards for the dashboard: never the number (only the last 4), never the CVV (only cvv_saved true/false)."""
     path = cards_path()
     if not path.exists():
         return []
-    migrate_cards_file()  # an older build may have saved a CVV: removed before anything else reads the file
     out = []
     for c in json.loads(path.read_text(encoding="utf-8")):
-        if c.get("test"):
+        if not isinstance(c, dict) or c.get("test"):
             continue
         number = re.sub(r"\D", "", str(c.get("number", "")))
         out.append({"label": c.get("label", ""), "last4": number[-4:] if number else str(c.get("last4", ""))[-4:],
                     "name": c.get("name", ""), "expiry": c.get("expiry", "") if number else "",
                     "bank": c.get("bank", ""), "network": c.get("brand", ""), "emi": bool(c.get("emi")),
-                    "full_details": bool(number),
-                    "cvv_saved": False})  # kept for older order windows: the CVV is always typed per buy
+                    "full_details": bool(number), "cvv_saved": bool(card_cvv(c))})
     return out
 
 
-CVV_NOT_SAVED_NOTICE = "The CVV is never saved. Type it in the order window each time you buy with this card."
+def cvv_missing_notice(cards: List[Dict[str, Any]]) -> str:
+    """A short note when a card the app can type has no CVV saved ('' when every such card has one)."""
+    missing = [c["last4"] for c in cards if c.get("full_details") and not c.get("cvv_saved")]
+    if not missing:
+        return ""
+    ends = ", ".join(missing)
+    return (f"No CVV saved for the card ending {ends}: add it (Add CVV) so the app can fill it in at payment; "
+            "otherwise the store's payment page waits for you to type it.")
 
 
 def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Replace the card list. A card sent back from the dashboard without its number (the dashboard never has it) keeps
-    the number / expiry already saved for those last 4 digits. Test cards stay. No CVV is ever written."""
-    sent_cvv = any(isinstance(c, dict) and any(str(c.get(k) or "").strip() for k in CVV_KEYS) for c in (cards or []))
+    the number / expiry already saved for those last 4 digits, and keeps its saved CVV unless a new CVV is sent or
+    "clear_cvv" is true. A full number that differs from the saved one drops the old CVV. Test cards stay."""
     clean, errors = validate_cards(cards)
     if errors:
         raise SetupError("; ".join(errors))
     with _lock:
-        migrate_cards_file()
         source = cards_path() if cards_path().exists() else TEST_CARDS
         current = json.loads(source.read_text(encoding="utf-8")) if source.exists() else []
-        current, _ = strip_saved_cvv(current)
+        current = [c for c in current if isinstance(c, dict)]
         keep = [c for c in current if c.get("test")]
-        full = {re.sub(r"\D", "", str(c.get("number", "")))[-4:]: c for c in current
-                if not c.get("test") and re.sub(r"\D", "", str(c.get("number", "")))}
-        for c in clean:
-            if not c.get("number") and c["last4"] in full:
-                old = full[c["last4"]]
-                c = {**c, "number": re.sub(r"\D", "", str(old["number"])), "expiry": old.get("expiry", ""),
+        saved: Dict[str, Dict[str, Any]] = {}
+        for c in current:
+            if c.get("test"):
+                continue
+            number = re.sub(r"\D", "", str(c.get("number", "")))
+            last4 = number[-4:] if number else re.sub(r"\D", "", str(c.get("last4", "")))[-4:]
+            if last4 and (last4 not in saved or number):  # a full card wins over a last-4 entry
+                saved[last4] = {**c, "number": number}
+        for i, c in enumerate(clean):
+            clear = c.pop("clear_cvv", False)
+            old = saved.get(c["last4"])
+            old_number = (old or {}).get("number", "")
+            if not c.get("number") and old_number:
+                c = {**c, "number": old_number, "expiry": old.get("expiry", ""),
                      "brand": old.get("brand") or c.get("brand"), "name": c.get("name") or old.get("name", "")}
-            keep.append({k: v for k, v in c.items() if k not in CVV_KEYS})
-        keep, _ = strip_saved_cvv(keep)
-        _backup(CARDS_LOCAL)
+            same_card = bool(old) and (not c.get("number") or c["number"] == old_number)
+            if not c.get("cvv") and not clear and same_card and card_cvv(old):
+                c["cvv"] = card_cvv(old)
+            if c.get("cvv"):
+                problem = cvv_problem(c["cvv"], c.get("brand", ""))
+                if problem:
+                    raise SetupError(f"Card ending {c['last4']}: {problem}")
+            keep.append({k: v for k, v in c.items() if k not in CVV_KEYS or (k == "cvv" and v)})
+        _backup_cards(CARDS_LOCAL)
         _write_cards_file(CARDS_LOCAL, keep)
-        for b in CARDS_LOCAL.parent.glob(CARDS_LOCAL.name + ".bak-*"):
-            oscompat.restrict_to_current_user(b)
+        _prune_card_backups(CARDS_LOCAL)
         os.environ["AUTOMATION_CARDS_FILE"] = str(CARDS_LOCAL)  # live now; load_saved_settings() sets it again on restart
-    out = {"saved": len(clean), "cards": list_cards()}
-    if sent_cvv:
-        out["notice"] = CVV_NOT_SAVED_NOTICE
+    shown = list_cards()
+    out: Dict[str, Any] = {"saved": len(clean), "cards": shown}
+    notice = cvv_missing_notice(shown)
+    if notice:
+        out["notice"] = notice
     return out
 
 
@@ -538,10 +582,6 @@ def load_saved_settings() -> Dict[str, Any]:
     """At app start: the settings the dashboard saved in the data root become live again (the saved card file and the
     alert email in settings/mail.env). Values already in the environment win (an explicit override stays)."""
     loaded: Dict[str, Any] = {"cards": False, "mail_keys": 0}
-    try:  # 27 Dec 2026: before any checkout can read the cards file, a CVV saved by an older build is removed (logged)
-        migrate_cards_file()
-    except OSError:
-        logger.exception("cards file CVV check failed")
     if not os.environ.get("AUTOMATION_CARDS_FILE") and CARDS_LOCAL.is_file():
         os.environ["AUTOMATION_CARDS_FILE"] = str(CARDS_LOCAL)
         loaded["cards"] = True

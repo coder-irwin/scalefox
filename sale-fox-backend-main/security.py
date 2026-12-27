@@ -112,7 +112,8 @@ def allowed_origins() -> set[str]:
 
 ADMIN = {"username": "admin", "role": "admin"}
 # Admin-only areas (11 Dec 2026): users, cards, payment defaults, email, card import, editing order rows.
-# 16 Dec 2026 (owner): clients save their own cards too (number + expiry, never a CVV) -> /api/setup/cards is open.
+# 16 Dec 2026 (owner): clients save their own cards too (number + expiry; 27 Dec 2026: + CVV, saved with the card) ->
+# /api/setup/cards is open.
 ADMIN_ONLY = ("/api/admin/", "/api/evidence/", "/api/payment-tests", "/api/orders/cancel-today", "/api/setup/keep-signed-in/run", "/api/setup/defaults", "/api/setup/email", "/api/notifications/test",
               "/import-cards", "/api/orders/update", "/api/orders/export.csv", "/api/orders/tracking/refresh")
 

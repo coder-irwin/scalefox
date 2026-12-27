@@ -206,7 +206,7 @@ export function DeliverToPicker({ value, onChange, disabled, store }) {
       {ready && own && !adding && (
         <p className="address-lines">
           Each profile delivers to the address it already has saved on {store ? "the store" : "its store"}.
-          {addresses.length ? " While the address book has addresses, the app asks for one of them before it starts (safety rule since 18 Dec)." : ""}
+          {addresses.length ? " While the address book has addresses, every order needs a choice before it starts: one of these addresses, or \"this profile's own saved address\" on the store (safety rule since 18 Dec)." : ""}
         </p>
       )}
       {error && <p style={{ color: "#f87171", fontSize: "12px" }}>{error}</p>}

@@ -45,6 +45,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+from . import saved_address
 from .base import (BrandAdapter, register, OK, FINAL_STEP, NEEDS_ACCOUNT, STORE_REFUSED, PAGE_CHANGED, FAILED)
 
 HOME = "https://shop.vivo.com/in/"
@@ -684,45 +685,312 @@ class VivoAdapter(BrandAdapter):
         return info or None
 
     @staticmethod
-    def _street_words(s: str) -> List[str]:
-        return [w for w in re.findall(r"[a-z0-9]+", str(s or "").lower()) if w not in {"road", "rd", "the", "and", "near"}]
+    def _saved_text(saved: Dict[str, Any]) -> str:
+        """One vivo address row as text for the matchers: the street line + its PIN (the place words after it)."""
+        return f"{saved.get('street') or ''}, {saved.get('pincode') or ''} {saved.get('place') or ''}"
 
     @classmethod
     def address_matches(cls, wanted: Dict[str, Any], saved: Dict[str, Any]) -> bool:
-        """A saved vivo address is the chosen one when the PIN is the same and its street line carries the chosen
-        address's house + area words (vivo shows one 'Full Address' line, e.g. 'Second Floor, AB-12C, Village
-        Samplepur, Samplepur Road, Testapuri' for house 'Second Floor, AB-12C, Village Samplepur' + area 'Samplepur
-        Road, Testapuri')."""
-        pin = re.sub(r"\D", "", str(wanted.get("pincode") or ""))
+        """A saved vivo address is the chosen one when the PIN is the same, the house numbers are whole words of its
+        street line in the same order (delivery_addresses.matches) and most of the house + area words are in it (vivo
+        shows one 'Full Address' line, e.g. 'Second Floor, AB-12C, Village Samplepur, Samplepur Road, Testapuri' for house
+        'Second Floor, AB-12C, Village Samplepur' + area 'Samplepur Road, Testapuri'). 27 Dec 2026 (review R4-F2): never
+        a substring ('Flat 1' is not 'Flat 12')."""
+        pin = saved_address.pin_of(wanted)
         if not pin or pin != str(saved.get("pincode") or ""):
             return False
-        line = " ".join(str(wanted.get(k) or "") for k in ("house", "area", "address", "line1", "line2"))
-        want = cls._street_words(line)
-        have = set(cls._street_words(saved.get("street", "")))
-        if not want or not have:
+        return saved_address.same_address(wanted, cls._saved_text(saved))
+
+    @classmethod
+    def same_place(cls, wanted: Dict[str, Any], saved: Dict[str, Any]) -> bool:
+        """27 Dec 2026 (Phase B): the chosen address already saved on vivo in OTHER words ('Flat No. 1, Test Bldg' for
+        'Flat 1, Test Building'): same PIN, the house numbers as whole words in the same order and at least half of the
+        area words (saved_address.same_place; review R4-F2: 'Plot 5, Sector 12' is not 'Flat 12, Sector 5'). Such a row
+        is selected instead of adding a second copy. A house line without any number never matches this way."""
+        pin = saved_address.pin_of(wanted)
+        if not pin or pin != str(saved.get("pincode") or ""):
             return False
-        house = re.sub(r"[^a-z0-9]", "", str(wanted.get("house") or "").lower())
-        street = re.sub(r"[^a-z0-9]", "", str(saved.get("street") or "").lower())
-        if house and house in street:
-            return True
-        return sum(1 for w in want if w in have) >= max(2, int(0.8 * len(want) + 0.5))
+        return saved_address.same_place(wanted, cls._saved_text(saved))
+
+    # --- adding a missing address on the confirm page (27 Dec 2026, Phase B) ---------------------------------------
+    # vivo's 'Add address' form (seen 23 Dec 2026 on My Account > Addresses while setting up profiles 1-3, evidence
+    # analysis/signin_setup_1223/vivo/raw/p1_03_add_form.html; the confirm page's [Add address] opens vivo's address
+    # panel - that it is the SAME .details form there is NOT SEEN live): boxes found by their aria-labels 'Please enter
+    # name' / 'Please enter address' (one 'Full Address' line, max 500) / 'Please enter landmark' / 'Please enter
+    # pincode' (6) / 'Please enter phone number' (10); State and City are filled by vivo from the PIN (disabled); Email
+    # is optional (left empty: the 23 Dec save worked without it); 'Use as default' is never pressed; the data-consent
+    # declaration ('...vivo collects the necessary personal data to process my order, including delivery...') is
+    # unticked and 'Save' (#save-address) stays greyed until it is ticked: it is ticked ONLY when Save is still greyed
+    # with every box filled and no error shown (the owner ticked it by hand on 23 Dec 2026 for each profile).
+    ADD_FIELDS = {"name": "Please enter name", "address": "Please enter address", "landmark": "Please enter landmark",
+                  "pincode": "Please enter pincode", "phone": "Please enter phone number",
+                  "state": "Please enter state", "city": "Please enter city"}
+    # NOT SEEN LIVE: vivo's words for a full address book / an unknown PIN; these only sort the stop message, the
+    # store's own words are always shown
+    BOOK_FULL_RX = re.compile(r"(maximum|max\.?|at most|up to|upto|limit)\b.{0,40}\baddress|address(es)?\b.{0,40}\b"
+                              r"(limit|maximum|full|exceed)|cannot add more|can't add more|no more address", re.I)
+    PIN_BAD_RX = re.compile(r"can ?not be delivered|not deliverable|not serviceable|no delivery|invalid pin|incorrect pin|"
+                            r"wrong pin|pin ?code (does not exist|not found|is not valid)|not (available|supported) "
+                            r"(for|at|in) (this|the) pin", re.I)
+
+    _FORM_JS = r"""
+const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+const labels = arguments[0];
+const pin = [...document.querySelectorAll('input')].find(i => vis(i) && i.getAttribute('aria-label') === labels.pincode);
+if (!pin) return null;
+const root = pin.closest('.details, [role=dialog], .el-dialog') || pin.closest('form') || document.body;
+const box = k => [...root.querySelectorAll('input')].find(i => i.getAttribute('aria-label') === labels[k]) || null;
+const save = root.querySelector('#save-address') || [...root.querySelectorAll('[role=button], button')]
+  .find(b => vis(b) && /^\s*save\s*$/i.test(t(b))) || null;
+const errs = [...root.querySelectorAll('[class*=error], [class*=err-], .el-form-item__error, [role=alert]')]
+  .filter(e => vis(e) && !e.closest('.privacy-box')).map(t).filter(Boolean);
+const toast = [...document.querySelectorAll('.el-message, .el-notification')].filter(vis).map(t).filter(Boolean);
+const values = {}; for (const k of Object.keys(labels)) { const b = box(k); values[k] = b ? b.value : null; }
+const def = root.querySelector('[role=checkbox][aria-label="Use as default"]');
+return {root: root, values: values, errors: errs, toast: toast,
+        save: save, save_enabled: !!save && save.getAttribute('aria-disabled') !== 'true' && !/\bbtn-disable\b/.test(save.className),
+        privacy: !!root.querySelector('.privacy-box'), default_ticked: !!def && def.getAttribute('aria-checked') === 'true'};"""
+
+    # 27 Dec 2026 (review R4-F10): the words of vivo's data-consent declaration (seen 23 Dec 2026: '...vivo collects
+    # the necessary personal data to process my order, including delivery...'); marketing / newsletter words never
+    CONSENT_RX = re.compile(r"(personal (data|details|information)|these details|my (data|details)).{0,80}"
+                            r"(process|deliver|fulfil)|(process|deliver)\w*\b.{0,40}\b(my|this|the)\b.{0,15}\border", re.I)
+    NOT_CONSENT_RX = re.compile(r"newsletter|marketing|promotion|subscri|offers|advert|whatsapp|\bsms\b|"
+                                r"use as default|default address", re.I)
+    _CONSENT_JS = r"""
+const r = arguments[0]; const p = r && r.querySelector('.privacy-box'); if (!p) return {count: 0, words: ''};
+const vis = e => !!e && e.getClientRects().length > 0;
+const words = (p.innerText || p.textContent || '').replace(/\s+/g, ' ').trim();
+const found = [...p.querySelectorAll('[role=checkbox], input[type=checkbox], :scope > svg, :scope > i, :scope > .check')]
+  .filter(e => vis(e) && !e.closest('a, [role=link]'));
+const top = found.filter(e => !found.some(o => o !== e && o.contains(e)));
+return {count: top.length, control: top.length === 1 ? top[0] : null, words: words,
+        checked: top.length === 1 && (top[0].getAttribute('aria-checked') === 'true' || top[0].checked === true)};"""
+
+    def _consent_box(self, form: Dict[str, Any]) -> Dict[str, Any]:
+        """The data-consent checkbox in vivo's '.privacy-box', or {'problem': why it is not ticked}."""
+        try:
+            got = self._js(self._CONSENT_JS, form.get("root")) or {}
+        except Exception:  # noqa: BLE001
+            got = {}
+        words = str(got.get("words") or "")[:300]
+        if not got.get("count"):
+            return {"problem": "could not be found (no checkbox in vivo's declaration)", "words": words}
+        if got["count"] > 1:
+            return {"problem": f"area holds {got['count']} tick boxes (only the data-processing declaration may be "
+                               "ticked)", "words": words}
+        if self.NOT_CONSENT_RX.search(words) or not self.CONSENT_RX.search(words):
+            return {"problem": f"reads '{words[:160]}', which is not vivo's data-processing declaration", "words": words}
+        if got.get("checked"):
+            return {"problem": "is already ticked", "words": words}
+        return {"control": got.get("control"), "words": words}
+
+    def _add_form(self) -> Optional[Dict[str, Any]]:
+        try:
+            return self._js(self._FORM_JS, self.ADD_FIELDS) or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _add_box(self, key: str):
+        try:
+            return self._js("const r = arguments[0]; if (!r) return null; return [...r.querySelectorAll('input')]"
+                            ".find(i => i.getAttribute('aria-label') === arguments[1]) || null;",
+                            (self._add_form() or {}).get("root"), self.ADD_FIELDS[key])
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _type_add(self, key: str, value: str) -> bool:
+        el = self._add_box(key)
+        if el is None:
+            return False
+        from selenium.webdriver.common.keys import Keys
+        try:
+            self._js("arguments[0].scrollIntoView({block:'center'})", el)
+            el.click()
+            el.clear()
+            el.send_keys(value)
+            el.send_keys(Keys.TAB)            # vivo checks a box when it is left (23 Dec 2026 fill tool did the same)
+        except Exception:  # noqa: BLE001
+            return False
+        got = str(self._js("return arguments[0].value || ''", el))
+        if key in ("pincode", "phone"):
+            return re.sub(r"\D", "", got) == re.sub(r"\D", "", value)
+        return " ".join(got.split()).lower() == " ".join(value.split()).lower()
+
+    def _close_add_form(self) -> None:
+        """Leaves the page as it was: the form's own 'Cancel' (never Save)."""
+        try:
+            self._js(r"""const r = arguments[0]; if (!r) return;
+                const c = [...r.querySelectorAll('[role=button], button, .cancel')].find(b => /^\s*cancel\s*$/i.test(b.innerText || ''));
+                if (c) c.click();""", (self._add_form() or {}).get("root"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _store_words_now(self, form: Optional[Dict[str, Any]] = None) -> str:
+        form = form or self._add_form() or {}
+        words = list(dict.fromkeys(list(form.get("errors") or []) + list(form.get("toast") or [])))
+        try:
+            toast = self._js(r"""return [...document.querySelectorAll('.el-message, .el-notification, [role=alert]')]
+                .filter(e => e.getClientRects().length).map(e => (e.innerText || '').replace(/\s+/g, ' ').trim())
+                .filter(Boolean);""") or []
+        except Exception:  # noqa: BLE001
+            toast = []
+        dlg = self._visible_dialog_text()
+        return " | ".join(dict.fromkeys(words + list(toast) + ([dlg] if dlg and not form else []))).strip()[:300]
+
+    def _refusal(self, words: str) -> str:
+        if self.BOOK_FULL_RX.search(words):
+            return "vivo's address book is full: it did not take another address (delete an old address on this vivo " \
+                   "account, or use another profile)"
+        if self.PIN_BAD_RX.search(words) or _PIN_REFUSED_RX.search(words):
+            return "vivo does not deliver to this PIN / does not know it"
+        return "vivo did not accept the new address"
+
+    def add_address(self, address: Dict[str, Any], saved_brief: List[str]) -> Any:
+        """Adds the chosen app address through vivo's own 'Add address' form on the confirm page: name, the full address
+        line (house + area), landmark, PIN, phone; State / City come from vivo's PIN lookup. Presses only 'Add address'
+        and the form's 'Save' (and the data-consent tick when Save stays greyed, see ADD_FIELDS). On a store refusal the
+        form is closed with its Cancel and vivo's own words are returned (STORE_REFUSED); nothing else is changed."""
+        step = "select_address"
+        a = dict(address or {})
+        pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
+        mobile = re.sub(r"\D", "", str(a.get("mobile") or ""))[-10:]
+        line = ", ".join(x for x in (" ".join(str(a.get("house") or "").split()),
+                                     " ".join(str(a.get("area") or "").split())) if x)
+        name = " ".join(str(a.get("name") or "").split())
+        keep = ("add it to the account's vivo address book first" if saved_brief else
+                "This vivo account has no saved delivery address; add the address to the account's vivo address book "
+                "first (Account Setup / vivo My Account > Addresses)")
+        if not (len(pin) == 6 and len(mobile) == 10 and line and name):
+            return self.result(step, FAILED, f"The chosen address is not on this vivo account and it lacks a name, a "
+                               f"10-digit mobile, a house line or a 6-digit PIN to add it: {keep}.",
+                               " | ".join(saved_brief)[:300], saved=saved_brief)
+        btn = self._js("return [...document.querySelectorAll('.add-address-box[role=button], .add-address-box')]"
+                       ".find(e => e.getClientRects().length) || null;")
+        if btn is None or not self._press(btn, "Add address"):
+            return self.result(step, FAILED, f"The chosen address is not saved on this vivo account and vivo's 'Add "
+                               f"address' is not on the confirm page: {keep}.", " | ".join(saved_brief)[:300],
+                               saved=saved_brief)
+        form = self._wait(self._add_form, timeout=min(self.wait_s, 8))
+        if not form:
+            return self.result(step, FAILED, f"The chosen address is not saved on this vivo account and vivo's 'Add "
+                               f"address' form did not open (no 'Please enter pincode' box): {keep}.",
+                               " | ".join(saved_brief)[:300], saved=saved_brief)
+        self.log(f"[vivo] adding the chosen address on vivo (PIN {pin}) through its 'Add address' form", "ACTION")
+        plan = [("name", name), ("address", line)]
+        if a.get("landmark") and (form.get("values") or {}).get("landmark") is not None:
+            plan.append(("landmark", " ".join(str(a["landmark"]).split())))
+        plan += [("pincode", pin), ("phone", mobile)]
+        for key, value in plan:
+            if not self._type_add(key, value):
+                words = self._store_words_now()
+                self._close_add_form()
+                return self.result(step, STORE_REFUSED if words else FAILED,
+                                   f"vivo's 'Add address' form did not take the {key} '{value}'"
+                                   + (f" ({self._refusal(words)})" if words else "") + ". Nothing was added.", words)
+            if key == "pincode":
+                # vivo fills State / City from the PIN; an unknown / undeliverable PIN shows its words instead
+                self._wait(lambda: (lambda f: f and ((f.get("values") or {}).get("state") or f.get("errors")
+                                                     or f.get("toast")))(self._add_form()), timeout=min(self.wait_s, 8))
+                form = self._add_form() or {}
+                words = self._store_words_now(form)
+                if words and not (form.get("values") or {}).get("state"):
+                    self._close_add_form()
+                    why = self._refusal(words)
+                    if why.startswith("vivo did not accept"):
+                        why = "vivo does not deliver to this PIN / does not know it"
+                    return self.result(step, STORE_REFUSED, f"{why}: PIN {pin} got no State / City from vivo's PIN "
+                                       "lookup. Nothing was added.", words, pincode=pin)
+        form = self._add_form() or {}
+        words = self._store_words_now(form)
+        if words:
+            self._close_add_form()
+            return self.result(step, STORE_REFUSED, f"{self._refusal(words)}. Nothing was added.", words)
+        if self.req.get("rehearsal"):
+            # 27 Dec 2026 (review R4-F14): a Test-only run never changes the store account: stop before the consent
+            # tick and 'Save', close the form with its Cancel and say so
+            self._close_add_form()
+            return self.result(step, FAILED, f"Test only (rehearsal finished before saving): the chosen address is "
+                               f"missing from this vivo account (PIN {pin}). vivo's 'Add address' form was filled "
+                               "and closed with its Cancel before the consent tick and 'Save', so nothing was added to "
+                               "the store account. A real order adds it there and goes on.",
+                               values=form.get("values"), rehearsal_stop=True)
+        if not form.get("save_enabled") and form.get("privacy"):
+            # 27 Dec 2026 (review R4-F10): the tick goes ONLY on the data-processing declaration, read by its words, and
+            # only once vivo's PIN lookup filled the State (a slow lookup must not leave a ticked box and a greyed Save);
+            # the checkbox itself is clicked, never the box around it or a link in it; anything else = no tick, a stop.
+            consent = self._consent_box(form)
+            if not (form.get("values") or {}).get("state"):
+                self._close_add_form()
+                return self.result(step, FAILED, f"vivo's PIN lookup filled no State for PIN {pin} yet, so its "
+                                   "data-consent declaration was not ticked. Nothing was added.", values=form.get("values"))
+            if consent.get("problem"):
+                self._close_add_form()
+                return self.result(step, FAILED, f"vivo's 'Add address' form keeps 'Save' greyed and its tick box "
+                                   f"{consent['problem']}, so nothing was ticked. Nothing was added.",
+                                   consent.get("words", ""))
+            icon = consent.get("control")
+            try:
+                icon.click()
+            except Exception:  # noqa: BLE001
+                self._js("arguments[0].dispatchEvent(new MouseEvent('click', {bubbles: true}))", icon)
+            self.log("[vivo] ticked the address form's data-consent declaration (needed to save a delivery address; "
+                     "'Use as default' left as vivo set it)", "ACTION")
+            self._wait(lambda: (self._add_form() or {}).get("save_enabled"), timeout=min(self.wait_s, 4))
+            form = self._add_form() or {}
+        if not form.get("save_enabled") or form.get("save") is None:
+            words = self._store_words_now(form)
+            self._close_add_form()
+            return self.result(step, STORE_REFUSED if words else FAILED, "vivo kept 'Save' greyed on its 'Add address' "
+                               "form" + (f" ({self._refusal(words)})" if words else " (vivo showed no message)")
+                               + ". Nothing was added.", words, values=form.get("values"))
+        state = str((form.get("values") or {}).get("state") or "")
+        if state and a.get("state") and re.sub(r"[^a-z]", "", state.lower()) != re.sub(r"[^a-z]", "", str(a["state"]).lower()):
+            self.log(f"[vivo] vivo put PIN {pin} in '{state}', the app's address says '{a['state']}'", "WARNING")
+        before = len(self.read_confirm().get("addresses") or [])
+        if not self._press(form["save"], "Save"):
+            self._close_add_form()
+            return self.result(step, FAILED, "Could not press 'Save' on vivo's 'Add address' form. Nothing was added.")
+
+        def settled():
+            f = self._add_form()
+            if f and (f.get("errors") or f.get("toast")):
+                return "error"
+            rows = self.read_confirm().get("addresses") or []
+            if any(self.address_matches(a, r) or self.same_place(a, r) for r in rows) and (not f or len(rows) > before):
+                return "saved"
+            if not f and self._visible_dialog_text():
+                return "error"
+            return None
+        got = self._wait(settled, timeout=min(self.wait_s, 10))
+        if got != "saved":
+            words = self._store_words_now()
+            self._close_add_form()
+            return self.result(step, STORE_REFUSED if words else FAILED,
+                               (f"{self._refusal(words)}" if words else "vivo did not show the new address after 'Save'")
+                               + ". Nothing was ordered.", words)
+        self.log(f"[vivo] the new address (PIN {pin}) is saved on the vivo account", "SUCCESS")
+        return self.result(step, OK, f"Added the chosen address on vivo (PIN {pin}).", added=True)
 
     def select_address(self, address: Dict[str, Any]) -> Any:
-        """Picks the saved vivo address that is the chosen delivery address (same PIN + street words) and checks vivo
-        shows it selected. Never adds, edits or deletes an address (the account's address book is set up on Account
-        Setup / by hand). No address chosen: vivo's selected saved address is kept and reported."""
+        """Picks the saved vivo address that is the chosen delivery address (same PIN + street words, or the same house
+        numbers written differently: same_place) and checks vivo shows it selected. 27 Dec 2026 (Phase B): when it is
+        not saved, it is ADDED through vivo's 'Add address' form (add_address), then selected and checked (PIN + name).
+        Never edits or deletes an address. No address chosen: vivo's selected saved address is kept and reported."""
         step = "select_address"
         info = self._on_confirm()
         if not info:
             return self.result(step, PAGE_CHANGED, "Not on vivo's order confirm page.", url=self._url())
         saved = info.get("addresses") or []
         brief = [f"{a['name']}, {a['street']}, {a['pincode']} {a['place']}".strip() for a in saved]
-        if not saved:
+        address = dict(address or {})
+        has_pin = bool(re.sub(r"\D", "", str(address.get("pincode") or "")))
+        if not saved and not has_pin:
             return self.result(step, FAILED, "This vivo account has no saved delivery address: add the address to the "
                                "account's vivo address book first (Account Setup / vivo My Account > Addresses).",
                                "Add address", saved=[])
-        address = dict(address or {})
-        if not re.sub(r"\D", "", str(address.get("pincode") or "")):
+        if not has_pin:
             cur = next((a for a in saved if a["checked"]), None)
             if cur is None:
                 return self.result(step, FAILED, "No address was chosen and vivo shows none selected.", saved=brief)
@@ -730,10 +998,27 @@ class VivoAdapter(BrandAdapter):
                                address=cur, saved=brief)
         mine = [a for a in saved if self.address_matches(address, a)]
         if not mine:
+            mine = [a for a in saved if self.same_place(address, a)]
+            if mine:
+                self.log(f"[vivo] the chosen address is already saved on vivo in other words ('{mine[0]['street']}'): "
+                         "selecting it, nothing added", "INFO")
+        added = False
+        if not mine:
             want = ", ".join(str(address.get(k)) for k in ("name", "house", "area", "pincode") if address.get(k))
-            return self.result(step, FAILED, f"None of the {len(saved)} saved address(es) on this vivo account is the "
-                               f"chosen one ({want}): add it to the account's vivo address book first.",
-                               " | ".join(brief)[:300], saved=brief)
+            r = self.add_address(address, brief)
+            if not r.ok:
+                if r.state == FAILED and saved and "address book first" in r.detail:
+                    return self.result(step, FAILED, f"None of the {len(saved)} saved address(es) on this vivo account "
+                                       f"is the chosen one ({want}); {r.detail[0].lower() + r.detail[1:]}",
+                                       r.store_words, saved=brief)
+                return r
+            added = True
+            now = self.read_confirm().get("addresses") or []
+            mine = [x for x in now if self.address_matches(address, x)] or [x for x in now if self.same_place(address, x)]
+            if not mine:
+                return self.result(step, FAILED, f"vivo saved the address but its list does not show it ({want}). "
+                                   "Nothing was ordered.")
+            brief = [f"{x['name']}, {x['street']}, {x['pincode']} {x['place']}".strip() for x in now]
         pick = next((a for a in mine if a["checked"]), mine[0])
         if not pick["checked"]:
             radio = self._js("const w=document.querySelectorAll('.address-list-box .address-item-wrapper')[arguments[0]];"
@@ -752,10 +1037,16 @@ class VivoAdapter(BrandAdapter):
             notes.append(f"name on vivo is '{chosen.get('name')}'")
         if address.get("mobile") and not digits.endswith(re.sub(r"\D", "", str(address["mobile"]))[-10:]):
             notes.append(f"phone on vivo is '{chosen.get('phone')}'")
-        return self.result(step, OK, f"Deliver to the saved address {chosen.get('name')}, {chosen.get('street')}, "
+        pin = re.sub(r"\D", "", str(address.get("pincode") or ""))
+        if added and (str(chosen.get("pincode") or "") != pin or any(n.startswith("name") for n in notes)):
+            # the page must show what was just typed (PIN + name) before the order can go on
+            return self.result(step, FAILED, f"After adding the address vivo selects '{chosen.get('name')}, "
+                               f"{chosen.get('pincode')}', not '{address.get('name')}, {pin}'. Nothing was ordered.")
+        return self.result(step, OK, ("Added and selected" if added else "Deliver to the saved address")
+                           + f" {chosen.get('name')}, {chosen.get('street')}, "
                            f"{chosen.get('pincode')} {chosen.get('place')}" + (f" ({'; '.join(notes)})" if notes else "")
                            + (f"; {len(mine)} saved addresses match, the selected one is used" if len(mine) > 1 else ""),
-                           address=chosen, saved=brief, billing_same=now.get("billing_same"), notes=notes)
+                           address=chosen, saved=brief, billing_same=now.get("billing_same"), notes=notes, added=added)
 
     def set_gst(self, gst_number: str, business_name: str = "") -> Any:
         """'Use GSTIN' on the confirm page: ticked it shows 'GSTIN *', a fixed state prefix taken from the delivery address

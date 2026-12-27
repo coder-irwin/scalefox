@@ -584,6 +584,66 @@ def cancel_today_route():
     return jsonify({"status": "started", "total": len(rows)}), 202
 
 
+_CARD_METHODS_REBUY = ("cards", "card", "credit_debit", "emi")
+
+
+def _rebuy_choice(row: dict, method: str):
+    """The original order's card (card_index found by its last 4 in today's card list, + card_last4 so /bulk/start
+    re-checks it) and address (address_id when it came from the address book, address_mode 'own' when it was the
+    profile's own saved address). A refusal text when the card or the address is no longer saved."""
+    import ast
+    import delivery_addresses
+    out: dict = {}
+    if method == "netbanking":
+        # 27 Dec 2026 (coordinator decision): the original order's bank when the row recorded one, else the bank saved
+        # in Account Setup -> Payment defaults; never a hard-coded bank
+        bank = " ".join(str(row.get("bank_name") or "").split())
+        if not bank:
+            try:
+                from accounts import setup_defaults
+                bank = " ".join(str((setup_defaults() or {}).get("netbanking_bank") or "").split())
+            except Exception:  # noqa: BLE001
+                bank = ""
+        if not bank:
+            return ("No Net Banking bank is known for this re-buy: save your bank in Account Setup -> Payment defaults "
+                    "(or re-buy from the order window). Nothing was started.")
+        out["bank_name"] = bank
+    if method in _CARD_METHODS_REBUY:
+        last4 = re.sub(r"\D", "", str(row.get("card_last4") or ""))[-4:]
+        if len(last4) != 4:
+            return "This order does not say which card paid for it, so it cannot be re-bought by card. Use the order window."
+        try:  # the same card list /bulk/start validates against (the store engine's)
+            store_key = {"Reliance Digital": "reliance"}.get(row.get("store"), str(row.get("store") or "").lower())
+            cards = ENGINES[store_key].available_cards()
+        except Exception as exc:  # noqa: BLE001
+            return f"The saved cards could not be read ({exc}); nothing was started."
+        hits = [i for i, c in enumerate(cards) if str(c.get("last4") or "")[-4:] == last4 and not c.get("test")]
+        if len(hits) != 1:
+            return (f"The card ending {last4} used for this order is not saved any more" if not hits else
+                    f"Two saved cards end in {last4}") + ", so the re-buy was not started. Use the order window."
+        out.update(card_index=hits[0], card_last4=last4)
+    raw = row.get("delivery_address")
+    address = raw
+    if isinstance(raw, str) and raw.strip().startswith("{"):
+        try:
+            address = ast.literal_eval(raw)
+        except Exception:  # noqa: BLE001
+            address = raw
+    if isinstance(address, dict) and address.get("id"):
+        if not delivery_addresses.get_for(address["id"], _current_user_for_rebuy()):
+            return (f"The delivery address of this order ({address.get('label') or address.get('pincode') or 'chosen'}) "
+                    "is no longer in the address book, so the re-buy was not started. Use the order window.")
+        out["address_id"] = str(address["id"])
+    elif isinstance(address, str) and address.strip().lower().startswith("profile's own saved address"):
+        out["address_mode"] = delivery_addresses.OWN
+    return out
+
+
+def _current_user_for_rebuy():
+    from flask import g
+    return getattr(g, "user", None)  # the same user /bulk/start resolves the address for (None outside a request)
+
+
 @app.post("/api/orders/rebuy")
 def rebuy_order_route():
     """17 Dec 2026 (owner): re-buy a cancelled order (seller cancellation) on the OTHER signed-in profiles of that store,
@@ -611,15 +671,21 @@ def rebuy_order_route():
         return jsonify({"error": f"No other signed-in {row['store']} profile to re-buy on."}), 409
     qty = max(1, int(row.get("quantity") or 1))
     method = str(row.get("payment_method") or "cod").lower()
+    # 27 Dec 2026 (edge-case review R5-F2 / R2 #6): the re-buy carries the ORIGINAL order's card and address. It used to
+    # send card_index 0 (the first card in the list - a test card, or whichever real card came first) and no address
+    # (refused whenever the address book has entries; otherwise each profile's default instead of the order's address).
+    choice = _rebuy_choice(row, method)
+    if isinstance(choice, str):
+        return jsonify({"error": choice}), 409
     body = {"product_name": row.get("product_name") or "", "product_url": row.get("product_url") or "",
             "fill_mode": True, "fallback_methods": False, "max_orders_per_profile": 1, "tries_per_profile": 2,
             # 27 Dec 2026 (public app): no auto_approve_* here, so settings.json approve_each_order decides like any
             # Buy (installed app: each re-buy order waits for Approve; developer checkout: goes on by itself as before)
             "expected_price": row.get("unit_price") or None,
-            "payment_method": method, "upi_id": "", "bank_name": "HDFC Bank" if method == "netbanking" else "",
+            "payment_method": method, "upi_id": "", "bank_name": choice.pop("bank_name", ""),
             "card_index": 0, "gst_number": row.get("gst_number") or "", "gst_business_name": "",
             "total_units": qty, "units_per_order": qty, "accounts": accounts,
-            "confirm_bulk": True, "confirm_total_units": str(qty), "pause_seconds": 5}
+            "confirm_bulk": True, "confirm_total_units": str(qty), "pause_seconds": 5, **choice}
     import urllib.request
     req = urllib.request.Request(f"http://127.0.0.1:{request.environ.get('SERVER_PORT') or 5077}/api/automation/{store_key}/bulk/start",
                                  method="POST", data=json.dumps(body).encode(),
@@ -1263,7 +1329,7 @@ def setup_signin_check_route():
 @app.get("/api/setup/status")
 def setup_status_route():
     """What the app has loaded from the client setup (tools/apply_setup.py): profiles, GST, saved cards, email.
-    Login IDs and card numbers are not returned (counts, last 4 digits and masked email only)."""
+    Login IDs, card numbers and CVVs are not returned (counts, last 4 digits, cvv_saved and masked email only)."""
     from accounts import load_accounts, setup_defaults
     from payment_systems.base_payment import load_cards
     try:
@@ -1279,7 +1345,8 @@ def setup_status_route():
             "with_login": sum(1 for r in rows if r.get("email")),
             "gst_profiles": [r["account"] for r in rows if r.get("gst_number")],
             "cards": [{"label": c.get("label", ""), "last4": c["last4"], "profiles": (c.get("saved_on") or {}).get(store, []),
-                       "full_details": not c.get("store_saved_only")}
+                       "full_details": not c.get("store_saved_only"),
+                       "cvv_saved": bool(c.get("cvv"))}  # 27 Dec 2026 (Phase B): true/false only, never the CVV
                       for c in cards if not c.get("test") and (store in (c.get("saved_on") or {}) or not c.get("store_saved_only"))],
         }
     to = os.environ.get("AUTOMATION_NOTIFICATION_EMAIL", "").strip()

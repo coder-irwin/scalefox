@@ -1,0 +1,29 @@
+<!doctype html><meta charset=utf-8><title>Final step (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: one hand-written final page per store, chosen by ?store=; ?total= sets the store's total and
+     ?qty= the quantity the store states. Only the wording the app reads is copied (Amazon 'Delivering to' / 'Order
+     Total' / 'Place your order'; Flipkart 'Deliver to:' / 'Total Amount' / 'Pay ₹'; JioOnePay 'Amount payable' /
+     'Pay ₹'; Reliance 'Delivering to' / 'Qty:' / 'Total Amount' / 'Pay Now'). Names, address and amounts are made up.
+     Every press of the final button is counted in sessionStorage 'pressed'. -->
+<body style="font-family:sans-serif"><div id=root></div>
+<script>
+const q = new URLSearchParams(location.search);
+const store = q.get('store') || 'amazon', total = Number(q.get('total') || 9999), qty = q.get('qty') || '1';
+const rs = '₹' + total.toLocaleString('en-IN');
+const addr = 'Testraj Singh<br>Second Floor, AB-12C, Samplepur Road, Testapuri<br>New Delhi, DELHI 110001';
+const pages = {
+  amazon: '<h2>Review your order</h2><div><h3>Delivering to Testraj Singh</h3><div>' + addr + '</div><a>Change</a></div>' +
+          '<div>Paying with UPI</div><div>Order Total: ' + rs + '</div>' +
+          '<span class="a-button"><button id=final style="width:200px;height:36px">Place your order</button></span>',
+  flipkart: '<div><span>Deliver to:</span> <b>Testraj Singh</b>, Second Floor, AB-12C, Samplepur Road, Testapuri, New Delhi 110001</div>' +
+            '<h3>Complete Payment</h3><div>UPI</div><div>Total Amount ' + rs + '</div>' +
+            '<button id=final style="width:200px;height:36px">Pay ' + rs + '</button>',
+  jiomart: '<h3>JioOnePay</h3><div>Amount payable ' + rs + '</div><div>UPI</div>' +
+           '<button id=final style="width:200px;height:36px">Pay ' + rs + '</button>',
+  reliance: '<h3>Order Review</h3><div><span>Delivering to</span> <b>Testraj Singh</b><p>' + addr + '</p></div>' +
+            '<div>Galaxy Example 5G</div><div>Qty: ' + qty + '</div><div>Total Amount ' + rs + '</div>' +
+            '<button id=final style="width:200px;height:36px">Pay Now</button>',
+};
+document.getElementById('root').innerHTML = pages[store];
+document.getElementById('final').addEventListener('click', () =>
+  sessionStorage.setItem('pressed', String(+(sessionStorage.getItem('pressed') || 0) + 1)));
+</script></body>

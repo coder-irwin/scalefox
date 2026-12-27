@@ -1097,7 +1097,9 @@ class VivoOrdersOnSavedConfirmPage(unittest.TestCase):
         engine, _ = self.run_order(auto_approve_pay=True)
         self.assertEqual(self.placed(), "1")
         row = rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
+        # 27 Dec 2026 (Phase B contract): the order may exist unpaid on vivo -> the Orders row says so
+        self.assertEqual(row["status"], "Unpaid on store", row)
+        self.assertIn("it closes by itself", row["details"])
         self.assertIn("payment page did not open", row["details"])
         self.assertIn("My Orders", row["details"])
 

@@ -42,6 +42,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+from . import saved_address
 from .base import (BrandAdapter, StepResult, register, OK, FINAL_STEP, NEEDS_ACCOUNT, STORE_REFUSED, PAGE_CHANGED,
                    FAILED, UNSUPPORTED)
 
@@ -912,11 +913,14 @@ class OppoAdapter(BrandAdapter):
         loc = str(item.get("location") or "")
         if len(pin) != 6 or not re.search(rf"(?<!\d){pin}(?!\d)", loc):
             return 0
-        where = norm(loc)
+        # 27 Dec 2026 (review R4-F2): the house numbers as whole words in order (delivery_addresses.matches), and each
+        # line the request names wholly present as whole words - never a substring ('Flat 1' is not 'Flat 12')
+        if not saved_address.house_matches(a, loc):
+            return 0
         score = 1
         for key in (("house", "line1"), ("area", "line2", "street")):
             words = next((str(a[k]) for k in key if a.get(k)), "")
-            if words and norm(words) in where:
+            if words and saved_address.share(words, loc) >= 1.0:
                 score += 1
             elif words:
                 return 0   # the request names this line and the saved address does not have it
@@ -927,14 +931,205 @@ class OppoAdapter(BrandAdapter):
             score += 1
         return score
 
-    def select_address(self, address: Dict[str, Any]) -> StepResult:
-        """Picks the SAVED address with the request's PIN and house / area lines (the mobile and name break ties, then
-        the one already chosen). Never edits, deletes or adds an address here: a missing address stops the run with
-        the store's words, to be added to the OPPO address book first (Account Setup)."""
+    @staticmethod
+    def same_place(item: Dict[str, Any], address: Dict[str, Any]) -> bool:
+        """27 Dec 2026 (Phase B): the chosen address already saved on OPPO in OTHER words ('Flr 2, Blk T-1' for 'Floor 2,
+        Block T-1'): same PIN and every house number of the chosen house line (a word with a digit, 'T-1' -> 't1') is a
+        word of OPPO's saved text, in the same order, and at least half of the area words are there (saved_address.same_place;
+        review R4-F2: 'Plot 5, Sector 12' is not 'Flat 12, Sector 5'). Selected instead of adding a second copy. No number
+        in the house line: never."""
+        a = dict(address or {})
+        pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
+        loc = str(item.get("location") or "")
+        if len(pin) != 6 or not re.search(rf"(?<!\d){pin}(?!\d)", loc):
+            return False
+        return saved_address.same_place(a, loc)
+
+    # --- adding a missing address on the checkout page (27 Dec 2026, Phase B) ---------------------------------------
+    # OPPO's address form (seen 23 Dec 2026 signed in, evidence analysis/signin_setup_1223/oppo/raw/: the checkout of a
+    # profile with no address shows it inline under 'Add new address'; the address book's '+ New address' / 'Add new
+    # address' opens the same form in a panel 'Add New Address'; that the checkout's '+ New address' opens it is NOT SEEN
+    # live): .address-detail with input[name] name / tel (10, '+91' prefix) / address-line1 'House Number, Street
+    # Address' / address-line2 'Apt, Suite, Building (Optional)' / postal-code (6); address-level2 (City) and
+    # address-level1 (State) are filled by OPPO from the PIN (disabled); 'Set as default' is never ticked; the form's
+    # own 'Save' button. A box OPPO refuses shows 'oe-input__error' (role=alert) under it (seen: 'Please enter your full
+    # name' on the empty inline form).
+    BOOK_FULL_RX = re.compile(r"(maximum|max\.?|at most|up to|upto|limit)\b.{0,40}\baddress|address(es)?\b.{0,40}\b"
+                              r"(limit|maximum|full|exceed)|cannot add more|can't add more|no more address", re.I)
+    PIN_BAD_RX = re.compile(r"not (deliverable|serviceable|served)|can ?not be delivered|delivery is unavailable|invalid pin|"
+                            r"incorrect pin|wrong pin|pin ?code (does not exist|not found|is not valid)|"
+                            r"enter a valid (pin|postal)", re.I)
+    _FORM_JS = r"""
+const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+const pin = [...document.querySelectorAll('.address-detail input[name="postal-code"]')].filter(vis).pop();
+if (!pin) return null;
+const root = pin.closest('.address-detail');
+const box = n => root.querySelector('input[name="' + n + '"]');
+const values = {}; for (const n of ['name', 'tel', 'address-line1', 'address-line2', 'postal-code', 'address-level2', 'address-level1'])
+  values[n] = box(n) ? box(n).value : null;
+const save = [...root.querySelectorAll('button')].find(b => vis(b) && /^\s*save\s*$/i.test(t(b))) || null;
+const errors = [...root.querySelectorAll('.oe-input__error, [role=alert], [class*=error-tip]')].filter(vis).map(t).filter(Boolean);
+const def = root.querySelector('input[type=checkbox][aria-label="Set as default"]');
+return {root, values, errors, save, save_disabled: !!save && (save.disabled || save.getAttribute('aria-disabled') === 'true'),
+        in_panel: !!pin.closest('.oe-panel, [role=dialog]'), default_ticked: !!def && def.checked};"""
+
+    def _add_form(self) -> Optional[Dict[str, Any]]:
+        try:
+            return self.js(self._FORM_JS) or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _type_add(self, name: str, value: str) -> bool:
+        form = self._add_form() or {}
+        try:
+            el = self.js("return arguments[0] ? arguments[0].querySelector('input[name=\"' + arguments[1] + '\"]') : null;",
+                         form.get("root"), name)
+        except Exception:  # noqa: BLE001 - the form was redrawn / closed
+            el = None
+        if el is None:
+            return False
+        try:
+            self.js("arguments[0].scrollIntoView({block:'center'})", el)
+            el.click()
+            el.clear()
+            el.send_keys(value)
+            self.js("arguments[0].blur()", el)
+        except Exception:  # noqa: BLE001
+            return False
+        got = str(el.get_attribute("value") or "")
+        if name in ("tel", "postal-code"):
+            return re.sub(r"\D", "", got) == re.sub(r"\D", "", value)
+        return squash(got).lower() == squash(value).lower()
+
+    def _store_words(self, form: Optional[Dict[str, Any]] = None) -> str:
+        form = form if form is not None else (self._add_form() or {})
+        words = list(form.get("errors") or [])
+        t = self.toast()
+        return " | ".join(dict.fromkeys([w for w in words + ([t] if t else []) if w]))[:300]
+
+    def _refusal(self, words: str) -> str:
+        if self.BOOK_FULL_RX.search(words):
+            return ("OPPO's address book is full: it did not take another address (delete an old address on this OPPO "
+                    "account, or use another profile)")
+        if self.PIN_BAD_RX.search(words):
+            return "OPPO does not deliver to this PIN / does not know it"
+        return "OPPO did not accept the new address"
+
+    def _close_add_panel(self) -> None:
+        """A panel form is closed with its own close (X); the inline form (no saved address) is left as it is."""
+        try:
+            self.js(r"""const p = [...document.querySelectorAll('.oe-panel')].find(e => e.getClientRects().length);
+                const x = p && p.querySelector('.oe-panel__header [aria-label=Close]'); if (x) x.click();""")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def add_address(self, address: Dict[str, Any], keep: str) -> StepResult:
+        """Adds the chosen app address through OPPO's own address form on the checkout: the inline 'Add new address'
+        form (no saved address) or the one '+ New address' opens. Types name / mobile / line 1 (house) / line 2 (area,
+        landmark) / PIN; OPPO fills City and State from the PIN. Presses only '+ New address' and the form's 'Save'.
+        A refusal returns OPPO's own words (STORE_REFUSED) and closes a panel form; `keep` is the old stop advice used
+        when the form cannot be found at all."""
         step = "select_address"
         a = dict(address or {})
         pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
-        if len(pin) != 6:
+        mobile = re.sub(r"\D", "", str(a.get("mobile") or ""))[-10:]
+        name = squash(str(a.get("name") or ""))
+        line1 = squash(str(a.get("house") or ""))
+        line2 = ", ".join(x for x in (squash(str(a.get("area") or "")), squash(str(a.get("landmark") or ""))) if x)
+        if not (len(mobile) == 10 and name and line1):
+            return self.result(step, FAILED, f"the chosen address lacks a name, a 10-digit mobile or a house line to add "
+                               f"it on OPPO: {keep}")
+        form = self._add_form()
+        if not form:
+            btn = next((b for b in self.d.find_elements("css selector", ".shipping-address button.add-new-address, "
+                                                         ".shipping-address .oe-empty-btn") if b.is_displayed()), None)
+            if btn is None:
+                return self.result(step, FAILED, f"OPPO's '+ New address' is not on the checkout: {keep}")
+            self.press(btn)
+            form = self.wait_for(self._add_form, timeout=min(self.wait_s, 8))
+            if not form:
+                return self.result(step, FAILED, f"OPPO's address form did not open after '+ New address': {keep}")
+        self.log(f"[{self.name}] adding the chosen address on OPPO (PIN {pin}) through its address form", "ACTION")
+        plan = [("name", name), ("tel", mobile), ("address-line1", line1)]
+        if line2:
+            plan.append(("address-line2", line2))
+        plan.append(("postal-code", pin))
+        for field, value in plan:
+            if not self._type_add(field, value):
+                words = self._store_words()
+                self._close_add_panel()
+                return self.result(step, STORE_REFUSED if words else FAILED, f"OPPO's address form did not take the "
+                                   f"{field} '{value}'" + (f" ({self._refusal(words)})" if words else "")
+                                   + ". Nothing was added", store_words=words)
+        # OPPO looks the PIN up: City / State filled, or its words under the PIN box
+        self.wait_for(lambda: (lambda f: f and ((f.get("values") or {}).get("address-level2") is None
+                                                or (f.get("values") or {}).get("address-level2") or f.get("errors")
+                                                or self.toast()))(self._add_form()), timeout=min(self.wait_s, 8))
+        form = self._add_form() or {}
+        words = self._store_words(form)
+        if words:
+            self._close_add_panel()
+            why = self._refusal(words)
+            if not (form.get("values") or {}).get("address-level2") and why.startswith("OPPO did not accept"):
+                why = "OPPO does not deliver to this PIN / does not know it"
+            return self.result(step, STORE_REFUSED, f"{why} (PIN {pin}"
+                               + ("" if (form.get("values") or {}).get("address-level2") else ": no City from OPPO's "
+                                  "PIN lookup") + "). Nothing was added", store_words=words, values=form.get("values"))
+        if (form.get("values") or {}).get("address-level2") is None or form.get("save") is None:
+            self._close_add_panel()
+            return self.result(step, FAILED, f"OPPO's address form has no City box / 'Save' button (the form is not the "
+                               f"one seen on 23 Dec 2026): {keep}")
+        if not (form.get("values") or {}).get("address-level2"):
+            self._close_add_panel()
+            return self.result(step, STORE_REFUSED, f"OPPO filled no City for PIN {pin} (it does not know / deliver to "
+                               "it). Nothing was added", store_words=f"PIN {pin}: no City")
+        if form.get("save") is None or form.get("save_disabled"):
+            self._close_add_panel()
+            return self.result(step, FAILED, "OPPO's address form shows no enabled 'Save'. Nothing was added")
+        if self.req.get("rehearsal"):
+            # 27 Dec 2026 (review R4-F14): a Test-only run never changes the store account: stop before 'Save'
+            self._close_add_panel()
+            return self.result(step, FAILED, f"Test only (rehearsal finished before saving): the chosen address is "
+                               f"missing from this OPPO account (PIN {pin}). OPPO's address form was filled and "
+                               "left without pressing 'Save', so nothing was added to the store account. A real order "
+                               "adds it there and goes on",
+                               values=form.get("values"), rehearsal_stop=True)
+        if form.get("default_ticked"):
+            self.log(f"[{self.name}] OPPO's 'Set as default' was already ticked by OPPO; left as it is", "INFO")
+        before = len(self.checkout().get("addresses") or [])
+        self.press(form["save"])
+
+        def settled():
+            c = self.checkout()
+            rows = c.get("addresses") or []
+            if len(rows) > before and any(self.address_matches(i, a) or self.same_place(i, a) for i in rows):
+                return "saved"
+            f = self._add_form()
+            if (f and f.get("errors")) or c.get("toast"):
+                return "error"
+            return None
+        got = self.wait_for(settled, timeout=min(self.wait_s, 10))
+        if got != "saved":
+            words = self._store_words()
+            self._close_add_panel()
+            return self.result(step, STORE_REFUSED if words else FAILED,
+                               (self._refusal(words) if words else "OPPO did not list the new address after 'Save'")
+                               + ". Nothing was ordered", store_words=words)
+        self.log(f"[{self.name}] the new address (PIN {pin}) is saved on the OPPO account", "SUCCESS")
+        return self.result(step, OK, f"added the chosen address on OPPO (PIN {pin})", added=True)
+
+    def select_address(self, address: Dict[str, Any]) -> StepResult:
+        """Picks the SAVED address with the request's PIN and house / area lines (the mobile and name break ties, then
+        the one already chosen), or the same house numbers written differently (same_place). 27 Dec 2026 (Phase B):
+        a missing address is ADDED through OPPO's address form (add_address), then chosen and checked (PIN + name).
+        Never edits or deletes an address. No address at all ({}: "each profile's own saved address"): OPPO's chosen
+        saved address is kept and reported (27 Dec 2026, review R4-F8; was always FAILED 'no 6-digit pincode')."""
+        step = "select_address"
+        a = dict(address or {})
+        pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
+        own = not any(str(v or "").strip() for v in a.values())   # "each profile's own saved address": no address sent
+        if len(pin) != 6 and not own:
             return self.result(step, FAILED, "the delivery address has no 6-digit pincode")
         if not self.on_checkout():
             return self.result(step, PAGE_CHANGED, "not on OPPO's checkout page", url=self.d.current_url)
@@ -942,17 +1137,64 @@ class OppoAdapter(BrandAdapter):
         if not c:
             return self.result(step, PAGE_CHANGED, "no address section on the checkout page")
         saved = c.get("addresses") or []
+        if own:
+            # 27 Dec 2026 (review R4-F8): the profile's own saved address = the one OPPO has chosen on its checkout (as
+            # vivo / Mi keep theirs). Nothing is added, pressed or edited; no chosen saved address = a clear stop.
+            act = next((i for i in saved if i.get("active")), None)
+            if act is None:
+                return self.result(step, FAILED, "the order uses this profile's own saved OPPO address, but OPPO's "
+                                   + ("checkout shows no saved address: add one to the account's OPPO address book "
+                                      "first (Account Setup / OPPO My Account > Addresses)" if not saved else
+                                      f"checkout has none of its {len(saved)} saved address(es) chosen: choose one on the "
+                                      "account's OPPO checkout first") + ". Nothing was ordered",
+                                   store_words="Add new address" if not saved else "",
+                                   saved=[i.get("location") for i in saved])
+            words = " | ".join(x for x in (c.get("toast") or "", " | ".join(c.get("errors") or [])) if x)
+            if words:
+                return self.result(step, STORE_REFUSED, "OPPO shows a message on its checkout", store_words=words)
+            return self.result(step, OK, f"no address chosen: OPPO's chosen saved address is used: {act.get('name')}, "
+                               f"{act.get('location')}", address=act.get("location"), name=act.get("name"),
+                               tel=act.get("tel"), default=act.get("is_default"), shipping=c.get("shipping", ""),
+                               added=False, own=True, saved=[i.get("location") for i in saved])
+        added = False
         if not saved:
-            return self.result(step, FAILED, f"this OPPO account has no saved address (the checkout shows its 'Add new "
-                               f"address' form): add the {pin} address to the account's OPPO address book first",
-                               store_words="Add new address")
+            keep = (f"this OPPO account has no saved address (the checkout shows its 'Add new address' form): add the "
+                    f"{pin} address to the account's OPPO address book first")
+            r = self.add_address(a, keep)
+            if not r.ok:
+                if r.state == FAILED and "address book first" not in r.detail and not r.data.get("rehearsal_stop"):
+                    return self.result(step, FAILED, f"{r.detail}; {keep}", store_words=r.store_words or "Add new address")
+                return r
+            added = True
+            saved = self.checkout().get("addresses") or []
         scored = sorted(((self.address_matches(i, a), i) for i in saved), key=lambda x: (-x[0], not x[1]["active"]))
-        best_score, pick = scored[0]
+        best_score, pick = scored[0] if scored else (0, {})
         if best_score == 0:
+            dup = next((i for i in sorted(saved, key=lambda x: not x["active"]) if self.same_place(i, a)), None)
+            if dup is not None:
+                self.log(f"[{self.name}] the chosen address is already saved on OPPO in other words "
+                         f"('{dup.get('location')}'): selecting it, nothing added", "INFO")
+                best_score, pick = 1, dup
+        if best_score == 0 and not added:
             pins = sorted({m for i in saved for m in re.findall(r"(?<!\d)\d{6}(?!\d)", i.get("location") or "")})
-            return self.result(step, FAILED, f"none of the {len(saved)} saved OPPO address(es) is {pin} / "
-                               f"'{a.get('house') or ''}' (saved PINs: {', '.join(pins) or 'none'}): add it to the OPPO "
-                               "address book first", saved=[i.get("location") for i in saved])
+            keep = (f"none of the {len(saved)} saved OPPO address(es) is {pin} / '{a.get('house') or ''}' (saved PINs: "
+                    f"{', '.join(pins) or 'none'}): add it to the OPPO address book first")
+            r = self.add_address(a, keep)
+            if not r.ok:
+                if r.state == FAILED and "address book first" not in r.detail and not r.data.get("rehearsal_stop"):
+                    return self.result(step, FAILED, f"{r.detail}; {keep}", store_words=r.store_words,
+                                       saved=[i.get("location") for i in saved])
+                return r
+            added = True
+            saved = self.checkout().get("addresses") or []
+            scored = sorted(((self.address_matches(i, a), i) for i in saved), key=lambda x: (-x[0], not x[1]["active"]))
+            best_score, pick = scored[0] if scored else (0, {})
+            if best_score == 0:
+                dup = next((i for i in saved if self.same_place(i, a)), None)
+                best_score, pick = (1, dup) if dup is not None else (0, {})
+        if best_score == 0:
+            return self.result(step, FAILED, f"OPPO saved the address but its checkout does not list {pin} / "
+                               f"'{a.get('house') or ''}'. Nothing was ordered", saved=[i.get("location") for i in saved])
         if not pick["active"]:
             # NOT SEEN LIVE (every profile had one address): the card's select button (aria-pressed) chooses it
             btns = self.d.find_elements("css selector", ".shipping-address .address-list-item .select-action")
@@ -971,9 +1213,17 @@ class OppoAdapter(BrandAdapter):
         words = " | ".join(x for x in (c.get("toast") or "", " | ".join(c.get("errors") or [])) if x)
         if words:
             return self.result(step, STORE_REFUSED, "OPPO shows a message after choosing the address", store_words=words)
-        return self.result(step, OK, f"saved address chosen: {pick['name']}, {pick['location']}",
+        if added:
+            # the checkout must now show what was just typed: the active card with the PIN and the name
+            act = next((i for i in c.get("addresses") or [] if i.get("active")), {})
+            if not (re.search(rf"(?<!\d){pin}(?!\d)", act.get("location") or "")
+                    and norm(act.get("name")) == norm(a.get("name"))):
+                return self.result(step, FAILED, f"after adding the address OPPO's checkout shows '{act.get('name')}, "
+                                   f"{act.get('location')}', not '{a.get('name')}, {pin}'. Nothing was ordered")
+        return self.result(step, OK, ("added and chosen" if added else "saved address chosen")
+                           + f": {pick['name']}, {pick['location']}",
                            address=pick["location"], name=pick["name"], tel=pick["tel"], default=pick["is_default"],
-                           shipping=c.get("shipping", ""))
+                           shipping=c.get("shipping", ""), added=added)
 
     def set_gst(self, gst_number: str, business_name: str = "") -> StepResult:
         """Types the GSTIN in the checkout's 'GSTIN' box (input[name=gstin], 15 characters) and reads OPPO's words under

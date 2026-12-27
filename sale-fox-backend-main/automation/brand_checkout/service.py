@@ -133,7 +133,10 @@ def start_test(store: str, account: int, product_url: str, *, product_name: str 
                 driver.set_page_load_timeout(45)
             except Exception:  # noqa: BLE001
                 pass
-            adapter = adapter_cls(driver, engine.log, {"account": account, "product_url": product_url})
+            # 27 Dec 2026 (FC): a Test-only run never saves a new address on the real store (vivo / OPPO / Mi adapters read
+            # req["rehearsal"]); only a run allowed to place the order (place_order) may
+            adapter = adapter_cls(driver, engine.log, {"account": account, "product_url": product_url,
+                                                       "rehearsal": not place_order})
             # signed in or not is decided by the store's own sign-in check on this profile (base.run_checkout)
             wanted = variant or for_store(store, variant_from_title(product_name))  # the search's listing names it
             result = base.run_checkout(adapter, product_url, variant=wanted, pincode=pincode, quantity=quantity,

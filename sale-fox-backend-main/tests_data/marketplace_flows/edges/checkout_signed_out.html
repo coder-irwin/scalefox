@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><title>Checkout - sign in (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: the sign-in wall a signed-out profile meets on a checkout page (?store=): Flipkart's checkout
+     'Login or Signup' step, JioMart's and Reliance Digital's login panel with a mobile-number box. Wording made up in
+     the stores' style; no address, no payment option. Pressing a control sets sessionStorage 'pressed'. -->
+<body style="font-family:sans-serif"><div id=root></div>
+<script>
+const store = new URLSearchParams(location.search).get('store') || 'flipkart';
+const box = '<input type=tel placeholder="Enter Mobile number" maxlength=10 style="width:260px;height:30px">';
+const pages = {
+  flipkart: '<div>1 LOGIN OR SIGNUP</div><div>Enter Email/Mobile number</div>' + box +
+            '<button style="width:140px;height:36px">CONTINUE</button>',
+  jiomart: '<h2>Sign in to continue</h2><div>Please enter your mobile number</div>' + box + '<button style="width:140px;height:36px">Continue</button>',
+  reliance: '<h2>Login</h2><div>Login using your mobile number to continue to checkout</div>' + box +
+            '<button style="width:140px;height:36px">Send OTP</button>',
+};
+document.getElementById('root').innerHTML = pages[store];
+document.querySelectorAll('button').forEach(b => b.addEventListener('click', () => sessionStorage.setItem('pressed', '1')));
+</script></body>

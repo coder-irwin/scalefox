@@ -1,6 +1,7 @@
 """16 Dec 2026 18:27 (Flow 1, Flipkart profile 4): the final step was reached but not confirmed; the batch stopped and
 the engine stayed 'awaiting_confirmation' (a later cancel was refused). The app must read My Orders itself: a NEW order
--> confirmed; the newest order already known -> not placed; unreadable store -> a person. Nothing is contacted."""
+-> confirmed; anything else (newest order already known, nothing listed, unreadable store) -> a person (27 Dec 2026,
+review fix R1-4: never 'not placed' by itself). Nothing is contacted."""
 import sys, threading, unittest
 from unittest import mock
 from pathlib import Path
@@ -45,13 +46,16 @@ class VerifyUnconfirmedTests(unittest.TestCase):
             self.assertEqual(bulk_runner.verify_unconfirmed(_Engine(d), REQ), ("confirmed", "OD339428999999999900"))
         self.assertEqual((d.tabs, d.closed, d.back), (["tab"], 1, ["main"]))  # read in a second tab, QR/checkout tab kept
 
-    def test_only_an_already_known_order_means_not_placed(self):
+    def test_an_already_known_or_missing_order_is_held_not_called_not_placed(self):
+        # 27 Dec 2026 (review fix R1-4, fixer FB): this used to assert ('not_placed', ''), and fill mode then ordered
+        # AGAIN. A known newest order may be the previous order of the same item, and None also means "not listed yet"
+        # or "the page could not be read" (the readers swallow their errors): neither proves nothing was placed.
         with mock.patch("payment_systems.get_payment_system", return_value=_Sys("OD339428097118344100")), \
                 mock.patch("order_log.read_orders", return_value=KNOWN):
-            self.assertEqual(bulk_runner.verify_unconfirmed(_Engine(_Driver()), REQ), ("not_placed", ""))
+            self.assertEqual(bulk_runner.verify_unconfirmed(_Engine(_Driver()), REQ), ("unknown", ""))
         with mock.patch("payment_systems.get_payment_system", return_value=_Sys(None)), \
                 mock.patch("order_log.read_orders", return_value=KNOWN):
-            self.assertEqual(bulk_runner.verify_unconfirmed(_Engine(_Driver()), REQ), ("not_placed", ""))
+            self.assertEqual(bulk_runner.verify_unconfirmed(_Engine(_Driver()), REQ), ("unknown", ""))
 
     def test_unreadable_store_still_asks_a_person(self):
         self.assertEqual(bulk_runner.verify_unconfirmed(_Engine(None), REQ), ("unknown", ""))

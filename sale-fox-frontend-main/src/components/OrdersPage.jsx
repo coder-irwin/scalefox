@@ -58,6 +58,8 @@ const STATUS_CLASS = {
   "Cancel not confirmed": "bad",
   "COD not available": "wait",
   "Card check passed": "ok",
+  // 27 Dec 2026 (Phase B): vivo / OPPO / Mi created the order, the payment failed; the store closes it by itself
+  "Unpaid on store": "wait",
 };
 
 const PAGE_SIZE = 50;
@@ -375,6 +377,10 @@ export default function OrdersPage() {
                     {c.key === "status" ? (
                       <span>
                         <span className={`order-status ${STATUS_CLASS[o.status] || "muted"}`}>{o.status || "—"}</span>
+                        {o.status === "Unpaid on store" ? (
+                          <><br /><small className="money-state" data-testid="unpaid-store-order">
+                            Unpaid order left on {o.store}; it closes by itself.</small></>
+                        ) : null}
                         {moneyLabel(o.money_state) && moneyLabel(o.money_state) !== o.status
                           ? <><br /><small className={`money-state money-${o.money_state}`}>{moneyLabel(o.money_state)}</small></> : null}
                         {isTestRun(o) ? <><br /><small className="money-state">test run</small></> : null}
@@ -516,6 +522,10 @@ export default function OrdersPage() {
                       ) : o.next_action && !isTestRun(o) ? <small className="next-action">{o.next_action}</small> : "—"
                     ) : c.key === "unit_price" || c.key === "total_amount" ? (
                       money(o[c.key])
+                    ) : c.key === "payment_method" ? (
+                      // 27 Dec 2026 (Phase B): the card each order used (last 4 only)
+                      <span>{o.payment_method || "—"}{/^\d{4}$/.test(String(o.card_last4 || ""))
+                        ? <><br /><small data-testid="order-card">card •••• {o.card_last4}</small></> : null}</span>
                     ) : c.key === "product_name" && o.product_url ? (
                       <a href={o.product_url} target="_blank" rel="noopener noreferrer">{o.product_name}</a>
                     ) : (

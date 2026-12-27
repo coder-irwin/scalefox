@@ -1,0 +1,57 @@
+<!doctype html><meta charset=utf-8><title>Order review (synthetic replica)</title>
+<!-- HAND-WRITTEN SYNTHETIC REPLICA (27 Dec 2026): only the wordings that unified_automation._reliance_use_delivery_pincode /
+     _reliance_add_address look for ('Delivering to', 'Change', an address card holding the PIN, 'Deliver Here',
+     'Add New Address', a form with pincode / house / name / mobile fields, 'Save Address', 'Pay Now'); every name,
+     number and address is made up. ?s=<scenario> picks the account's saved addresses and the store's answer. -->
+<body style="font-family:sans-serif"><header>Order review</header>
+<div id=review>
+  <div class=addr style="width:700px"><div><span>Delivering to</span> <b id=dname></b> <a id=chg style="display:inline-block;width:60px" onclick="openList()">Change</a></div>
+    <p id=dtext></p></div>
+  <div id=list style="display:none;width:700px"></div>
+  <div id=formbox></div>
+  <div>My Bag (1 Item)</div><button style="width:200px;height:40px">Pay Now</button>
+</div>
+<script>
+const S = new URLSearchParams(location.search).get('s') || 'saved';
+const OTHER = {name: 'Example Person', text: 'Flat 7, Demo Residency, Sample Nagar, Mumbai, Maharashtra, 400001'};
+const SAMEPIN = {name: 'Example Person', text: 'Flat 9, Other Tower, Testapuri, New Delhi, Delhi, 110001'};
+const CHOSEN = {name: 'Testraj Singh', text: 'Second Floor, AB-12C, Samplepur Road, Testapuri, New Delhi, Delhi, 110001'};
+const FORMATTED = {name: 'TESTRAJ SINGH', text: '2nd flr ab 12-c samplepur rd testapuri new delhi 110001'};
+const BOOKS = {saved: [OTHER, CHOSEN], samepin: [SAMEPIN, CHOSEN], missing: [OTHER], formatted: [OTHER, FORMATTED],
+               invalid: [OTHER], unserviceable: [OTHER], full: [OTHER]};
+const ANSWERS = {invalid: 'Please enter a valid mobile number',
+                 unserviceable: 'Sorry! We do not deliver to this pincode yet.',
+                 full: 'Maximum 10 addresses can be saved. Delete an address to add a new one.'};
+window.book = BOOKS[S].slice(); window.added = []; let current = book[0], chosen = -1;
+const $ = id => document.getElementById(id);
+function show() { $('dname').innerText = current.name; $('dtext').innerText = current.text; }
+function openList() {
+  $('list').innerHTML = '<h4>Select delivery address</h4>' + book.map((a, i) =>
+    '<label class=card style="display:block;margin:4px 0" onclick="chosen=' + i + '"><b>' + a.name + '</b><br>' + a.text + '</label>').join('') +
+    '<button style="width:160px;height:30px" onclick="deliverHere()">Deliver Here</button> ' +
+    '<button style="width:200px;height:30px" onclick="openForm()">Add New Address</button>';
+  $('list').style.display = 'block'; }
+function deliverHere() { if (chosen < 0) return; current = book[chosen]; $('list').style.display = 'none'; show(); }
+function openForm() {
+  $('list').style.display = 'none';
+  $('formbox').innerHTML = '<form id=f onsubmit="return false">' +
+    '<label for=n>Full Name</label><input id=n name=fullName style="width:200px;height:30px">' +
+    '<label>Mobile Number <input name=mobile type=tel style="width:200px;height:30px"></label>' +
+    '<input name=pincode placeholder="Pincode" maxlength=6 style="width:200px;height:30px" oninput="if(this.value.length===6)document.querySelector(\'[name=city]\').value=\'New Delhi\'">' +
+    '<input name=house placeholder="House No., Building Name" style="width:200px;height:30px">' +
+    '<input name=area placeholder="Road name, Area, Colony" style="width:200px;height:30px">' +
+    '<input name=landmark placeholder="Landmark (optional)" style="width:200px;height:30px">' +
+    '<input name=city placeholder="City" style="width:200px;height:30px">' +
+    '<select name=state style="width:200px;height:30px"><option value="">State</option><option value=MH>Maharashtra</option><option value=DL>Delhi</option></select>' +
+    '<p>Address type</p><label><input type=radio name=t value=home> Home</label><label><input type=radio name=t value=work> Work</label>' +
+    '<p id=err style="color:#b00"></p><button type=button style="width:160px;height:36px" onclick="save()">Save Address</button></form>'; }
+const v = n => document.querySelector('[name=' + n + ']').value;
+function save() {
+  if (ANSWERS[S]) { $('err').innerText = ANSWERS[S]; return; }
+  const s = {name: v('fullName'), mobile: v('mobile'), pincode: v('pincode'), house: v('house'), area: v('area'),
+             landmark: v('landmark'), city: v('city'), state: document.querySelector('[name=state]').selectedOptions[0].text};
+  window.added.push(s);
+  const a = {name: s.name, text: [s.house, s.area, s.landmark, s.city, s.state, s.pincode].filter(Boolean).join(', ')};
+  book.push(a); current = a; $('formbox').innerHTML = ''; show(); }
+show();
+</script></body>

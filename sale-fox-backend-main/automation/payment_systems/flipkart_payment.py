@@ -17,9 +17,11 @@ from typing import Dict, Any, Optional
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
-from .base_payment import (select_all_key, card_form_visible, BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
+from .base_payment import (cod_is_selected, note_final_press, card_form_visible, BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
                            cvv_length_anywhere, get_configured_card, stop_if_card_check, wait_for_person_cvv,
-                           PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, decline_save_card_prompt, save_card_prompt_visible)
+                           PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, decline_save_card_prompt, save_card_prompt_visible,
+                           CARD_REFUSAL_PATTERN, CARD_REFUSAL_RE, CARD_REFUSAL_SENTENCE_JS, card_form_message,
+                           select_all_key, split_expiry, untick_save_card_boxes)
 
 logger = logging.getLogger("FlipkartPaymentSystem")
 
@@ -40,11 +42,23 @@ class FlipkartPaymentSystem(BasePaymentSystem):
         except Exception:  # noqa: BLE001
             return ""
 
+    # 27 Dec 2026 (H4 replica proof): the sign-in wall on the way to the payment page. bulk_fill.SIGNED_OUT reads
+    # 'not signed in' (the profile is skipped, not retried).
+    SIGNED_OUT_MESSAGE = ("Flipkart is not signed in on this profile (its sign-in form is showing). Nothing was ordered; "
+                          "sign in once and try again.")
+
+    @staticmethod
+    def _hidden_window(engine) -> bool:
+        import os
+        return (os.environ.get("AUTOMATION_BROWSER_MODE", "").lower() == "background"
+                and not getattr(engine, "show_browser", False))
+
     def ensure_checkout_payment_page(self, driver, engine, timeout: int = 45) -> None:
         """Move from the post-Buy-Now checkout screens onto Flipkart payment options."""
         engine.log("Continuing Flipkart checkout to the payment page...", "ACTION")
         deadline = time.time() + timeout
         last_action = ""
+        login_seen = False
         while time.time() < deadline:
             engine.raise_if_cancelled()
             try:
@@ -55,6 +69,11 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                 engine.log("Flipkart payment options are on screen.", "SUCCESS")
                 return
             if self._login_is_blocking(driver):
+                # a hidden window: nobody can sign in, so waiting 45 s helped no one; a visible one: the person may
+                # sign in now, and the timeout below then says why it stopped
+                if self._hidden_window(engine):
+                    raise RuntimeError(self.SIGNED_OUT_MESSAGE)
+                login_seen = True
                 time.sleep(1.2)
                 continue
             # 17 Dec 2026 01:13 (bug #39, profile 3, Vivo T4 Lite): the order summary marked the item 'Out Of Stock' for
@@ -73,6 +92,8 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                 engine.log(f"Advanced Flipkart checkout with '{action}'.", "ACTION")
                 last_action = action
             time.sleep(1.2)
+        if login_seen and self._login_is_blocking(driver):
+            raise RuntimeError(self.SIGNED_OUT_MESSAGE)
         raise RuntimeError("Flipkart did not reach the payment page after Buy Now.")
 
     def process_payment(
@@ -121,19 +142,36 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                         headline="Cash on Delivery needs an online advance on this profile"))
                 raise RuntimeError("Flipkart did not show a usable Cash on Delivery option (no Place Order button "
                                    "after selecting it). Nothing was ordered.")
+            # 27 Dec 2026 (edge-case review R1-5 / B13, P0): 'Place Order' on screen proved nothing by itself: a gift card
+            # / SuperCoins covering the total also shows 'Place Order', and a COD click that missed then submitted that
+            # other method. COD must read back as the chosen option (a checked COD radio, or the Place Order button
+            # inside the Cash on Delivery row itself) before Place Order is pressed.
+            if not self._cod_chosen(driver):
+                raise RuntimeError("Flipkart did not select Cash on Delivery after it was clicked (the Place Order button "
+                                   "on screen is not in the Cash on Delivery row), so Place Order was not pressed. Cash "
+                                   "on Delivery was not selected. Nothing was ordered.")
             engine.log("Cash on Delivery selected. Waiting for the COD payment action...", "SUCCESS")
             time.sleep(1.5)
 
+            # 27 Dec 2026 (coordinator decision on review R1-B7): Place Order is pressed again ONLY when the first press
+            # provably changed nothing (same address, same button, the same page text, no confirm dialog / captcha /
+            # thanks / prompt / OTP); a press that led anywhere is never repeated. At most 2 presses in all.
             place_order_clicked = False
             place_clicks = 0
             last_click = 0.0
+            last_press = None  # (page state before the press, the button pressed)
             for _attempt in range(10):
                 engine.raise_if_cancelled()
                 if place_clicks >= 2:
                     break
+                if place_clicks == 1 and not self._did_not_move(driver, *last_press):
+                    break
+                before = (self._page_state(driver), self._top_place_order(driver))
                 if self._click_cod_confirm(driver):
+                    note_final_press(engine, "Place Order")
                     place_clicks += 1
                     last_click = time.time()
+                    last_press = before
                     engine.log(f"Clicked the yellow Place Order button (click {place_clicks} of max 2).", "SUCCESS")
                     place_order_clicked = True
                     # Give Flipkart time to react (COD confirm dialog, captcha or success page) before any retry.
@@ -144,7 +182,12 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                             break
                     if not self._place_order_visible(driver) or self._cod_confirm_dialog_visible(driver):
                         break
-                    engine.log("Place Order is still on screen after 5 s. Clicking it once more.", "ACTION")
+                    if not self._did_not_move(driver, *last_press):
+                        engine.log("Place Order is still on screen, but the page changed after the press: it is not "
+                                   "pressed again.", "INFO")
+                        break
+                    engine.log("Place Order is still on screen and nothing on the page changed after 5 s: pressing it "
+                               "once more.", "ACTION")
                 time.sleep(0.8)
             if not place_order_clicked:
                 raise RuntimeError("Cash on Delivery is open, but the Place Order button was not clicked.")
@@ -153,19 +196,27 @@ class FlipkartPaymentSystem(BasePaymentSystem):
             order_confirmed = False
             confirmed_id = None
             deadline = time.time() + 45
-
+            dialog_clicks, last_dialog, captcha_confirms = 0, None, 0
             while time.time() < deadline:
                 engine.raise_if_cancelled()
                 time.sleep(1.0)
                 if self._cod_confirm_dialog_visible(driver):
-                    if self._click_visible_label(driver, "confirm order"):
-                        engine.log("Clicked Confirm order on the Cash on Delivery dialog.", "SUCCESS")
+                    # the dialog's 'Confirm order' places the order: once, again only if that press changed nothing
+                    if dialog_clicks == 0 or (dialog_clicks == 1 and self._did_not_move(driver, *last_dialog)):
+                        before = (self._page_state(driver), self._labeled_button(driver, "confirm order"))
+                        if self._click_visible_label(driver, "confirm order"):
+                            note_final_press(engine, "Confirm order")
+                            dialog_clicks += 1
+                            last_dialog = before
+                            engine.log("Clicked Confirm order on the Cash on Delivery dialog.", "SUCCESS")
                     continue
-                if self._place_order_visible(driver) and place_clicks < 3 and time.time() - last_click > 6:
+                if (self._place_order_visible(driver) and place_clicks == 1 and time.time() - last_click > 6
+                        and last_press and self._did_not_move(driver, *last_press)):
                     if self._click_cod_confirm(driver):
                         place_clicks += 1
                         last_click = time.time()
-                        engine.log(f"Clicked the yellow Place Order button (click {place_clicks} of max 3).", "SUCCESS")
+                        engine.log(f"Clicked the yellow Place Order button again (click {place_clicks} of max 2): "
+                                   "nothing had changed after the first press.", "SUCCESS")
                     continue
                 # Check if Flipkart requires 3-digit Captcha
                 captcha_inputs = driver.find_elements(By.XPATH, "//input[@id='captcha' or contains(@placeholder, 'characters') or contains(@class, '_16q7du') or contains(@class, 'captcha')]")
@@ -178,9 +229,12 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                     while any(ci.is_displayed() for ci in driver.find_elements(By.XPATH, "//input[@id='captcha' or contains(@placeholder, 'characters') or contains(@class, '_16q7du') or contains(@class, 'captcha')]")) and time.time() < deadline:
                         time.sleep(1.0)
                     # Click Confirm Order after captcha
+                    # (once per run: a second captcha means the first press was answered; the person confirms that one)
                     for cb in driver.find_elements(By.XPATH, "//button[contains(., 'CONFIRM ORDER') or contains(., 'Confirm Order') or contains(., 'SUBMIT')]"):
-                        if cb.is_displayed():
+                        if cb.is_displayed() and captcha_confirms == 0:
                             self.click_element_hard(driver, cb)
+                            note_final_press(engine, "Confirm order (captcha)")
+                            captcha_confirms += 1
                             time.sleep(2)
                             break
 
@@ -289,6 +343,7 @@ class FlipkartPaymentSystem(BasePaymentSystem):
             if not pay:
                 raise RuntimeError(f"Flipkart showed no 'Pay' button for {label}. Nothing was paid.")
             self.click_element_hard(driver, pay[0])  # held by the approval pause; continues only after approval
+            note_final_press(engine, f"Pay ({label})")
             time.sleep(4)
             with engine.lock:
                 engine.state["status"] = "awaiting_upi_qr" if is_upi else "awaiting_bank"
@@ -442,10 +497,25 @@ class FlipkartPaymentSystem(BasePaymentSystem):
             raise RuntimeError(
                 "Flipkart is still showing 'Secure your card'. Maybe later was not clicked, so Pay was not submitted."
             )
-        if not self._click_pay(driver) or self._card_security_popup_visible(driver):
+        # 27 Dec 2026 (owner rule): a pre-ticked 'save this card' box inside the form is unticked (read back) before Pay
+        untick_save_card_boxes(driver, "Flipkart", engine)
+        first_pay = self._click_pay(driver)
+        if first_pay:
+            note_final_press(engine, "Pay")
+            if self._card_security_popup_visible(driver):
+                # 27 Dec 2026 (coordinator decision on review R1): 'Secure your card' after our Pay IS Flipkart's answer
+                # to it (17 Dec live: 'Maybe later' itself went on to the bank). It is declined, and Pay is never pressed
+                # a second time: the page did move on, so a second press could submit the payment twice.
+                self._dismiss_card_security_popup(driver, engine)
+        if not first_pay:
+            # nothing was pressed yet (no Pay button found): this is the first press, not a repeat
             self._dismiss_card_security_popup(driver, engine)
-            if self._card_security_popup_visible(driver) or not (self._click_pay(driver)
-                                                                     or self._click_add_address_and_pay(driver, engine)):
+            untick_save_card_boxes(driver, "Flipkart", engine)
+            again = (not self._card_security_popup_visible(driver)) and (
+                self._click_pay(driver) or self._click_add_address_and_pay(driver, engine))
+            if again:
+                note_final_press(engine, "Pay")
+            if not again:
                 # 17 Dec 2026 10:26 (live client order, real card): 'Maybe later' on Flipkart's 'Secure your card'
                 # prompt itself went on to the bank (IndusInd 'ID Check' OTP page), so there was no Pay button left
                 # to click and this said 'did not accept Pay' while the bank was already asking for the OTP.
@@ -463,7 +533,7 @@ class FlipkartPaymentSystem(BasePaymentSystem):
         # 17 Dec 2026 04:40 (by eye): the dashboard said 'Awaiting Bank OTP' while Flipkart had bounced the card back
         # to its payment options ('The transaction is currently pending', UPI tab). Say what the store shows.
         from payment_systems.base_payment import settle_after_pay
-        where = settle_after_pay(driver, engine, "flipkart", seconds=35)
+        where = settle_after_pay(driver, engine, "flipkart", seconds=35, repress_on_store=False)
         if where == "unknown":
             where = self._bank_or_bounce(driver, seconds=4)
         if where == "bounced":
@@ -477,11 +547,27 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                     f"Flipkart refused the order at payment: '{refusal}'. Nothing was paid. The item may be out of stock "
                     "or limited per order: try fewer units, another profile or another address."
                 )
+            # 27 Dec 2026: quote what the page says (it was always 'The transaction is currently pending')
+            said = self._bounce_words(driver)
+            if CARD_REFUSAL_RE.search(said):
+                raise RuntimeError(
+                    f"Flipkart refused the card ending in {last4}: '{said}'. Pay was not pressed again and no bank page "
+                    "opened. Nothing was paid. Use another card (check its expiry and CVV in Account Setup -> Cards), "
+                    "or pay by UPI / Net Banking."
+                )
             raise RuntimeError(
                 f"Flipkart did not open the bank page for the card ending in {last4}: its payment page came back "
-                "with 'The transaction is currently pending'. Nothing was paid (the order stays unpaid and lapses). "
-                "Check the card, or pay by UPI / Net Banking."
+                + (f"with '{said}'. " if said else "with a failed / pending note. ")
+                + "Nothing was paid (the order stays unpaid and lapses). Check the card, or pay by UPI / Net Banking."
             )
+        if where == "unknown" and card_form_visible(driver):
+            # still the card form after 39 s, with the store's error line under it: say it instead of 'awaiting bank'
+            said = card_form_message(driver)
+            if said:
+                raise RuntimeError(
+                    f"Flipkart kept its card form for the card ending in {last4} and says '{said}'. No bank page opened. "
+                    "Nothing was paid. Check the card, or pay by UPI / Net Banking."
+                )
 
         confirmed, order_id = self.watch_order_confirmation(driver, timeout=8)
         engine.finish_flow(
@@ -521,10 +607,22 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                 "Start the order again (a fresh OTP) or use another card")
 
     _BOUNCE_JS = r"""const t = (document.body ? document.body.innerText : '') || '';
-      const bounced = /transaction is currently pending|payment (was )?(failed|declined|unsuccessful)|could not be processed|try another payment/i.test(t);
+      const card = /__CARD_REFUSAL__/i.test(t);   // 27 Dec 2026: the card itself refused (expired / CVV / card type)
+      const bounced = card || /transaction is currently pending|payment (was )?(failed|declined|unsuccessful)|could not be processed|try another payment/i.test(t);
       const options = /cash on delivery|net banking/i.test(t) && /upi/i.test(t);
       const otp = [...document.querySelectorAll('input')].some(i => i.offsetParent && /otp|one.?time|password/i.test((i.placeholder||'') + ' ' + (i.name||'') + ' ' + (i.id||'') + ' ' + (i.getAttribute('aria-label')||'')));
-      return {bounced: bounced && options, otp, host: location.hostname};"""
+      return {bounced: bounced && (options || card), otp, host: location.hostname};""".replace("__CARD_REFUSAL__", CARD_REFUSAL_PATTERN)
+    # the store's own words for a bounce: its card refusal sentence first, else its failed / pending sentence
+    _BOUNCE_WORDS_JS = (r"""const t = (document.body ? document.body.innerText : '') || '';
+      const m = t.match(/""" + CARD_REFUSAL_SENTENCE_JS + r"""|[^\n.]*(?:transaction is currently pending|insufficient (?:balance|funds)|payment (?:was )?(?:failed|declined|unsuccessful)|could not be processed|try (?:another|a different) payment)[^\n.]*/i);
+      return m ? m[0].replace(/\s+/g, ' ').trim().slice(0, 160) : '';""")
+
+    def _bounce_words(self, driver) -> str:
+        try:
+            driver.switch_to.default_content()
+            return str(driver.execute_script(self._BOUNCE_WORDS_JS) or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _bank_or_bounce(self, driver, seconds: float = 12) -> str:
         """After Pay: 'bank' when the bank/3-D Secure step is on screen (other host, or an OTP box), 'bounced' when
@@ -568,7 +666,9 @@ class FlipkartPaymentSystem(BasePaymentSystem):
 
     def _login_is_blocking(self, driver) -> bool:
         try:
-            body = driver.page_source.lower()
+            # visible text only (27 Dec 2026): page_source also holds scripts and comments, where 'payment option'
+            # made a sign-in wall look like the checkout and the run waited 45 s
+            body = (driver.execute_script("return document.body ? document.body.innerText : ''") or "").lower()
             if "deliver here" in body or "order summary" in body or "payment option" in body:
                 return False
             inputs = driver.find_elements(
@@ -632,6 +732,91 @@ class FlipkartPaymentSystem(BasePaymentSystem):
             if self._place_order_visible(driver):
                 return True
         return False
+
+    _PLACE_IN_COD_ROW_JS = r"""
+const pat = /cash on delivery/i;
+const others = /\b(UPI|Credit|Debit|Card|Net ?Banking|EMI|Wallet|Gift ?Card|SuperCoins?|Pay Later|Wallets?)\b/i;
+const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+const btns = [...document.querySelectorAll('button, a, div, span')].filter(e => vis(e)
+  && /^(place order|confirm order)$/i.test(norm(e.innerText)) && ![...e.children].some(c => /^(place order|confirm order)$/i.test(norm(c.innerText))));
+if (!btns.length) return false;
+return btns.every(b => {   // the first ancestor naming Cash on Delivery must be the COD row alone (no other method in it)
+  for (let n = b.parentElement, k = 0; n && k < 8; n = n.parentElement, k++) {
+    const t = norm(n.innerText);
+    if (pat.test(t)) return !others.test(t.replace(/cash on delivery/gi, ' '));
+  }
+  return false;
+});"""
+
+    _PAGE_STATE_JS = "return [location.href, (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').slice(0, 20000)];"
+
+    def _page_state(self, driver):
+        """(URL, visible page text) of the top page, or None when it cannot be read."""
+        try:
+            driver.switch_to.default_content()
+            got = driver.execute_script(self._PAGE_STATE_JS)
+            return tuple(got) if isinstance(got, list) and len(got) == 2 else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _top_place_order(self, driver):
+        try:
+            driver.switch_to.default_content()
+        except Exception:  # noqa: BLE001
+            pass
+        return self._place_order_button(driver)
+
+    def _did_not_move(self, driver, before, button) -> bool:
+        """True only when a press provably changed nothing: the same URL and the same page text as before it, the same
+        button still on screen, and no confirm dialog, captcha, thanks page, save-card prompt or OTP box."""
+        if before is None or button is None:
+            return False
+        if self._page_state(driver) != before:
+            return False
+        try:
+            if not button.is_displayed():
+                return False
+        except Exception:  # noqa: BLE001  (gone / redrawn: the page moved)
+            return False
+        try:
+            if (self._cod_confirm_dialog_visible(driver) or self._card_security_popup_visible(driver)
+                    or "thanks for shopping with us" in str((self._page_state(driver) or ("", ""))[1]).lower()):
+                return False
+            if any(ci.is_displayed() for ci in driver.find_elements(
+                    By.XPATH, "//input[@id='captcha' or contains(@placeholder, 'characters') or contains(@class, 'captcha')]")):
+                return False
+            from upi_watch import find_otp_box
+            box = find_otp_box(driver)
+            driver.switch_to.default_content()
+            if box is not None:
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        return True
+
+    def _cod_chosen(self, driver) -> bool:
+        """Cash on Delivery reads back as the chosen method: a checked, enabled COD radio (base_payment.cod_is_selected),
+        or every visible Place Order button sits inside the Cash on Delivery row (Flipkart opens the chosen option's row
+        with its own Place Order)."""
+        try:
+            driver.switch_to.default_content()
+        except Exception:  # noqa: BLE001
+            pass
+        if cod_is_selected(driver, wait=0):
+            return True
+
+        def attempt(current) -> bool:
+            try:
+                return bool(current.execute_script(self._PLACE_IN_COD_ROW_JS))
+            except Exception:  # noqa: BLE001
+                return False
+        found = attempt(driver) or self._attempt_in_frames(driver, attempt)
+        try:
+            driver.switch_to.default_content()
+        except Exception:  # noqa: BLE001
+            pass
+        return bool(found)
 
     def _latest_order_id(self, driver, product_name: str) -> Optional[str]:
 
@@ -984,10 +1169,11 @@ class FlipkartPaymentSystem(BasePaymentSystem):
         return self._fill_cvv(driver, cvv, required=False)
 
     def _fill_expiry(self, driver, expiry: str) -> bool:
-        digits = re.sub(r"\D", "", expiry)
-        if len(digits) < 4:
+        # 27 Dec 2026: parsed, not cut by position ('12/2030' became month 12, year 20)
+        parts = split_expiry(expiry)
+        if not parts:
             return False
-        month, year = digits[:2], digits[2:4]
+        month, year = parts
         month_field = self._first_input(driver, [
             "//input[contains(translate(@autocomplete, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'cc-exp-month')]",
             "//input[@maxlength='2' and contains(translate(@placeholder, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'mm')]",
@@ -1008,9 +1194,12 @@ class FlipkartPaymentSystem(BasePaymentSystem):
         ])
         if field is None:
             return False
-        for candidate in (expiry, f"{month}/{year}", f"{month}{year}"):
+        # MM/YY first (Flipkart's 'MM / YY' box); a box that wants the full year gets MM/20YY; the read-back must be
+        # exactly that month and year
+        for candidate, want in ((f"{month}/{year}", month + year), (f"{month}{year}", month + year),
+                                (f"{month}/20{year}", f"{month}20{year}")):
             typed = re.sub(r"\D", "", self._type_into(driver, field, candidate))
-            if month in typed and year in typed:
+            if typed == want:
                 return True
         return False
 
@@ -1398,7 +1587,7 @@ class FlipkartPaymentSystem(BasePaymentSystem):
         except Exception:
             pass
         try:
-            element.send_keys(select_all_key(), "a")
+            element.send_keys(select_all_key(), "a")   # COMMAND on macOS, CONTROL on Windows (27 Dec 2026)
             element.send_keys(Keys.DELETE)
         except Exception:
             try:

@@ -43,8 +43,8 @@ function WelcomeStep() {
         <li><b>Add delivery addresses and cards</b>, and your <b>GST</b> details if you need GST invoices.</li>
       </ol>
       <div className="setup-msg ok frw-privacy">
-        Everything stays on this computer. Scalefox never saves your store passwords or OTPs, and never saves a card's
-        CVV: you type the CVV in the order window each time you pay.
+        Everything stays on this computer. Scalefox never saves your store passwords or OTPs. A card's number, expiry
+        and CVV are saved on this laptop only and filled in automatically at payment; you only type the bank's OTP.
       </div>
     </div>
   );
@@ -333,7 +333,7 @@ function DoneStep({ fr, chosen, overview, skipped, goTo }) {
     { ok: profiles.length > 0, text: `${profiles.length} store account(s) added`, step: "profiles" },
     { ok: profiles.length > 0 && signed === profiles.length, text: `${signed} of ${profiles.length} signed in`, step: "signin" },
     { ok: (c.addresses || 0) > 0, text: `${c.addresses || 0} delivery address(es)`, step: "addresses" },
-    { ok: (c.cards || 0) > 0, text: c.cards ? `${c.cards} card(s) saved (the CVV is typed per order)` : "No card (optional: UPI and cash on delivery work without one)", step: "cards" },
+    { ok: (c.cards || 0) > 0, text: c.cards ? `${c.cards} card(s) saved (filled in automatically at payment)` : "No card (optional: UPI and cash on delivery work without one)", step: "cards" },
     { ok: gst > 0, text: gst ? `GST on ${gst} account(s)` : "No GST (optional)", step: "gst" },
   ];
   return (
@@ -474,8 +474,8 @@ export default function FirstRunWizard({ onClose }) {
             )}
             {step === "cards" && (
               <div data-testid="frw-step-cards">
-                <p className="frw-note">Optional: UPI and cash on delivery work without a card. A saved card is filled in at checkout
-                  by Scalefox; you type its CVV in the order window each time (the CVV is never saved).</p>
+                <p className="frw-note">Optional: UPI and cash on delivery work without a card. A saved card (number, expiry, name
+                  and CVV) is filled in at checkout by Scalefox; you only type the bank's OTP. Saved on this laptop only.</p>
                 <CardsStep overview={overview} reload={reload} />
               </div>
             )}

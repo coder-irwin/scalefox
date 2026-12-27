@@ -16,7 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 
 E2E = os.environ.get("SALEFOX_E2E") == "1"
-PORT = 5098
+PORT = int(os.environ.get("SALEFOX_E2E_PORT", "5098"))
 BASE = f"http://127.0.0.1:{PORT}"
 TMP = Path(tempfile.mkdtemp(prefix="salefox_setup_e2e_"))
 SHOTS = os.environ.get("SALEFOX_E2E_SHOTS", "")
@@ -149,19 +149,20 @@ class SetupPageE2E(unittest.TestCase):
         self.wait("return [...document.querySelectorAll('.badge.ok')].some(b => b.innerText.includes('Signed in'))", 15)
         self.wait("return (document.querySelector('.store-tab.active') || {}).innerText?.includes('1/1 signed in')", 10)
         self.shot("setup_02_signed_in.png")
-        # 4. a card: with no saved card the form is already open; no CVV box (never stored); full details are kept so
-        #    the app can fill the store's card form; only the last 4 digits are shown again (Visa test number)
+        # 4. a card: with no saved card the form is already open; full details + CVV are kept so the app can fill the
+        #    store's card form (27 Dec 2026, Phase B); only the last 4 digits and "CVV saved ✓" are shown again
         self.click_step("Cards")
         self.wait("return !!document.querySelector('[data-testid=new-card-form]')")
-        self.assertFalse(self.js("return !!document.getElementById('nc-cvv')"))
-        for field, value in (("nc-name", "TEST USER"), ("nc-number", "4111111111111111"), ("nc-expiry", "1230")):
+        self.assertTrue(self.js("return !!document.getElementById('nc-cvv')"))
+        for field, value in (("nc-name", "TEST USER"), ("nc-number", "4111111111111111"), ("nc-expiry", "1230"), ("nc-cvv", "123")):
             self.js("const i = document.getElementById(arguments[0]); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;"
                     " set.call(i, arguments[1]); i.dispatchEvent(new Event('input', {bubbles: true}));", field, value)
         self.click_text("Save card")
         self.wait("return document.body.innerText.includes('Card saved.')")
         self.wait("return [...document.querySelectorAll('[data-testid=saved-card]')].some(li => li.innerText.includes('•••• 1111'))")
         self.assertFalse(self.js("return document.body.innerText.includes('4111 1111 1111 1111') || document.body.innerText.includes('4111111111111111')"))
-        self.assertNotIn("cvv", (TMP / "cards.local.json").read_text().lower())
+        self.wait("return !!document.querySelector('[data-testid=cvv-saved]')")
+        self.assertIn('"cvv": "123"', (TMP / "cards.local.json").read_text())
         # 5. payment default
         self.click_step("Payment defaults")
         self.js("const s = document.querySelector('.setup-field select'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;"

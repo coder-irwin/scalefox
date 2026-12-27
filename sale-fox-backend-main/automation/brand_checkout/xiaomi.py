@@ -55,6 +55,7 @@ import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
+from . import saved_address
 from .base import (BrandAdapter, StepResult, register, OK, FINAL_STEP, NEEDS_ACCOUNT, STORE_REFUSED, UNSUPPORTED,
                    PAGE_CHANGED, FAILED)
 
@@ -147,6 +148,11 @@ return [...document.querySelectorAll('article.cart-item')].map((row, i) => {
 });
 """
 
+
+# 27 Dec 2026 (review R4-F12): Mi's note under 'Cash On Delivery' saying it cannot be used (NOT SEEN LIVE: only the
+# 'Pay with cash when your order is delivered.' note was seen; these words only stop the run before any press)
+_COD_REFUSED_RX = re.compile(r"not (available|applicable|supported|eligible|allowed)|unavailable|cannot be used|"
+                             r"can't be used|exceed|above|more than|only (for|up ?to|below)", re.I)
 
 # 23 Dec 2026 (signed in, seen live): checkout readers
 _GREETING_RX = re.compile(r"Good (?:Morning|Afternoon|Evening|Night),\s*\S+", re.I)
@@ -244,6 +250,8 @@ class XiaomiAdapter(BrandAdapter):
     payment_methods_seen = ("Online payment", "Cash On Delivery")
     online_options_seen = ("Credit or Debit card", "UPI", "Net Banking", "EMI / BNPL", "Wallet")
     wait_s = 15.0                   # how long to wait for the page to react
+    _cod_chosen = False             # select_payment chose Cash On Delivery (checked again before the final press)
+    pin_wait_s = 20.0               # mi.com's PIN lookup in the address form (6 s refused real PINs on slow PCs)
     # 24 Dec 2026 13:07 live (all 3 profiles): after 'Add to cart' the cart HAD opened, but each driver call to the slow
     # Chrome hung ~45 s and came back blank, so the 15-s wait gave up ('neither opened the cart'). The wait after a
     # press that loads a new page now allows a slow Chrome (tests set it low).
@@ -819,39 +827,316 @@ class XiaomiAdapter(BrandAdapter):
             return []
 
     def checkout_errors(self) -> List[str]:
-        """The store's own warning words on the checkout page now (toasts / field errors), empty = none."""
+        """The store's own warning words on the checkout page now (toasts / field errors), empty = none. Once Cash On
+        Delivery was chosen (select_payment), COD no longer chosen / greyed out is reported too, so the payment step stops
+        before the approval gate and before 'Pay now' (27 Dec 2026, review R4-F12)."""
         try:
-            return [w for w in (self.js(_CHECKOUT_ERRORS_JS) or []) if w]
+            out = [w for w in (self.js(_CHECKOUT_ERRORS_JS) or []) if w]
         except Exception:  # noqa: BLE001
-            return []
+            out = []
+        if self._cod_chosen:
+            cod = next((o for o in self.payment_options() if o.get("value") == "cod"), None)
+            if cod is None or cod.get("disabled") or not cod.get("checked"):
+                out.append("Cash On Delivery is no longer " + ("offered" if cod is None else "available (greyed out)"
+                           if cod.get("disabled") else "selected") + " on mi.com's checkout")
+        return out
 
     @staticmethod
     def address_matches(card: Dict[str, Any], address: Dict[str, Any]) -> bool:
         """A saved card is the order's address when its PIN code is the same and the house / area words are in it
         (mi.com shows: 'Second Floor, AB-12C, Village Samplepur, Samplepur Road, Testapuri  110001 NEW DELHI DELHI')."""
-        text = _addr_norm(card.get("text"))
         pin = re.sub(r"\D", "", str(address.get("pincode") or ""))
         if not pin or pin not in re.sub(r"[^0-9 ]", " ", str(card.get("text") or "")).split():
             return False
-        parts = [str(address.get(k) or "") for k in ("house", "area", "address", "line1", "line2")]
-        words = [_addr_norm(p) for p in parts if _addr_norm(p)]
-        if not words:
-            return False
-        if not all(w in text for w in words):
+        # 27 Dec 2026 (review R4-F2): the house numbers as whole words in order (delivery_addresses.matches) and every
+        # house / area word a whole word of the card - never a substring ('Flat 1' is not 'Flat 12')
+        if not saved_address.same_address(address, str(card.get("text") or ""), need=1.0):
             return False
         name = _addr_norm(address.get("name"))
         return not name or name == _addr_norm(card.get("name"))
 
+    @staticmethod
+    def same_place(card: Dict[str, Any], address: Dict[str, Any]) -> bool:
+        """27 Dec 2026 (Phase B): the order's address already saved on Mi in OTHER words ('Flat No 1, Test Bldg' for
+        'Flat 1, Test Building'): same PIN and every house number of the order's house line (a word with a digit,
+        'AB-12C' -> 'ab12c') is a word of Mi's card, in the same order, and at least half of the area words are there
+        (saved_address.same_place; review R4-F2: 'Plot 5, Sector 12' is not 'Flat 12, Sector 5'). Selected instead of
+        adding a second copy. No number: never."""
+        text = str(card.get("text") or "")
+        pin = re.sub(r"\D", "", str(address.get("pincode") or ""))
+        if not pin or pin not in re.sub(r"[^0-9 ]", " ", text).split():
+            return False
+        return saved_address.same_place(address, text)
+
+    # --- adding a missing address on the checkout (27 Dec 2026, Phase B) --------------------------------------------
+    # mi.com's address form (seen 23 Dec 2026 signed in: 'Create your address' on My account > Delivery address, shots
+    # analysis/signin_setup_1223/xiaomi/shots/p1_address_form*.png, and the SAME form component as 'Create your billing
+    # address' on the checkout, raw/p1_checkout_gst_dialog.html): the checkout's 'Add new address' card
+    # (.user-address__card--add, aria-haspopup=dialog) opens a modal (.user-address__edit-modal role=dialog) with
+    # form.address-form: 'Name *' (max 30, 'It should be 2-30 characters.'), 'Phone number *' (+91, 10), 'Pin-code *'
+    # (6, a combobox with a PIN suggestion list), 'Address *' (max 150), 'Landmark' (optional, max 60), 'Town/City *'
+    # (filled by mi.com from the PIN, editable), 'State *' (filled from the PIN, disabled), 'Email Address *'; each box's
+    # error is .mi-form-item__explain (role=alert, hidden by the class mi-form-item__explain-hide); 'Save' is the modal's
+    # confirm button. That the checkout's 'Add new address' opens exactly this modal is NOT SEEN live (the account page's
+    # did). The email comes from the address, the request, the profile's contact email (account_setup.contact_email:
+    # Account Setup's 'Mi (Xiaomi)' entry or the linked person's email; then contact_emails.json 'Mi' / 'Xiaomi'), else the user's checkout contact email (guest_contact.json); none = a clear stop before typing.
+    BOOK_FULL_RX = re.compile(r"(maximum|max\.?|at most|up to|upto|limit)\b.{0,40}\baddress|address(es)?\b.{0,40}\b"
+                              r"(limit|maximum|full|exceed)|cannot add more|can't add more|no more address", re.I)
+    PIN_BAD_RX = re.compile(r"not (deliverable|serviceable)|can ?not be delivered|invalid pin|incorrect pin|wrong pin|"
+                            r"pin-?code (does not exist|not found|is not valid)|does not deliver", re.I)
+    _MODAL_JS = r"""
+const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+const m = [...document.querySelectorAll('.user-address__edit-modal, [role=dialog]')]
+  .filter(e => vis(e) && e.querySelector('form.address-form')).pop();
+if (!m) return null;
+const title = t(m.querySelector('.mi-modal__title'));
+const fields = {};
+for (const item of m.querySelectorAll('form.address-form .mi-form-item')) {
+  const lab = item.querySelector('label.mi-form-item__label');
+  const inp = item.querySelector('input, textarea');
+  if (!lab || !inp) continue;
+  const key = t(lab).replace(/\*/g, '').trim().toLowerCase();
+  const exp = item.querySelector('.mi-form-item__explain');
+  fields[key] = {value: inp.value, disabled: !!inp.disabled,
+                 error: exp && !/mi-form-item__explain-hide/.test(exp.className) && vis(exp) ? t(exp) : ''};
+}
+const save = [...m.querySelectorAll('.mi-modal__button--confirm, footer button')].find(b => vis(b) && /^\s*save\s*$/i.test(t(b))) || null;
+const options = [...document.querySelectorAll('#zipcode-listbox [role=option], [role=listbox] [role=option]')].filter(vis).map(t);
+return {modal: m, title, fields, save, options,
+        toast: [...document.querySelectorAll('.mi-toast, .mi-message')].filter(vis).map(t).filter(Boolean)};"""
+    _MODAL_INPUT_JS = r"""
+const m = arguments[0], want = arguments[1];
+for (const item of m.querySelectorAll('form.address-form .mi-form-item')) {
+  const lab = item.querySelector('label.mi-form-item__label');
+  if (lab && lab.textContent.replace(/\*/g, '').replace(/\s+/g, ' ').trim().toLowerCase() === want)
+    return item.querySelector('input, textarea');
+}
+return null;"""
+
+    def _modal(self) -> Optional[Dict[str, Any]]:
+        try:
+            return self.js(self._MODAL_JS) or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _contact_email(self, a: Dict[str, Any]) -> str:
+        import json
+        for mail in (a.get("email"), self.req.get("contact_email")):
+            if mail and "@" in str(mail):
+                return str(mail).strip()
+        # 27 Dec 2026 (review R4-F3): Account Setup saves the profile's contact email under its own store name ('Mi
+        # (Xiaomi)') and links a person's email to the profile; account_setup.contact_email reads both. The old key
+        # lookups below stay as fallbacks for tables written by hand.
+        try:
+            import account_setup  # backend folder (on sys.path when the app runs)
+            mail = str(account_setup.contact_email("xiaomi", self.req.get("account")) or "").strip()
+            if "@" in mail:
+                return mail
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import app_paths  # backend folder (on sys.path when the app runs)
+        except Exception:  # noqa: BLE001
+            return ""
+        try:
+            table = json.loads(app_paths.contact_emails_file().read_text(encoding="utf-8"))
+            for key in ("Mi", "Xiaomi", "xiaomi", "mi"):
+                mail = str(((table.get(key) or {}).get(str(self.req.get("account") or ""))) or "").strip()
+                if "@" in mail:
+                    return mail
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            mail = str(json.loads(app_paths.guest_contact_file().read_text(encoding="utf-8")).get("email") or "").strip()
+            return mail if "@" in mail else ""
+        except (OSError, ValueError, AttributeError):
+            return ""
+
+    def _type_modal(self, label: str, value: str) -> bool:
+        m = self._modal()
+        try:
+            el = self.js(self._MODAL_INPUT_JS, m["modal"], label) if m else None
+        except Exception:  # noqa: BLE001 - the form was redrawn / closed
+            el = None
+        if el is None:
+            return False
+        from selenium.webdriver.common.keys import Keys
+        from payment_systems.base_payment import select_all_key   # the one select-all helper (Cmd on macOS, Ctrl else)
+        try:
+            self.js("arguments[0].scrollIntoView({block:'center'})", el)
+            el.click()
+            el.send_keys(select_all_key(), "a")
+            el.send_keys(Keys.DELETE)
+            el.send_keys(value)
+        except Exception:  # noqa: BLE001
+            return False
+        got = str(self.js("return arguments[0].value || ''", el))
+        if label in ("phone number", "pin-code"):
+            return re.sub(r"\D", "", got) == re.sub(r"\D", "", value)
+        return " ".join(got.split()).lower() == " ".join(value.split()).lower()
+
+    def _modal_words(self, m: Optional[Dict[str, Any]] = None) -> str:
+        m = m if m is not None else (self._modal() or {})
+        errs = [f"{k.title()}: {v['error']}" for k, v in (m.get("fields") or {}).items() if v.get("error")]
+        # while the form is open its own box errors are the answer (the page's role=alert boxes include them)
+        page = [] if m.get("modal") is not None else self.checkout_errors()
+        return " | ".join(dict.fromkeys(errs + list(m.get("toast") or []) + page))[:300]
+
+    def _close_modal(self) -> None:
+        try:
+            self.js(r"""const m = [...document.querySelectorAll('.user-address__edit-modal')].find(e => e.getClientRects().length);
+                const x = m && m.querySelector('.mi-modal__close'); if (x) x.click();""")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _refusal(self, words: str) -> str:
+        if self.BOOK_FULL_RX.search(words):
+            return ("Mi's address book is full: it did not take another address (delete an old address on this Mi "
+                    "account, or use another profile)")
+        if self.PIN_BAD_RX.search(words):
+            return "Mi does not deliver to this PIN / does not know it"
+        return "Mi did not accept the new address"
+
+    def add_address(self, address: Dict[str, Any], keep: str) -> StepResult:
+        """Adds the order's address through mi.com's 'Add new address' form on the checkout: Name, Phone number,
+        Pin-code (its suggestion picked when mi.com lists one), Address (house + area), Landmark, Town/City (mi.com's
+        own from the PIN, else the address's city), Email Address. Presses only 'Add new address' and the form's 'Save'.
+        A refusal closes the form with its X and returns mi.com's own words (STORE_REFUSED). `keep` = the old 'not saved'
+        stop, used when the form cannot be found at all."""
+        step = "select_address"
+        a = dict(address or {})
+        pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
+        mobile = re.sub(r"\D", "", str(a.get("mobile") or ""))[-10:]
+        name = " ".join(str(a.get("name") or "").split())
+        line = ", ".join(x for x in (" ".join(str(a.get("house") or "").split()),
+                                     " ".join(str(a.get("area") or "").split())) if x)
+        if not (len(pin) == 6 and len(mobile) == 10 and name and line):
+            return self.result(step, FAILED, f"{keep} It lacks a name, a 10-digit mobile, a house line or a 6-digit PIN "
+                               "to add it on Mi.")
+        if len(name) > 30 or len(line) > 150:
+            return self.result(step, FAILED, f"{keep} Mi's form takes a name of at most 30 and an address of at most 150 "
+                               f"characters (this one: {len(name)} / {len(line)}); shorten it in the address book.")
+        email = self._contact_email(a)
+        if not email:
+            return self.result(step, FAILED, f"{keep} Mi's address form needs an Email Address and none is set (address "
+                               "email / the profile's contact email / the checkout contact email).")
+        add = next((e for e in self.d.find_elements("css selector", "section.checkout-address .user-address__card--add")
+                    if self._visible(e)), None)
+        if add is None:
+            return self.result(step, FAILED, f"{keep} mi.com's 'Add new address' is not on the checkout.")
+        self._press(add, "Add new address")
+        m = self._wait(self._modal, timeout=min(self.wait_s, 8))
+        if not m:
+            return self.result(step, FAILED, f"{keep} mi.com's 'Add new address' form did not open.")
+        self.log(f"[Xiaomi] adding the order's address on Mi (PIN {pin}) through its 'Add new address' form", "ACTION")
+        fields = m.get("fields") or {}
+        plan = [("name", name), ("phone number", mobile), ("pin-code", pin)]
+        for label, value in plan:
+            if label not in fields or not self._type_modal(label, value):
+                words = self._modal_words()
+                self._close_modal()
+                return self.result(step, STORE_REFUSED if words else FAILED, f"mi.com's address form did not take the "
+                                   f"{label} '{value}'" + (f" ({self._refusal(words)})" if words else "")
+                                   + ". Nothing was added.", store_words=words)
+        # the PIN box suggests the PIN; picking it fills Town/City and State (an unknown PIN shows its words instead)
+        opt = self._wait(lambda: next((o for o in (self._modal() or {}).get("options") or [] if pin in o), None)
+                         or ((self._modal() or {}).get("fields") or {}).get("state", {}).get("value")
+                         or self._modal_words(), timeout=self.pin_wait_s)
+        if isinstance(opt, str) and pin in opt and re.search(r"\d{6}", opt):
+            el = self.js("return [...document.querySelectorAll('#zipcode-listbox [role=option], [role=listbox] [role=option]')]"
+                         ".find(o => o.getClientRects().length && o.textContent.includes(arguments[0])) || null;", pin)
+            if el is not None:
+                self._press(el, "PIN suggestion")
+        self._wait(lambda: ((self._modal() or {}).get("fields") or {}).get("state", {}).get("value")
+                   or self._modal_words(), timeout=self.pin_wait_s)
+        m = self._modal() or {}
+        fields = m.get("fields") or {}
+        words = self._modal_words(m)
+        if not words and not (fields.get("state") or {}).get("value"):
+            # 27 Dec 2026 (review R4-F14): no State and no words from mi.com = its PIN lookup did not answer in time
+            # (a slow PC / page), not Mi refusing the PIN: never reported as 'does not deliver' (bulk would rotate every
+            # profile on it)
+            self._close_modal()
+            return self.result(step, FAILED, f"mi.com's PIN lookup gave no State and no message for PIN {pin} within "
+                               f"{int(self.pin_wait_s)} s (a slow page?); this is not a refusal by Mi. Nothing was "
+                               "added; try again.", pincode=pin)
+        if words or not (fields.get("state") or {}).get("value"):
+            self._close_modal()
+            why = self._refusal(words)
+            if not (fields.get("state") or {}).get("value") and why.startswith("Mi did not accept"):
+                why = "Mi does not deliver to this PIN / does not know it"
+            no_state = not (fields.get("state") or {}).get("value")
+            return self.result(step, STORE_REFUSED, f"{why} (PIN {pin}"
+                               + (": mi.com filled no State" if no_state else "")
+                               + (f"; it says '{words}'" if words else "") + "). Nothing was added.",
+                               store_words=words or f"Pin-code {pin}: no State")
+        plan = [("address", line)]
+        if a.get("landmark") and "landmark" in fields:
+            plan.append(("landmark", " ".join(str(a["landmark"]).split())[:60]))
+        if not (fields.get("town/city") or {}).get("value") and a.get("city"):
+            plan.append(("town/city", str(a["city"]).strip()))
+        if "email address" in fields and not (fields["email address"].get("value") or "").strip():
+            plan.append(("email address", email))
+        for label, value in plan:
+            if not self._type_modal(label, value):
+                words = self._modal_words()
+                self._close_modal()
+                return self.result(step, STORE_REFUSED if words else FAILED, f"mi.com's address form did not take the "
+                                   f"{label}" + (f" ({self._refusal(words)})" if words else "") + ". Nothing was added.",
+                                   store_words=words)
+        m = self._modal() or {}
+        words = self._modal_words(m)
+        if words:
+            self._close_modal()
+            return self.result(step, STORE_REFUSED, f"{self._refusal(words)}. Nothing was added.", store_words=words)
+        if m.get("save") is None:
+            self._close_modal()
+            return self.result(step, FAILED, "mi.com's address form shows no 'Save'. Nothing was added.")
+        if self.req.get("rehearsal"):
+            # 27 Dec 2026 (review R4-F14): a Test-only run never changes the store account: stop before 'Save'
+            self._close_modal()
+            return self.result(step, FAILED, f"Test only (rehearsal finished before saving): the order's address is "
+                               f"missing from this Mi account (PIN {pin}). mi.com's 'Add new address' form was "
+                               "filled and closed with its X before 'Save', so nothing was added to the store account. "
+                               "A real order adds it there and goes on.",
+                               rehearsal_stop=True)
+        before = len(self.read_addresses())
+        self._press(m["save"], "Save")
+
+        def settled():
+            mm = self._modal()
+            if mm and self._modal_words(mm):
+                return "error"
+            cards = self.read_addresses()
+            if not mm and len(cards) > before and any(self.address_matches(c, a) or self.same_place(c, a) for c in cards):
+                return "saved"
+            if not mm and self.checkout_errors():
+                return "error"
+            return None
+        got = self._wait(settled, timeout=min(self.wait_s, 10))
+        if got != "saved":
+            words = self._modal_words()
+            self._close_modal()
+            return self.result(step, STORE_REFUSED if words else FAILED,
+                               (self._refusal(words) if words else "mi.com did not list the new address after 'Save'")
+                               + ". Nothing was ordered.", store_words=words)
+        self.log(f"[Xiaomi] the new address (PIN {pin}) is saved on the Mi account", "SUCCESS")
+        return self.result(step, OK, f"Added the order's address on Mi (PIN {pin}).", added=True)
+
     def select_address(self, address: Dict[str, Any]) -> StepResult:
-        """Picks the saved delivery address that matches the order's (PIN code + house / area text + name). Never
-        adds, edits or deletes an address here; with no address asked for it keeps the one mi.com selected."""
+        """Picks the saved delivery address that matches the order's (PIN code + house / area text + name), or the same
+        house numbers written differently (same_place). 27 Dec 2026 (Phase B): a missing address is ADDED through
+        mi.com's 'Add new address' form (add_address), then selected and checked (PIN + name). Never edits or deletes
+        an address; with no address asked for it keeps the one mi.com selected."""
         step = "select_address"
         bad = self._not_checkout(step)
         if bad is not None:
             return bad
         self._wait(self.read_addresses, timeout=self.wait_s)
         cards = self.read_addresses()
-        if not cards:
+        added = False
+        if not cards and not address:
             return self.result(step, STORE_REFUSED, "This Mi account has no saved delivery address (mi.com shows only "
                                                     "'Add new address'). Add it on the account first.",
                                store_words="Add new address")
@@ -864,9 +1149,27 @@ class XiaomiAdapter(BrandAdapter):
                                address=sel[0], saved=cards)
         hit = [c for c in cards if self.address_matches(c, address)]
         if not hit:
-            return self.result(step, FAILED, f"The order's address ({address.get('name', '')}, PIN "
-                                             f"{address.get('pincode', '?')}) is not saved on this Mi account. Saved: "
-                                             f"{shown}. Nothing was added.", saved=cards)
+            hit = [c for c in cards if self.same_place(c, address)]
+            if hit:
+                self.log(f"[Xiaomi] the order's address is already saved on Mi in other words ('{hit[0]['text']}'): "
+                         "selecting it, nothing added", "INFO")
+        if not hit:
+            keep = (f"The order's address ({address.get('name', '')}, PIN {address.get('pincode', '?')}) is not saved on "
+                    f"this Mi account. Saved: {shown or 'none'}." if cards else
+                    "This Mi account has no saved delivery address (mi.com shows only 'Add new address').")
+            r = self.add_address(address, keep)
+            if not r.ok:
+                if r.state == FAILED and r.detail.startswith(keep):
+                    return self.result(step, r.state if cards else STORE_REFUSED,
+                                       r.detail + " Nothing was added." * ("Nothing was added" not in r.detail),
+                                       store_words=r.store_words or ("" if cards else "Add new address"), saved=cards)
+                return r
+            added = True
+            cards = self.read_addresses()
+            hit = [c for c in cards if self.address_matches(c, address)] or [c for c in cards if self.same_place(c, address)]
+            if not hit:
+                return self.result(step, FAILED, "mi.com saved the address but its checkout does not list it. Nothing "
+                                                 "was ordered.", saved=cards)
         card = hit[0]
         if not card["selected"]:
             els = self.d.find_elements("css selector", "section.checkout-address .user-address__card--checkout")
@@ -883,8 +1186,17 @@ class XiaomiAdapter(BrandAdapter):
             return self.result(step, STORE_REFUSED, "mi.com shows a message for this address.",
                                store_words=" | ".join(errs)[:300])
         chosen = (self.read_addresses()[card["index"]:card["index"] + 1] or [card])[0]
-        return self.result(step, OK, f"Delivery address: {chosen['name']}, {chosen['text']} (saved on the account).",
-                           address=chosen, delivery=self._delivery_text())
+        if added:
+            pin = re.sub(r"\D", "", str(address.get("pincode") or ""))
+            sel = next((c for c in self.read_addresses() if c["selected"]), {})
+            if not (pin in re.sub(r"[^0-9 ]", " ", str(sel.get("text") or "")).split()
+                    and _addr_norm(sel.get("name")) == _addr_norm(address.get("name"))):
+                return self.result(step, FAILED, f"After adding the address mi.com selects '{sel.get('name')}, "
+                                                 f"{sel.get('text')}', not '{address.get('name')}, {pin}'. Nothing was "
+                                                 "ordered.")
+        return self.result(step, OK, f"Delivery address: {chosen['name']}, {chosen['text']} "
+                           + ("(added on the account now)." if added else "(saved on the account)."),
+                           address=chosen, delivery=self._delivery_text(), added=added)
 
     def _delivery_text(self) -> str:
         try:
@@ -955,9 +1267,14 @@ class XiaomiAdapter(BrandAdapter):
             what = "Cash On Delivery" if value == "cod" else "Online payment"
             return self.result(step, STORE_REFUSED, f"mi.com does not offer {what} for this order (it shows: {shown}).",
                                store_words=shown)
+        self._cod_chosen = False
         if opt["disabled"]:
             return self.result(step, STORE_REFUSED, f"mi.com shows '{opt['title']}' greyed out for this order.",
                                store_words=f"{opt['title']} {opt['tips']}".strip())
+        if value == "cod" and _COD_REFUSED_RX.search(str(opt.get("tips") or "")):
+            # 27 Dec 2026 (review R4-F12): Mi's own note under COD says it cannot be used: refused BEFORE any press
+            return self.result(step, STORE_REFUSED, f"mi.com says Cash On Delivery cannot be used for this order: "
+                               f"'{opt['tips']}'.", store_words=f"{opt['title']} {opt['tips']}".strip())
         if not opt["checked"]:
             radio = self.js(_PAY_RADIO_JS, value)
             if radio is None:
@@ -970,6 +1287,7 @@ class XiaomiAdapter(BrandAdapter):
         if errs:
             return self.result(step, STORE_REFUSED, f"mi.com shows a message after choosing '{opt['title']}'.",
                                store_words=" | ".join(errs)[:300])
+        self._cod_chosen = value == "cod"
         note = ("" if value == "cod" else f" Mi asks for the {method.upper() if method.lower() == 'upi' else method} "
                 f"details on its own payment page after 'Pay now' (not seen yet).")
         return self.result(step, OK, f"Payment: '{opt['title']}' chosen.{note}", method=opt["title"], value=value,

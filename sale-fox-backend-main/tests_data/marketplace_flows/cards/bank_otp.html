@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>Bank verification (synthetic replica)</title>
+<body style="font-family:sans-serif">
+<!-- SYNTHETIC bank 3-D Secure page on another host (127.0.0.1): the person types the OTP, never the app. -->
+<h2>Example Bank secure page</h2>
+<p>Enter the One Time Password (OTP) sent to your registered mobile number</p>
+<input id=otp name=otp autocomplete=one-time-code maxlength=6 style="width:200px;height:30px">
+<button style="width:160px;height:36px" onclick="record('otp_submit', {len: document.getElementById('otp').value.length})">Submit</button>
+<script src="cards_replica.js"></script>

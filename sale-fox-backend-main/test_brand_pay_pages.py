@@ -332,8 +332,8 @@ class OppoOrdersEndToEnd(BrowserCase):
         self.assertEqual(self.ss("placed"), "1")
         self.assertIsNone(self.ss("paynow"))                                # no bank was paid with
         row = tbo.rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
-        for words in ("does not offer 'HDFC Bank'", "ICICI Bank", "Bank Of India", "Kotak Mahindra Bank", ORDER_NO,
+        self.assertEqual(row["status"], "Unpaid on store", row)  # 27 Dec 2026 (Phase B contract): order exists unpaid
+        for words in ("it closes by itself", "does not offer 'HDFC Bank'", "ICICI Bank", "Bank Of India", "Kotak Mahindra Bank", ORDER_NO,
                       "exists unpaid", "My Orders", "Nothing was paid"):
             self.assertIn(words, row["details"])
         import bulk_runner
@@ -392,7 +392,8 @@ class OppoOrdersEndToEnd(BrowserCase):
         self.d.execute_script("sessionStorage.setItem('card_declined', '1')")
         engine, _ = self.run_card(auto_approve_pay=True)
         row = tbo.rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
+        self.assertEqual(row["status"], "Unpaid on store", row)  # 27 Dec 2026 (Phase B contract): order exists unpaid
+        self.assertIn("it closes by itself", row["details"])
         self.assertIn("did not take the payment (card ending 1111)", row["details"])
         self.assertIn("Payment failed", row["details"])
         self.assertIn("exists unpaid", row["details"])

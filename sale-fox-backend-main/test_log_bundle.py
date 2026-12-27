@@ -64,7 +64,11 @@ class TempRoot(unittest.TestCase):
                                            "'Flat 4B, MG Road, Bengaluru 560001'\n", encoding="utf-8")
         j = self.logs / "journal" / TODAY
         j.mkdir(parents=True)
-        (j / "amazon_101010_p1.jsonl").write_text('{"level": "ERROR", "msg": "cvv 123 typed"}\n', encoding="utf-8")
+        (j / "amazon_101010_p1.jsonl").write_text(
+            '{"level": "ERROR", "msg": "cvv 123 typed"}\n'
+            # 27 Dec 2026: a failure screenshot is packed only when its journal FAILURE record says "not a payment step"
+            '{"level": "FAILURE", "msg": "Add to Cart did not respond", "page": "product", '
+            '"url": "https://www.amazon.in/dp/B0TEST", "screenshot": "101010_amazon_failure_p1.png"}\n', encoding="utf-8")
         ev = self.data / "evidence"
         for day in (TODAY, OLD):
             (ev / day).mkdir(parents=True)
@@ -181,8 +185,13 @@ class Bundle(TempRoot):
     def test_screenshot_cap(self):
         ev = self.data / "evidence" / TODAY
         ev.mkdir(parents=True)
+        j = self.logs / "journal" / TODAY
+        j.mkdir(parents=True)
         for i in range(5):
             (ev / f"10101{i}_croma_failure_p1.png").write_bytes(b"x" * 400)
+            with open(j / "croma_101010_p1.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"level": "FAILURE", "msg": "stuck", "page": "cart", "url": "https://www.croma.com/cart",
+                                     "screenshot": f"10101{i}_croma_failure_p1.png"}) + "\n")
         with patch.object(lb, "SCREENSHOT_MAX_TOTAL", 1000):
             built = lb.build_bundle(days=1)
         _, files = self.open_zip(built["path"])

@@ -98,7 +98,7 @@ export default function SendLogs({ user = null }) {
             </div>
             <label className="sendlogs-check">
               <input type="checkbox" data-testid="send-logs-screenshots" checked={shots} onChange={(e) => setShots(e.target.checked)} />
-              Include screenshots of failed pages <small>(pictures cannot be cleaned: they may show the store page as it was, e.g. a delivery address)</small>
+              Include screenshots of failed pages <small>(pictures cannot be cleaned: they may show the store page as it was, e.g. a delivery address. Screenshots of payment, card, bank or OTP steps are never included.)</small>
             </label>
             <div className="sendlogs-box" data-testid="send-logs-included">
               <strong>What is included</strong>

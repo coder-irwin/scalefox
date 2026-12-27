@@ -15,10 +15,12 @@ import logging
 from typing import Dict, Any, Optional
 from selenium.webdriver.common.by import By
 
-from .base_payment import (cod_is_selected, save_card_prompt_visible, BasePaymentSystem, bank_names, card_has_full_details, card_last4, card_not_saved_error,
+from .base_payment import (_CVV_IN_ROW_JS, chosen_card_row, note_final_press, final_pressed, save_card_prompt_visible, BasePaymentSystem, bank_names, card_has_full_details, card_last4, card_not_saved_error,
                            cvv_length_anywhere, fill_cvv_anywhere, get_configured_card, select_saved_card_generic,
                            stop_if_card_check, wait_for_person_cvv, click_pay_button, decline_save_card_prompt,
-                           settle_after_pay, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE)
+                           settle_after_pay, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, CARD_REFUSAL_RE,
+                           CARD_REFUSAL_SENTENCE_JS, card_form_message, page_card_refusal, split_expiry,
+                           untick_save_card_boxes)
 
 logger = logging.getLogger("JioMartPaymentSystem")
 
@@ -59,6 +61,11 @@ class JioMartPaymentSystem(BasePaymentSystem):
         return self._pay_card(driver, engine, product_name, card_index, custom_card)
 
     def _advance_to_payment(self, driver, engine, timeout: int = 30) -> None:
+        """27 Dec 2026 (edge-case review R2 #5, P0): the old loop pressed the FIRST visible 'Deliver here' (one per
+        saved address: not the chosen one) and any bare 'Continue' (on JioOnePay: next to a pre-selected instrument)
+        for up to 30 s. Now 'Deliver here' is pressed only on the row of the address chosen for this order (or the only
+        row there is when no address was chosen), and 'Continue' only off the payment gateway and only when the page's
+        delivering-to block (if it shows one) is the chosen address."""
         engine.log("Continuing JioMart checkout to the payment page...", "ACTION")
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -66,18 +73,77 @@ class JioMartPaymentSystem(BasePaymentSystem):
             if self._payment_ready(driver):
                 engine.log("JioMart payment options are on screen.", "SUCCESS")
                 return
-            if (
-                self._click_label(driver, "proceed to checkout")
-                or self._click_label(driver, "deliver here")
-                or self._click_label(driver, "continue")
-            ):
+            if self._click_label(driver, "proceed to checkout"):
                 engine.log("Advanced the JioMart checkout step.", "SUCCESS")
                 time.sleep(1.5)
                 continue
+            if "payments.jio.com" not in (driver.current_url or ""):
+                if self._deliver_here_for_chosen(driver, engine) or (
+                        self._address_step_ok(driver, engine) and self._click_label(driver, "continue")):
+                    engine.log("Advanced the JioMart checkout step.", "SUCCESS")
+                    time.sleep(1.5)
+                    continue
             time.sleep(1.0)
         if not self._payment_ready(driver):
             engine.log(f"JioMart payment options were not seen within {timeout} s (page: {(driver.current_url or '')[:90]}). "
                        "Trying the payment controls anyway.", "WARNING")
+
+    # every visible 'Deliver here' control with the text of its own address row (the largest ancestor holding exactly
+    # one 'Deliver here')
+    _DELIVER_ROWS_JS = r"""
+const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+const isBtn = e => /^deliver here$/i.test(norm(e.innerText || e.value));
+const btns = [...document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button], span, div')]
+  .filter(e => vis(e) && isBtn(e) && ![...e.children].some(isBtn));
+const count = n => [...n.querySelectorAll('button, a, input, [role=button], span, div')].filter(x => vis(x) && isBtn(x) && ![...x.children].some(isBtn)).length;
+return btns.map(b => { let row = b, n = b; while (n.parentElement && n.parentElement !== document.body && count(n.parentElement) <= 1) { n = n.parentElement; row = n; }
+  return [b, (row.innerText || '').slice(0, 600)]; });"""
+
+    def _deliver_here_for_chosen(self, driver, engine) -> bool:
+        """Press 'Deliver here' on the chosen address's own row. False when the page shows no 'Deliver here'. Raises
+        (nothing pressed) when none of the rows is the chosen address, or several rows are offered and no address was
+        chosen for this order."""
+        try:
+            driver.switch_to.default_content()
+            rows = driver.execute_script(self._DELIVER_ROWS_JS) or []
+        except Exception:  # noqa: BLE001
+            return False
+        if not rows:
+            return False
+        chosen = (getattr(engine, "run_context", None) or {}).get("delivery_address")
+        if isinstance(chosen, dict) and chosen.get("pincode"):
+            import delivery_addresses
+            pick = next((b for b, text in rows if delivery_addresses.matches(chosen, text or "")), None)
+            if pick is None:
+                raise RuntimeError(f"JioMart lists {len(rows)} saved address(es) with 'Deliver here', but none is the chosen "
+                                   f"address ({chosen.get('label') or ''} {chosen.get('pincode')}). Nothing was pressed. "
+                                   "Nothing was ordered.")
+        elif len(rows) == 1:
+            pick = rows[0][0]
+        else:
+            raise RuntimeError(f"JioMart asks which of {len(rows)} saved addresses to deliver to, and no address was chosen "
+                               "for this order, so none was pressed. Nothing was ordered; choose a delivery address.")
+        if not self.click_element_hard(driver, pick):
+            return False
+        engine.log("Pressed 'Deliver here' on the chosen address's own row.", "ACTION")
+        return True
+
+    def _address_step_ok(self, driver, engine) -> bool:
+        """The page's delivering-to block (when it shows one) is the address chosen for this order. A wrong one stops."""
+        ctx = getattr(engine, "run_context", None) or {}
+        try:
+            text = driver.execute_script("return document.body ? document.body.innerText.slice(0, 30000) : ''") or ""
+        except Exception:  # noqa: BLE001
+            return False
+        import review_guard
+        wrong = review_guard.address_mismatch(text, ctx.get("delivery_address"))
+        if not wrong and not isinstance(ctx.get("delivery_address"), dict) and ctx.get("own_address_pins"):
+            import delivery_addresses
+            wrong = delivery_addresses.own_address_mismatch(review_guard.delivering_to_texts(text), ctx["own_address_pins"])
+        if wrong:
+            raise RuntimeError(f"{wrong} (JioMart, before 'Continue'; nothing was pressed). Nothing was ordered.")
+        return True
 
     def _payment_ready(self, driver) -> bool:
         try:  # visible text, not page_source (script text gave false 'payment page' reads; 17 Dec 2026 review)
@@ -136,23 +202,88 @@ class JioMartPaymentSystem(BasePaymentSystem):
                 return False
         return False
 
+    # 27 Dec 2026 (H4 replica proof, fail-open): the old step clicked a GREYED 'Cash on Delivery' row and then pressed
+    # 'Place order' with the method JioMart had pre-selected (UPI). Now: the store's 'not available' words stop the run
+    # (as on Flipkart), and Place order is pressed only when Cash on Delivery is really the selected method.
+    _COD_SELECTED_JS = r"""
+const pat = /cash on delivery|pay on delivery|\bcod\b/i;
+const vis = e => !!e && !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+const othersRe = /\b(UPI|Credit|Debit|Card|Net ?Banking|EMI|Wallet|Pay Later|QR)\b/i;
+// 27 Dec 2026 (review R2 #14): JioMart's own COD wording names UPI ("Place order now and pay via cash/UPI upon
+// receiving"); that description is part of the COD row, not another method, so it no longer makes every real COD
+// read 'unknown' (still fail-closed: anything else naming UPI / Card stops the climb).
+const codNote = /(pay\s+(via|by|using|with)\s+)?cash\s*(\/|or|&)\s*upi(\s+(upon|on|at)\s+(receiving|delivery)[^.\n]*)?/gi;
+const others = { test: t => othersRe.test(String(t || '').replace(codNote, ' ')) };
+const labelOf = r => {
+  const parts = [r.value || '', r.id || '', r.getAttribute('aria-label') || ''];
+  if (r.labels) for (const l of r.labels) parts.push(l.innerText || '');
+  let n = r.parentElement;
+  for (let i = 0; n && i < 3; i++, n = n.parentElement) {
+    if (n.querySelectorAll('input[type=radio], [role=radio]').length > 1) break;
+    // 27 Dec 2026 (release guard, v1.1.0 merge): with ONE radio on the page (UPI pre-selected, COD a plain greyed row)
+    // the climb reached the whole section and its 'Cash on Delivery' text made UPI read as COD. A container that is
+    // long or also names another method is past this option's own row.
+    const t = n.innerText || '';
+    if (t.length >= 200 || others.test(t.replace(/cash on delivery|pay on delivery|\bcod\b/gi, ' '))) break;
+    parts.push(t.slice(0, 120));
+  }
+  return parts.join(' ');
+};
+const radios = [...document.querySelectorAll('input[type=radio], [role=radio]')].filter(r => vis(r) || vis(r.parentElement));
+const greyed = e => { try { const cs = getComputedStyle(e); return parseFloat(cs.opacity) < 0.6 || cs.pointerEvents === 'none'; } catch (x) { return false; } };
+const off = e => !!(e.disabled || e.getAttribute('aria-disabled') === 'true' || e.closest('[aria-disabled=true], fieldset:disabled'));
+// rows only (a native radio is often styled invisible on purpose): a faded / non-clickable COD row is never 'chosen'
+const rowOff = e => off(e) || greyed(e);
+const on = r => !off(r) && (r.matches('input') ? r.checked : r.getAttribute('aria-checked') === 'true');
+const checked = radios.filter(on);
+// a class token that SAYS chosen ('selected', 'is-active', 'option--checked'), never 'not-selected' / 'unselected' / 'inactive'
+const stateClass = n => (typeof n.className === 'string' ? n.className : '').split(/\s+/).some(c =>
+  /(^|[-_])(selected|active|checked)$/i.test(c) && !/(^|[-_])(not|un|non|in)[-_]?(selected|active|checked)$/i.test(c));
+if (checked.some(r => pat.test(labelOf(r)))) return 'cod';
+if (checked.length) return 'other';
+// no radio: a COD row the store marks as chosen (aria-checked / aria-selected / a 'selected' / 'active' class)
+const rows = [...document.querySelectorAll('div, li, label, span, button')].filter(e => vis(e)
+  && pat.test((e.innerText || '').trim().slice(0, 40)) && (e.innerText || '').length < 160);
+for (const row of rows) {
+  let n = row;
+  for (let i = 0; n && i < 4; i++, n = n.parentElement) {
+    if (others.test(n.innerText || '')) break;   // climbed past the COD row (a whole 'active' panel is no proof)
+    if (rowOff(n)) break;                         // a greyed (aria-disabled / faded) COD row is never 'chosen'
+    if (n.getAttribute('aria-checked') === 'true' || n.getAttribute('aria-selected') === 'true'
+        || stateClass(n)) return 'cod';
+  }
+}
+return 'unknown';"""
+
+    def _cod_selection(self, driver) -> str:
+        """'cod' (Cash on Delivery is the chosen method), 'other' (another method is chosen) or 'unknown'."""
+        try:
+            driver.switch_to.default_content()
+            return str(driver.execute_script(self._COD_SELECTED_JS) or "unknown")
+        except Exception:  # noqa: BLE001
+            return "unknown"
+
     def _pay_cod(self, driver, engine, product_name: str) -> bool:
         engine.log("Selecting Cash on Delivery on JioMart...", "ACTION")
-        # 27 Dec 2026 (fail-open fix): a greyed COD row was clicked "successfully" and Place Order then submitted the
-        # PRE-SELECTED method (UPI). Now: the store's own words when it marks COD unavailable, and a checked COD
-        # control before Place Order is pressed.
         import store_says
-        words = store_says.option_unavailable(driver, r"cash on delivery")
+        words = store_says.option_unavailable(driver, r"cash on delivery|pay on delivery")
         if words:
             raise RuntimeError(store_says.unavailable_message(engine, "JioMart", "Cash on Delivery", words,
                                                               store_says.page_total(driver)))
         if not self._click_label(driver, "cash on delivery"):
             raise RuntimeError("JioMart did not show a Cash on Delivery option. Nothing was ordered.")
-        if not cod_is_selected(driver):
-            raise RuntimeError("JioMart did not offer Cash on Delivery as a selectable option (it was clicked but did not "
-                               "become selected), so Place Order was not pressed. Nothing was ordered.")
-        engine.log("Cash on Delivery selected on JioMart.", "SUCCESS")
         time.sleep(1.2)
+        chosen = self._cod_selection(driver)
+        for _ in range(4):   # release fix 27 Dec 2026: give the store's own script up to ~3 s to select it
+            if chosen == "cod":
+                break
+            time.sleep(0.5)
+            chosen = self._cod_selection(driver)
+        if chosen != "cod":
+            raise RuntimeError("JioMart did not select Cash on Delivery after it was clicked"
+                               + (" (another payment method is still selected)" if chosen == "other" else "")
+                               + ", so Place Order was not pressed. Nothing was ordered.")
+        engine.log("Cash on Delivery selected on JioMart.", "SUCCESS")
         if not (
             self._click_label(driver, "place order")
             or self._click_label(driver, "confirm order")
@@ -160,6 +291,7 @@ class JioMartPaymentSystem(BasePaymentSystem):
         ):
             raise RuntimeError("JioMart's COD Place Order button was not found. Nothing was ordered.")
         else:
+            note_final_press(engine, "Place Order")
             engine.log("Clicked Place Order for JioMart Cash on Delivery.", "SUCCESS")
         confirmed, order_id = self.watch_order_confirmation(driver, timeout=12)
         engine.finish_flow(
@@ -195,6 +327,7 @@ class JioMartPaymentSystem(BasePaymentSystem):
         engine.log(f"JioOnePay: 'Generate QR code' is the final step{' (' + amount.group(0) + ')' if amount else ''}; the QR goes to the dashboard.", "ACTION")
         if not self._click_label(driver, "generate qr code"):
             raise RuntimeError("JioOnePay's 'Generate QR code' button could not be clicked. Nothing was paid.")
+        note_final_press(engine, "Generate QR code")
         for _ in range(20):
             time.sleep(1)
             shown = driver.execute_script(
@@ -348,6 +481,7 @@ class JioMartPaymentSystem(BasePaymentSystem):
             engine.run_context["checkout_total_text"] = amount.group(0).replace(" ", "")  # shown at the approval pause
         if not self._click_pay_after(driver, row):
             raise RuntimeError(f"JioOnePay showed no 'Pay' button for {bank}. Nothing was paid.")
+        note_final_press(engine, f"Pay ({bank})")
         left = self._left_gateway(driver)
         if not left:
             # 17 Dec 2026 (whole-flow review): this only warned and then said 'log in on the bank's page' although the
@@ -380,7 +514,7 @@ class JioMartPaymentSystem(BasePaymentSystem):
             engine.log(f"Chose the saved {store} card ending in {last4}.", "SUCCESS")
             time.sleep(1.0)
             if cvv_length_anywhere(driver) >= 0:  # the saved card asks for its CVV
-                if not (cvv and fill_cvv_anywhere(driver, cvv)):
+                if not (cvv and fill_cvv_anywhere(driver, cvv, last4)):  # that card's own CVV box (R2-4)
                     wait_for_person_cvv(driver, engine, last4, store)
                 else:
                     engine.log(f"Entered the CVV for the card ending in {last4} (from the local cards file).", "SUCCESS")
@@ -410,17 +544,31 @@ class JioMartPaymentSystem(BasePaymentSystem):
         if decline_save_card_prompt(driver, clicker=self.click_element_hard):
             engine.log(f"Declined {store}'s save-card prompt (the card is not stored).", "INFO")
             time.sleep(0.8)
+        # 27 Dec 2026 (owner rule): a pre-ticked 'save this card' box inside the form is unticked (read back) before Pay
+        untick_save_card_boxes(driver, store, engine)
         if not self._press_card_pay(driver, last4):
             raise RuntimeError(f"{store} did not show a Pay button after the selected card was applied.")
+        note_final_press(engine, "card Pay")
         # 17 Dec 2026 15:11 (Reliance) and 15:45 (JioMart) live: JioOnePay ignored the first Pay press and kept the
         # filled card form. Pay must get an answer (form gone, prompt, failure note); one more press, else stop honestly.
+        # 27 Dec 2026: a card refusal under the form (expired / wrong CVV / card type) IS the answer: never press again.
         if not self._pay_answered(driver, 8.0):
+            refusal = self._form_refusal(driver)
+            if refusal:
+                raise self._card_refused(store, last4, refusal)
+            untick_save_card_boxes(driver, store, engine)
             if self._pay_untaken(driver) and self._press_card_pay(driver, last4):
                 engine.log("JioOnePay still showed the card form after Pay; pressed its Pay once more.", "WARNING")
             if not self._pay_answered(driver, 15.0):
+                refusal = self._form_refusal(driver)
+                if refusal:
+                    raise self._card_refused(store, last4, refusal)
                 raise RuntimeError(f"{store}'s payment page (JioOnePay) did not take the Pay press for the card ending in "
                                    f"{last4}: its card form is still on screen. Nothing was paid. Start again, or pay by "
                                    "UPI / Net Banking.")
+        refusal = self._form_refusal(driver)
+        if refusal:
+            raise self._card_refused(store, last4, refusal)
         engine.log(f"Submitted the card ending in {last4}; waiting for the bank's OTP page.", "SUCCESS")
         # 17 Dec 2026 (Flipkart / Amazon pattern): after Pay, decline a save-card prompt and press Pay again, press a
         # further gateway's own Pay (INR first), and tell the bank step from a bounce. JioOnePay (payments.jio.com) is
@@ -429,6 +577,8 @@ class JioMartPaymentSystem(BasePaymentSystem):
         where = settle_after_pay(driver, engine, "jio", seconds=35)
         if where == "bounced":
             said = self._bounce_words(driver)
+            if CARD_REFUSAL_RE.search(said or ""):
+                raise self._card_refused(store, last4, said)
             raise RuntimeError(
                 f"{store}'s payment page (JioOnePay) came back{' with ' + repr(said) if said else ' with a failed / pending note'} "
                 f"instead of opening the bank page for the card ending in {last4}; no OTP step was reached. Check the "
@@ -484,10 +634,18 @@ class JioMartPaymentSystem(BasePaymentSystem):
             driver.switch_to.default_content()
         except Exception:  # noqa: BLE001
             pass
-        try:
-            anchor = driver.execute_script(self._CARD_ANCHOR_JS, last4)
-        except Exception:  # noqa: BLE001
-            anchor = None
+        anchor = None
+        row = chosen_card_row(driver)
+        if row is not None:  # a saved card was chosen: its own CVV box (else its row) is the anchor (review R2-4)
+            try:
+                anchor = driver.execute_script(_CVV_IN_ROW_JS, row) or row
+            except Exception:  # noqa: BLE001
+                anchor = None
+        if anchor is None:
+            try:
+                anchor = driver.execute_script(self._CARD_ANCHOR_JS, last4)
+            except Exception:  # noqa: BLE001
+                anchor = None
         if anchor is not None and self._click_pay_after(driver, anchor):
             return True
         if self._click_label(driver, "pay now") or self._click_label(driver, "place order") or self._click_label(driver, "make payment"):
@@ -529,7 +687,25 @@ class JioMartPaymentSystem(BasePaymentSystem):
                 return False
         except Exception:  # noqa: BLE001
             pass
-        return not self._bounce_words(driver)
+        return not (self._bounce_words(driver) or card_form_message(driver))
+
+    def _form_refusal(self, driver) -> str:
+        """The store's words refusing the card while its card form is still there ('The card you entered has expired'),
+        else the error line under the filled form, else ''."""
+        try:
+            driver.switch_to.default_content()
+        except Exception:  # noqa: BLE001
+            pass
+        said = page_card_refusal(driver)
+        if said:
+            return said
+        return card_form_message(driver) if self._card_form_filled(driver) else ""
+
+    @staticmethod
+    def _card_refused(store: str, last4: str, said: str) -> RuntimeError:
+        return RuntimeError(f"{store}'s payment page (JioOnePay) refused the card ending in {last4}: '{said}'. Pay was not "
+                            "pressed again and no bank page opened. Nothing was paid. Use another card (check its expiry "
+                            "and CVV in Account Setup -> Cards), or pay by UPI / Net Banking.")
 
     def _pay_answered(self, driver, seconds: float) -> bool:
         end = time.time() + seconds
@@ -539,9 +715,9 @@ class JioMartPaymentSystem(BasePaymentSystem):
             time.sleep(0.5)
         return not self._pay_untaken(driver)
 
-    _BOUNCE_WORDS_JS = r"""const t = (document.body ? document.body.innerText : '') || '';
-      const m = t.match(/[^\n.]*(?:transaction is currently pending|payment (?:was )?(?:failed|declined|unsuccessful)|could not be processed|try another payment)[^\n.]*/i);
-      return m ? m[0].trim().slice(0, 140) : '';"""
+    _BOUNCE_WORDS_JS = (r"""const t = (document.body ? document.body.innerText : '') || '';
+      const m = t.match(/""" + CARD_REFUSAL_SENTENCE_JS + r"""|[^\n.]*(?:transaction is currently pending|payment (?:was )?(?:failed|declined|unsuccessful)|could not be processed|try another payment)[^\n.]*/i);
+      return m ? m[0].trim().slice(0, 140) : '';""")
 
     def _bounce_words(self, driver) -> str:
         try:
@@ -578,13 +754,14 @@ class JioMartPaymentSystem(BasePaymentSystem):
             if name_field is not None:
                 name_field.clear()
                 name_field.send_keys(holder)
-        expiry_digits = "".join(char for char in expiry if char.isdigit())
+        # 27 Dec 2026: parsed, not cut by position ('12/2030' was typed as '12/20')
+        parts = split_expiry(expiry)
         expiry_field = first([
             "//input[contains(@placeholder, 'MM') or contains(@name, 'expiry') or contains(@autocomplete, 'cc-exp')]",
         ])
-        if expiry_field is not None and len(expiry_digits) >= 4:
+        if expiry_field is not None and parts:
             expiry_field.clear()
-            expiry_field.send_keys(f"{expiry_digits[:2]}/{expiry_digits[2:4]}")
+            expiry_field.send_keys(f"{parts[0]}/{parts[1]}")
         cvv_field = first([
             "//input[contains(@placeholder, 'CVV') or contains(@name, 'cvv') or contains(@autocomplete, 'cc-csc')]",
         ])

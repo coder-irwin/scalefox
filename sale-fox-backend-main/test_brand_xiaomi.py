@@ -790,7 +790,10 @@ class XiaomiOrdersOnSavedCheckoutPage(unittest.TestCase):
         self.assertEqual(self.paid(), "1")
         self.assertIsNone(self.ss("proceed"))
         row = self.tbo.rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
+        # 27 Dec 2026 (Phase B contract): 'Pay now' was pressed (paid == 1) and Mi's payment page showed its order number:
+        # the order exists unpaid -> the Orders row says so and the run carries the signal
+        self.assertEqual(row["status"], "Unpaid on store", row)
+        self.assertEqual(engine.run_context.get("unpaid_store_order"), {"order_id": "1234500000000001", "store": "xiaomi"})
         for words in ("does not offer 'Kotak Mahindra Bank'", "State Bank of India", "HDFC Bank", "ICICI Netbanking",
                       "Yes Bank", "1234500000000001", "exists unpaid"):
             self.assertIn(words, row["details"])
@@ -815,7 +818,9 @@ class XiaomiOrdersOnSavedCheckoutPage(unittest.TestCase):
         # address / title, says the order may exist unpaid, and is never retried in bulk
         self.assertNotIn(engine.state["status"], ("awaiting_upi_qr", "awaiting_bank"), engine.state["logs"][-6:])
         row = self.tbo.rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
+        # 27 Dec 2026 (Phase B contract): pressed once, then an unknown page carrying an order id: it may exist unpaid
+        self.assertEqual(row["status"], "Unpaid on store", row)
+        self.assertEqual(engine.run_context.get("unpaid_store_order"), {"order_id": "5261223000123", "store": "xiaomi"})
         self.assertIn("/mi_pay.html?order_id=5261223000123", row["details"])
         self.assertIn("not a payment page the app knows", row["details"])
         self.assertIn("My Orders", row["details"])
@@ -829,7 +834,10 @@ class XiaomiOrdersOnSavedCheckoutPage(unittest.TestCase):
         self.assertEqual(self.paid(), "1", engine.state["logs"][-8:])
         self.assertNotIn(engine.state["status"], ("awaiting_upi_qr", "awaiting_bank"), engine.state["logs"][-8:])
         row = self.tbo.rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
+        # 27 Dec 2026 (Phase B contract): 'Pay now' WAS pressed (paid == 1) before Mi's firewall page answered, so an order
+        # may exist (no order number was shown) -> 'Unpaid on store' with an empty order id
+        self.assertEqual(row["status"], "Unpaid on store", row)
+        self.assertEqual(engine.run_context.get("unpaid_store_order"), {"order_id": "", "store": "xiaomi"})
         self.assertIn("MiWAF", row["details"])
         self.assertIn("0a1b2c3d4e5f60718293a4b5c6d7e8f9.1.10000001", row["details"])
         self.assertIn("My Orders", row["details"])
@@ -858,7 +866,9 @@ class XiaomiOrdersOnSavedCheckoutPage(unittest.TestCase):
         engine, _ = self.run_order(payment_method="cod", auto_approve_cod=True, auto_approve_pay=True)
         self.assertEqual(self.paid(), "1")
         row = self.tbo.rows()[-1]
-        self.assertEqual(row["status"], "Failed", row)
+        # 27 Dec 2026 (review R4 F12): Place order WAS pressed and no confirmation came -> an order may exist on Mi:
+        # "Unpaid on store" (bulk never retries that profile), not a plain "Failed"
+        self.assertEqual(row["status"], "Unpaid on store", row)
         self.assertIn("My Orders", row["details"])
 
     def test_card_from_the_run_goes_into_juspays_boxes_then_the_bank_otp(self):

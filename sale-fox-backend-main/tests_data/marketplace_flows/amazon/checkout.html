@@ -1,0 +1,76 @@
+<!doctype html><meta charset=utf-8><title>Secure checkout (synthetic replica)</title>
+<!-- HAND-WRITTEN SYNTHETIC REPLICA (27 Dec 2026): only the ids, names and button wordings that
+     unified_automation._amazon_apply_chosen_address looks for; every name, number and address is made up.
+     ?s=<scenario> picks the account's saved addresses and what the store answers to "Use this address". -->
+<body style="font-family:sans-serif;margin:10px">
+<p>Secure checkout</p>
+<div class=page><div class=col><div class=box>
+  <div id=addr-block style="border:1px solid #ccc;padding:8px;width:700px">
+    <h3 id=deliv>Delivering to <span id=dname></span></h3>
+    <div id=dtext></div>
+    <a href="#" id=change style="display:inline-block;width:60px" onclick="openList();return false">Change</a>
+  </div>
+</div></div></div>
+<div class=a-popover role=dialog id=list-pop style="display:none;border:1px solid #999;padding:8px;width:700px">
+  <h4>Delivery addresses (<span id=count></span>)</h4>
+  <div id=rows></div>
+  <span class=a-button><input type=submit id=deliver value="Deliver to this address" onclick="deliverHere()"></span>
+  <p><a href="#" id=add-new style="display:inline-block;width:240px" onclick="openForm();return false">Add a new delivery address</a></p>
+</div>
+<div role=dialog id=form-pop style="display:none;border:1px solid #999;padding:8px;width:700px">
+  <h4>Enter a new delivery address</h4>
+  <select id=address-ui-widgets-countryCode-dropdown-nativeId><option value=US>United States</option><option value=IN>India</option></select><br>
+  <label>Full name (First and Last name) <input id=address-ui-widgets-enterAddressFullName value="Account Holder"></label><br>
+  <label>Mobile number <input id=address-ui-widgets-enterAddressPhoneNumber></label><br>
+  <label>Pincode <input id=address-ui-widgets-enterAddressPostalCode maxlength=6 oninput="pinTyped(this.value)"></label><br>
+  <label>Flat, House no., Building, Company, Apartment <input id=address-ui-widgets-enterAddressLine1></label><br>
+  <label>Area, Street, Sector, Village <input id=address-ui-widgets-enterAddressLine2></label><br>
+  <label>Landmark <input id=address-ui-widgets-landmark></label><br>
+  <label>Town/City <input id=address-ui-widgets-enterAddressCity></label><br>
+  <label>State <select id=address-ui-widgets-enterAddressStateOrRegion-dropdown-nativeId>
+    <option>Choose a state</option><option>DELHI</option><option>MAHARASHTRA</option><option>KARNATAKA</option></select></label><br>
+  <div id=suggest></div><div id=err style="color:#b00"></div>
+  <span class=a-button><input type=submit id=use value="Use this address" onclick="useAddress()"></span>
+</div>
+<p>Payment method</p>
+<script>
+const S = new URLSearchParams(location.search).get('s') || 'saved';
+const OTHER = {name: 'Example Person', text: 'Flat 7, Demo Residency, Sample Nagar, MUMBAI, MAHARASHTRA 400001, India'};
+const CHOSEN = {name: 'Testraj Singh', text: 'Second Floor, AB-12C, Samplepur Road, Testapuri, NEW DELHI, DELHI 110001, India'};
+const FORMATTED = {name: 'TESTRAJ SINGH', text: '2ND FLR AB 12-C SAMPLEPUR RD TESTAPURI, NEW DELHI 110001, India'};
+const BOOKS = {saved: [OTHER, CHOSEN], missing: [OTHER], formatted: [OTHER, FORMATTED], invalid: [OTHER],
+               unserviceable: [OTHER], full: [OTHER]};
+const ANSWERS = {invalid: 'Please enter a valid 10 digit mobile number.',
+                 unserviceable: 'We are unable to deliver to this PIN code. Choose another address.',
+                 full: 'You have reached the maximum number of saved addresses. Delete an address to add a new one.'};
+window.book = BOOKS[S].slice(); window.added = []; window.useClicks = 0;
+let current = OTHER, chosenRow = -1;
+function show() { document.getElementById('dname').innerText = current.name; document.getElementById('dtext').innerText = current.text; }
+function openList() {
+  document.getElementById('count').innerText = book.length;
+  document.getElementById('rows').innerHTML = book.map((a, i) => '<div class=a-row style="margin:4px 0"><label>' +
+    '<input type=radio name=destinationSubmissionUrl value=' + i + ' onclick="chosenRow=' + i + '"> <b>' + a.name + '</b> ' + a.text +
+    '</label></div>').join('');
+  document.getElementById('list-pop').style.display = 'block'; }
+function deliverHere() { if (chosenRow < 0) return; current = book[chosenRow]; document.getElementById('list-pop').style.display = 'none'; show(); }
+function openForm() { document.getElementById('list-pop').style.display = 'none'; document.getElementById('form-pop').style.display = 'block'; }
+function pinTyped(v) { if (v.length !== 6) return;
+  const c = document.getElementById('address-ui-widgets-enterAddressCity'); if (!c.value) c.value = 'NEW DELHI';
+  document.getElementById('address-ui-widgets-enterAddressStateOrRegion-dropdown-nativeId').value = 'DELHI'; }
+const val = id => document.getElementById('address-ui-widgets-' + id).value;
+function useAddress() {
+  window.useClicks++;
+  if (ANSWERS[S]) { document.getElementById('err').innerText = ANSWERS[S]; return; }
+  // the store suggests its own spelling once; the same button accepts it
+  if (window.useClicks === 1) { document.getElementById('suggest').innerText = 'Review your address: we suggest SAMPLEPUR ROAD, TESTAPURI'; return; }
+  const a = {name: val('enterAddressFullName'),
+             text: [val('enterAddressLine1'), val('enterAddressLine2'), val('landmark'), val('enterAddressCity'),
+                    document.getElementById('address-ui-widgets-enterAddressStateOrRegion-dropdown-nativeId').value,
+                    val('enterAddressPostalCode')].filter(Boolean).join(', ') + ', India'};
+  window.added.push({name: a.name, mobile: val('enterAddressPhoneNumber'), pincode: val('enterAddressPostalCode'),
+    line1: val('enterAddressLine1'), line2: val('enterAddressLine2'), landmark: val('landmark'), city: val('enterAddressCity'),
+    state: document.getElementById('address-ui-widgets-enterAddressStateOrRegion-dropdown-nativeId').value,
+    country: document.getElementById('address-ui-widgets-countryCode-dropdown-nativeId').value});
+  book.push(a); current = a; document.getElementById('form-pop').style.display = 'none'; show(); }
+show();
+</script></body>

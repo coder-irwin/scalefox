@@ -765,6 +765,12 @@ def _watch(engine, driver, stop: threading.Event, deadline: float, start_url: st
     # _known_or_read_order). The UPI wait keeps the early read (the person scans the QR from a phone).
     if (engine.state.get("upi") or {}).get("kind", "upi") != "bank":
         _note_order_at_qr(engine, driver)
+    if order_at_press_store(engine) and not (engine.state.get("upi") or {}).get("order_id"):
+        # 27 Dec 2026 (review R4-F4): vivo's cashier address carries its order number; note it before Paytm / the bank
+        # moves the window away (only the address handed over is read)
+        found = order_number_in_url(start_url)
+        if found:
+            _set(engine, order_id=found)
     typer: Optional[threading.Thread] = None  # a bank-OTP typing worker that outlived its deadline (17 Dec 2026)
     # 17 Dec 2026 14:08:49 (Croma recon): a store may name its own 'payment did not go through' signal
     # (bank_step_bounced); it counts only once the window has LEFT the store (the bank step began).
@@ -1132,9 +1138,43 @@ def _store_bounce(engine, url: str, text: str) -> str:
         return ""
 
 
+# 27 Dec 2026 (edge-case review R4-F4 / F1): vivo / OPPO / Mi create the order when their final button is pressed, and
+# this watch starts only after that press (brand_payment hands over at awaiting_upi_qr / awaiting_bank). A watch there
+# that ends unpaid therefore leaves an order on the store, even when its number was never read. Same set as
+# unified_automation.UNPAID_ORDER_STORES (not imported: this module stays light).
+UNPAID_ON_STORE = "Unpaid on store"   # = unified_automation.UNPAID_ON_STORE (the Orders row status)
+ORDER_AT_PRESS_STORES = {"vivo": "vivo", "oppo": "oppo", "xiaomi": "xiaomi", "mi": "xiaomi"}
+# the store's order number in its payment page's address (vivo's cashier: .../cashier...?orderNo=V2612...; the same
+# parameters brand_payment reads when the payment page opens)
+_ORDER_PARAM_RE = re.compile(r"[?&#](?:orderNo|orderId|order_no|order_id|orderSn)=([A-Za-z0-9-]{6,40})")
+
+
+def order_at_press_store(engine) -> str:
+    """'vivo' | 'oppo' | 'xiaomi' when the watched store created its order at its final press, else ''."""
+    return ORDER_AT_PRESS_STORES.get(str(getattr(engine, "brand", "") or "").lower().replace(" ", ""), "")
+
+
+def order_number_in_url(url: Any) -> str:
+    """The store's order number carried by a payment page address ('' = none)."""
+    m = _ORDER_PARAM_RE.search(str(url or ""))
+    return m.group(1) if m else ""
+
+
+def _brand_order_from_page(engine, driver) -> str:
+    """vivo / OPPO / Mi: the order number in the window's current address (vivo's cashier page carries orderNo when
+    seen on the replica; the live address is NOT SEEN). Reads the address only: no tab, no click, no store contact."""
+    if not order_at_press_store(engine) or driver is None:
+        return ""
+    try:
+        return order_number_in_url(driver.current_url)
+    except Exception:  # noqa: BLE001 - the Chrome may already be gone
+        return ""
+
+
 def _known_or_read_order(engine, driver) -> str:
     """The order ID noted at watch start, or one read now (end of the watch; the Chrome may already be gone)."""
-    return str((engine.state.get("upi") or {}).get("order_id") or "") or _order_before_payment(engine, driver)
+    return (str((engine.state.get("upi") or {}).get("order_id") or "") or _order_before_payment(engine, driver)
+            or _brand_order_from_page(engine, driver))
 
 
 def _order_before_payment(engine, driver) -> str:
@@ -1184,25 +1224,49 @@ def _order_before_payment(engine, driver) -> str:
 
 def _finish(engine, state: str, order_id: str, detail: str) -> None:
     order_id = order_id or str((engine.state.get("upi") or {}).get("order_id") or "")
-    _set(engine, state=state, order_id=order_id, detail=detail, qr=None, ended=time.time())
-    engine.log(detail, "SUCCESS" if state == "paid" else "WARNING")
-    status = {"paid": "completed", "stopped": "awaiting_upi_qr"}.get(state, "error")
     kind = "UPI" if (engine.state.get("upi") or {}).get("kind", "upi") == "upi" else "Bank"
     title = {"paid": f"Order confirmed ({kind} paid)", "failed": f"{kind} payment not completed",
              "expired": f"{kind} payment not completed", "stopped": f"Awaiting {kind} payment"}[state]
     unpaid_order = bool(order_id) and state != "paid"
-    if unpaid_order:
-        title = f"{kind} not paid - order {order_id} is open on {engine.brand}"
-        detail = (f"{detail} {engine.brand} created order {order_id} before the payment; it is unpaid. "
-                  "Pay it from the store's My Orders (Revise Payment) or cancel it there / from the Orders page.")
-    elif state != "paid":
-        detail = f"{detail} No order was placed."
+    # 27 Dec 2026 (review R4-F4 / F1): on vivo / OPPO / Mi the order exists once the final button was pressed (this watch
+    # only runs after it), number read or not: never "No order was placed". The unpaid sentence goes into upi.detail too
+    # (bulk reads it: bulk_fill.UNPAID_LEFT / bulk_runner.BRAND_FINAL never retry that profile) and the run context gets
+    # unpaid_store_order, so the Orders row says 'Unpaid on store'.
+    press_store = order_at_press_store(engine) if state != "paid" else ""
+    store = str(engine.brand or "the store")
+    if press_store:
+        if order_id:
+            title = f"{kind} not paid - order {order_id} is open on {store}"
+            detail = (f"{detail} {store} created order {order_id} when its final button was pressed and it is unpaid: an "
+                      f"unpaid order may exist on {store}; check {store}'s My Orders (pay it there or let it close).")
+        else:
+            title = f"{kind} not paid - an unpaid order may exist on {store}"
+            detail = (f"{detail} An unpaid order may exist on {store}; check {store}'s My Orders (its order number was "
+                      "not read; pay it there or let it close).")
+        ctx = engine.run_context if isinstance(getattr(engine, "run_context", None), dict) else None
+        if ctx is not None and not ctx.get("rehearsal"):
+            old = ctx.get("unpaid_store_order") if isinstance(ctx.get("unpaid_store_order"), dict) else {}
+            ctx["unpaid_store_order"] = {"order_id": str(order_id or old.get("order_id") or ""), "store": press_store}
+        _set(engine, state=state, order_id=order_id, detail=detail, qr=None, ended=time.time())
+        engine.log(detail, "WARNING")
+    else:
+        _set(engine, state=state, order_id=order_id, detail=detail, qr=None, ended=time.time())
+        engine.log(detail, "SUCCESS" if state == "paid" else "WARNING")
+        if unpaid_order:
+            title = f"{kind} not paid - order {order_id} is open on {engine.brand}"
+            detail = (f"{detail} {engine.brand} created order {order_id} before the payment; it is unpaid. "
+                      "Pay it from the store's My Orders (Revise Payment) or cancel it there / from the Orders page.")
+        elif state != "paid":
+            detail = f"{detail} No order was placed."
+    status = {"paid": "completed", "stopped": "awaiting_upi_qr"}.get(state, "error")
     with engine.lock:
         if state != "stopped":
             engine.state["status"] = status
             engine.state["upi_qr_active"] = False
         engine.state["notification"] = {"brand": engine.brand, "status": title, "reason": detail,
                                         "time": time.strftime("%H:%M:%S")}
+        if press_store and isinstance((engine.run_context or {}).get("unpaid_store_order"), dict):
+            engine.state["notification"]["unpaid_store_order"] = dict(engine.run_context["unpaid_store_order"])
     try:
         from order_log import update_order
         ctx = engine.run_context or {}
@@ -1213,9 +1277,12 @@ def _finish(engine, state: str, order_id: str, detail: str) -> None:
                 changes["order_id"] = order_id
             if unpaid_order:
                 changes["status"] = "Payment pending"
+            if press_store:
+                changes["status"] = UNPAID_ON_STORE
             if state != "stopped":
                 update_order(ctx["recorded_at"], engine.brand, changes)
-            elif unpaid_order:  # Stop pressed: the row keeps 'Awaiting' but must carry the store's order ID
-                update_order(ctx["recorded_at"], engine.brand, {"order_id": order_id, "details": detail})
+            elif unpaid_order or press_store:  # Stop pressed: the row keeps 'Awaiting' but must carry the store's order
+                update_order(ctx["recorded_at"], engine.brand,
+                             {"details": detail, **({"order_id": order_id} if order_id else {})})
     except Exception as exc:  # the run state above is still correct; the Orders page can be fixed by hand
         engine.log(f"Could not update the order log after the UPI result: {exc}", "WARNING")

@@ -103,7 +103,7 @@ class PersonCvvTests(unittest.TestCase):
         with patch.object(base_payment.time, "sleep"):
             base_payment.wait_for_person_cvv(object(), engine, "4321", "Amazon", length_fn=lambda d: next(lengths))
         self.assertEqual(engine.logs[0][0], "HANDOFF")
-        self.assertIn("never types it", engine.logs[0][1])
+        self.assertIn("no CVV is saved for this card", engine.logs[0][1])  # 27 Dec 2026: CVV saved with the card
 
     def test_times_out_with_nothing_ordered(self):
         engine = self.Engine()

@@ -214,11 +214,14 @@ class ApiTests(TempFiles):
         r = c.put("/api/setup/profiles/flipkart", json={"profiles": [{"account": 1, "login": "9876543210"}]})
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(c.put("/api/setup/profiles/flipkart", json={"profiles": [{"account": 1, "login": "x"}]}).status_code, 400)
-        # 27 Dec 2026 (step 11): a CVV sent with a card is never saved (ignored, with a notice), never a 400 on its value
+        # 27 Dec 2026 (owner, Phase B): the CVV is saved with the card and validated (a 1-digit CVV is a 400)
         r = c.put("/api/setup/cards", json={"cards": [{"last4": "1234", "cvv": "1"}]})
+        self.assertEqual(r.status_code, 400, r.get_json())
+        self.assertIn("CVV", r.get_json()["error"])
+        r = c.put("/api/setup/cards", json={"cards": [{"last4": "1234", "cvv": "123"}]})
         self.assertEqual(r.status_code, 200, r.get_json())
-        self.assertIn("never saved", r.get_json()["notice"])
-        self.assertNotIn('"cvv"', a.CARDS_LOCAL.read_text())
+        self.assertTrue(r.get_json()["cards"][0]["cvv_saved"])
+        self.assertIn('"cvv": "123"', a.CARDS_LOCAL.read_text())
         self.assertEqual(c.put("/api/setup/cards", json={"cards": [{"last4": "1234"}]}).status_code, 200)
         self.assertEqual(c.put("/api/setup/defaults", json={"netbanking_bank": "ICICI Bank"}).status_code, 200)
         self.assertEqual(c.put("/api/setup/email", json={"notify_to": "x"}).status_code, 400)
@@ -280,7 +283,8 @@ class InboxButtonTests(TempFiles):
 
 class FullCardTests(unittest.TestCase):
     """16 Dec 2026 (owner): save the card once (name, number, expiry); the dashboard sees only the last 4; the number is
-    kept when the dashboard saves the list again; the CVV given for one buy reaches the bot but is never written."""
+    kept when the dashboard saves the list again. 27 Dec 2026 (owner, Phase B): the CVV is saved with it too (more in
+    test_cvv_saved.py)."""
     def setUp(self):
         import tempfile
         self.tmp = Path(tempfile.mkdtemp())
@@ -295,7 +299,7 @@ class FullCardTests(unittest.TestCase):
         else:
             os.environ["AUTOMATION_CARDS_FILE"] = self.old[1]
 
-    def test_save_mask_resave_and_cvv_in_memory_only(self):
+    def test_save_mask_resave_and_saved_cvv(self):
         out = a.save_cards([{"label": "Test card", "name": "test user", "number": "4111 1111 1111 1111", "expiry": "12/30"}])
         shown = out["cards"][0]
         self.assertEqual((shown["last4"], shown["name"], shown["full_details"]), ("1111", "TEST USER", True))
@@ -304,24 +308,24 @@ class FullCardTests(unittest.TestCase):
         stored = [c for c in json.loads(a.CARDS_LOCAL.read_text()) if not c.get("test")][0]
         self.assertEqual((stored["number"], stored["expiry"], stored["label"]), ("4111111111111111", "12/30", "Renamed"))
         self.assertNotIn("cvv", stored)
-        # 27 Dec 2026 (step 11): a CVV sent with a full card is NOT kept; the dashboard is told so
+        # 27 Dec 2026 (owner, Phase B): a CVV sent with a full card is saved; the dashboard only learns cvv_saved
         out = a.save_cards([{"label": "Renamed", "name": "TEST USER", "number": "4111111111111111", "expiry": "12/30", "cvv": "321"}])
-        self.assertIn("never saved", out["notice"])
+        self.assertNotIn("notice", out)
         shown = a.list_cards()[0]
-        self.assertFalse(shown["cvv_saved"]); self.assertNotIn("cvv", shown)
-        a.save_cards([{"label": "Again", "last4": "1111", "name": "TEST USER"}])
+        self.assertTrue(shown["cvv_saved"]); self.assertNotIn("cvv", shown)
+        a.save_cards([{"label": "Again", "last4": "1111", "name": "TEST USER"}])  # resaved from the list: CVV kept
         raw = a.CARDS_LOCAL.read_text()
-        self.assertNotIn("321", raw); self.assertNotIn("cvv", raw)
+        self.assertIn('"cvv": "321"', raw)
         if sys.platform != "win32":  # Windows: icacls instead of mode bits (test_private_files)
             self.assertEqual(stat.S_IMODE(a.CARDS_LOCAL.stat().st_mode), 0o600)
-        for b in a.CARDS_LOCAL.parent.glob(a.CARDS_LOCAL.name + ".bak-*"):  # no backup holds the CVV either
-            self.assertNotIn("321", b.read_text())
+            for b in a.CARDS_LOCAL.parent.glob(a.CARDS_LOCAL.name + ".bak-*"):  # backups are private too
+                self.assertEqual(stat.S_IMODE(b.stat().st_mode), 0o600)
         from payment_systems.base_payment import get_configured_card, load_cards, card_has_full_details
         idx = next(i for i, c in enumerate(load_cards()) if c["last4"] == "1111" and not c.get("test"))
         class E: run_context = {"card_cvv": "123"}; imported_cards = []
         card = get_configured_card(E(), idx)
         self.assertTrue(card_has_full_details(card))
-        self.assertEqual(card["cvv"], "123")  # the CVV typed for this buy reaches the bot (memory only)
+        self.assertEqual(card["cvv"], "123")  # a CVV given for this buy wins (memory only)
         class E2: run_context = {}; imported_cards = []
-        self.assertEqual(get_configured_card(E2(), idx)["cvv"], "")  # nothing typed: no CVV at all
-        self.assertFalse(card_has_full_details(get_configured_card(E2(), idx)))
+        self.assertEqual(get_configured_card(E2(), idx)["cvv"], "321")  # nothing typed: the saved CVV is filled in
+        self.assertTrue(card_has_full_details(get_configured_card(E2(), idx)))

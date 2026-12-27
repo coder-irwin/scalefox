@@ -65,7 +65,13 @@ BRAND_FINAL = re.compile(r" refused at '| needs a signed-in account at '|: the '
                          r"\bMiWAF\b|firewall blocked the request|"
                          # 24 Dec 2026: after the store's final button the order exists (vivo / OPPO / Mi): a failure on
                          # its payment page says so and is never retried (a retry would place a second order)
-                         r"an unpaid order may exist| exists unpaid|order may exist unpaid", re.I)
+                         r"an unpaid order may exist| exists unpaid|order may exist unpaid|"
+                         # 27 Dec 2026 (Phase B): the engine's notice for an unpaid order left on vivo / OPPO / Mi
+                         r"unpaid order left on ", re.I)
+
+
+# a unit whose detail says the store kept an unpaid order (bulk_fill.UNPAID_LEFT, _unpaid_detail, _unpaid_after_payment)
+UNPAID_TEXT_RE = re.compile(r"unpaid order left on|an unpaid order may exist| exists unpaid|order may exist unpaid", re.I)
 
 
 def brand_final(detail: str) -> bool:
@@ -229,13 +235,126 @@ def _save_job(batch: Dict[str, Any]) -> None:
              batch.get("message", ""), batch["started_at"], _now(), batch.get("finished_at")))
 
 
+_CVV_FIELDS = ("card_cvv", "cvv", "cvc", "cvv2", "csc", "security_code")
+
+
+def _strip_cvv(value: Any) -> Any:
+    """A copy of value with every CVV-like key removed at any depth (dicts inside dicts / lists)."""
+    if isinstance(value, dict):
+        return {k: _strip_cvv(v) for k, v in value.items() if str(k).lower() not in _CVV_FIELDS}
+    if isinstance(value, list):
+        return [_strip_cvv(v) for v in value]
+    return value
+
+
 def _safe_request(request: Dict[str, Any]) -> Dict[str, Any]:
-    """The request as stored with the job: no CVV anywhere (also not in the backup cards)."""
-    out = {k: v for k, v in request.items() if k not in ("card_cvv", "cvv")}
-    if isinstance(out.get("backup_cards"), list):
-        out["backup_cards"] = [{k: v for k, v in c.items() if k not in ("card_cvv", "cvv")} if isinstance(c, dict) else c
-                               for c in out["backup_cards"]]
-    return out
+    """The request as stored with the job: no CVV anywhere (top level, backup cards, the per-profile plan, nested
+    per-order card dicts such as orders[].card). 27 Dec 2026: the CVV may be saved with the card in the cards file, but
+    the job database never holds one."""
+    return _strip_cvv(dict(request or {}))
+
+
+# ---------------------------------------------------------------------------
+# 27 Dec 2026 (owner, Phase B): every order may use its own address and card; each bulk row says which (last 4 only)
+# ---------------------------------------------------------------------------
+CARD_METHODS = ("cards", "card", "credit_debit", "emi")
+# the profile was signed out while its checkout ran (marketplace login wall, brand store sign-in step)
+SIGNED_OUT_MID = re.compile(r"is not signed in|not signed in any more|is not logged in|needs a signed-in account|"
+                            r"login was not completed|sign-in wall|signed out", re.I)
+
+
+def order_choice(engine, req: Dict[str, Any]) -> Dict[str, str]:
+    """{'address': 'Home (110001)' / "Profile's own saved address" / '', 'card_last4': '1234' / ''} for one order."""
+    try:
+        import delivery_addresses
+        address = delivery_addresses.choice_label(req.get("delivery_address"), bool(req.get("own_address")))
+    except Exception:  # noqa: BLE001
+        address = ""
+    card = ""
+    if str(req.get("payment_method") or "").lower() in CARD_METHODS:
+        try:
+            card = _card_last4(engine, int(req.get("card_index") or 0)) or str(req.get("card_last4") or "")[-4:]
+        except (TypeError, ValueError):
+            card = str(req.get("card_last4") or "")[-4:]
+    return {"address": address, "card_last4": card}
+
+
+def _card_gone(engine, req: Dict[str, Any]) -> str:
+    """'' when the chosen card is still the one at its index (or no card is used); else the stop text. A card removed
+    from Account Setup after the Buy started shifts the list: never pay with whatever card took its place."""
+    want = re.sub(r"\D", "", str(req.get("card_last4") or ""))[-4:]
+    if len(want) != 4 or str(req.get("payment_method") or "").lower() not in CARD_METHODS:
+        return ""
+    try:
+        cards = engine.available_cards()
+    except Exception:  # noqa: BLE001
+        return ""
+    index = int(req.get("card_index") or 0)
+    if 0 <= index < len(cards) and str(cards[index].get("last4") or "")[-4:] == want:
+        return ""
+    hits = [i for i, c in enumerate(cards) if str(c.get("last4") or "")[-4:] == want and not c.get("test")]
+    if len(hits) == 1:
+        req["card_index"] = hits[0]  # the same card moved in the list
+        return ""
+    return (f"The card ending in {want} is not saved on this computer any more (removed from Account Setup → Cards after "
+            f"the Buy started). Nothing was ordered on profile {req.get('account')}; choose another card for it.")
+
+
+def _signed_out_detail(engine, req: Dict[str, Any], detail: str) -> str:
+    """The order's detail, saying 'sign in again' when the profile was signed out during its checkout."""
+    if not detail or not SIGNED_OUT_MID.search(detail) or "sign in again" in detail.lower():
+        return detail
+    store = str(getattr(engine, "brand", "") or "the store")
+    return (f"Profile {req.get('account')} is not signed in on {store} any more (signed out during checkout): sign in "
+            f"again in Account Setup. Nothing was ordered on this profile. ({detail[:220]})")
+
+
+def _unpaid_detail(engine, detail: str) -> Dict[str, Any]:
+    """{'unpaid_store_order': {...}, 'detail': ...} when the store kept an unpaid order (vivo / OPPO / Mi), else {}."""
+    ctx = getattr(engine, "run_context", None) or {}
+    got = ctx.get("unpaid_store_order")
+    if not isinstance(got, dict):
+        try:
+            from unified_automation import unpaid_store_order
+            got = unpaid_store_order(engine, str((getattr(engine, "state", {}) or {}).get("status") or ""), detail)
+        except Exception:  # noqa: BLE001
+            got = None
+    if not isinstance(got, dict):
+        return {}
+    store = str(got.get("store") or getattr(engine, "brand", "") or "the store")
+    notice = f"Unpaid order left on {store}{' (' + str(got['order_id']) + ')' if got.get('order_id') else ''}; it closes by itself."
+    return {"unpaid_store_order": {"order_id": str(got.get("order_id") or ""), "store": store},
+            "detail": detail if "unpaid order left on" in detail.lower() else f"{notice} {detail}".strip()}
+
+
+def _order_exists_before_payment(engine) -> bool:
+    """vivo / OPPO / Mi create the order before payment (unified_automation.UNPAID_ORDER_STORES), or the run said the
+    store kept an unpaid order (run_context['unpaid_store_order'])."""
+    if _store_kept_unpaid_order(engine):
+        return True
+    try:
+        from unified_automation import UNPAID_ORDER_STORES
+    except Exception:  # noqa: BLE001
+        UNPAID_ORDER_STORES = {"vivo", "oppo", "xiaomi", "mi"}
+    return str(getattr(engine, "brand", "") or "").lower().replace(" ", "") in UNPAID_ORDER_STORES
+
+
+def _unpaid_marker(engine) -> Dict[str, str]:
+    ctx = getattr(engine, "run_context", None) or {}
+    got = ctx.get("unpaid_store_order") if isinstance(ctx.get("unpaid_store_order"), dict) else {}
+    upi = (getattr(engine, "state", {}) or {}).get("upi") or {}
+    return {"order_id": str(got.get("order_id") or upi.get("order_id") or ""),
+            "store": str(got.get("store") or getattr(engine, "brand", "") or "the store")}
+
+
+def _unpaid_after_payment(engine, detail: str) -> str:
+    """The unit's detail with the unpaid-order notice in front (bulk_fill.UNPAID_LEFT / BRAND_FINAL read it)."""
+    if "unpaid order left on" in str(detail or "").lower():
+        return detail
+    got = _unpaid_marker(engine)
+    notice = (f"Unpaid order left on {got['store']}{' (' + got['order_id'] + ')' if got['order_id'] else ''}; it closes "
+              "by itself. This profile is not tried again.")
+    return f"{notice} {detail or ''}".strip()
 
 
 def _ensure_items(batch: Dict[str, Any], order_reqs: List[Dict[str, Any]]) -> None:
@@ -300,8 +419,12 @@ def run_one_order(engine, brand_key: str, req: Dict[str, Any], batch_tag: str) -
 
 def verify_unconfirmed(engine, req: Dict[str, Any]):
     """The final click may have happened (REQUIRES_REVIEW): read the store's My Orders in a second tab.
-    Returns ('confirmed', order_id) for a NEW order of this product, ('not_placed', '') when the newest matching order is
-    one the app already knows (or none), ('unknown', '') when the store could not be read (no Chrome, no reader)."""
+    Returns ('confirmed', order_id) for a NEW order of this product, else ('unknown', '') - the unit stays held for a
+    person. 27 Dec 2026 (edge-case review R1-4 / C1, P0): this used to return ('not_placed', '') when the reader found
+    nothing new, and fill mode then ordered AGAIN. But the readers return None both for "unreadable" (their errors are
+    swallowed) and for "not listed yet" (My Orders lists a new order late), and a newest matching order that the app
+    already knows may just be the previous order of the same item. None of that proves nothing was placed, so the app
+    never concludes 'not placed' by itself any more."""
     driver = getattr(engine, "driver", None)
     if driver is None:
         return "unknown", ""
@@ -325,8 +448,9 @@ def verify_unconfirmed(engine, req: Dict[str, Any]):
             # 17 Dec 2026 13:14: the row may still be 'Payment pending' (card/net banking); the caller decides.
             engine.log(f"{engine.brand} My Orders shows the new order {order_id}.", "SUCCESS")
             return "confirmed", order_id
-        engine.log(f"{engine.brand} My Orders shows no new order for this product: nothing was placed.", "INFO")
-        return "not_placed", ""
+        engine.log(f"{engine.brand} My Orders shows no new order for this product yet (it may be listed late, or the page "
+                   "could not be read): the order is held for review, not placed again.", "WARNING")
+        return "unknown", ""
     except Exception as exc:  # noqa: BLE001
         engine.log(f"Could not read {engine.brand} My Orders to settle the unconfirmed order: {str(exc)[:100]}", "WARNING")
         return "unknown", ""
@@ -408,8 +532,23 @@ def _save_evidence(engine, job_id: str, idx: int) -> str:
         return ""
 
 
+def _final_pressed(engine) -> bool:
+    try:
+        from payment_systems.base_payment import final_pressed
+        return final_pressed(engine)
+    except Exception:  # noqa: BLE001
+        return bool(getattr(engine, "final_approved", False))
+
+
+def _store_kept_unpaid_order(engine) -> bool:
+    ctx = getattr(engine, "run_context", None) or {}
+    return isinstance(ctx.get("unpaid_store_order"), dict)
+
+
 def _classify(engine, status: str, stop_requested: bool, paused: bool) -> str:
-    approved = bool(getattr(engine, "final_approved", False))
+    # 27 Dec 2026 (review R2 #7 / C8): a final press made with the approval pause switched off counts like an approval
+    # (run_context['final_pressed'], base_payment.note_final_press): an error after it is never retried automatically.
+    approved = _final_pressed(engine)
     if status == "completed":
         return "CONFIRMED"
     if status in ("awaiting_upi_qr", "awaiting_bank"):
@@ -422,6 +561,12 @@ def _classify(engine, status: str, stop_requested: bool, paused: bool) -> str:
         # 24 Dec 2026 17:21 live (vivo profile 1): 'Maximum order limit reached on this account. Please use another
         # account.' right after 'Place order': the store itself refused THIS account and stayed on its order page (no
         # payment page, no order number), so the next profile may take the order.
+        return "FAILED"
+    if approved and status == "error" and _store_kept_unpaid_order(engine):
+        # 27 Dec 2026 (review R4-F5): the store itself said an unpaid order was left (vivo / OPPO / Mi / the
+        # unpaid_store_order contract): the outcome is known, so the unit FAILS with "unpaid order left on <store>" and
+        # bulk moves to the NEXT profile; this profile is never tried again (run_batch / bulk_fill skip every retry,
+        # card switch and re-queue for it). Before, an approved press always held the whole batch for review.
         return "FAILED"
     if approved or status == "awaiting_confirmation":
         return "REQUIRES_REVIEW"  # final click may have happened: never retry automatically
@@ -476,6 +621,26 @@ def run_batch(
                 return batch
             batch["status"] = "running"
             attempts = (existing or {}).get("attempts", 0)
+            if int(req.get("account") or 0) in (batch.get("_no_retry_profiles") or set()):
+                # 27 Dec 2026: this profile left an unpaid / possibly pending order earlier in this batch: never used again
+                skip = (f"Profile {req['account']} left an unpaid order on {getattr(engine, 'brand', '') or 'the store'} "
+                        "earlier in this batch (check its My Orders), so it is not used again. Nothing was ordered on it.")
+                _set_item(batch["id"], idx, status="FAILED", detail=skip[:500])
+                batch["results"].append({"index": idx, "account": req["account"], "quantity": req["quantity"],
+                                         "status": "skipped", "state": "FAILED", "detail": skip, "time": _now(),
+                                         **outcome_fields(skip, "FAILED", req.get("payment_method") or batch.get("payment_method"))})
+                continue
+            gone = _card_gone(engine, req)  # (also follows the same card to its new place in the list)
+            choice = order_choice(engine, {**req, **(batch.get("_card_override") or {})})
+            batch.setdefault("order_choices", {})[str(idx)] = choice
+            if gone:
+                # nothing was opened on the store: this order fails, the next orders go on
+                _set_item(batch["id"], idx, status="FAILED", detail=gone[:500])
+                batch["results"].append({"index": idx, "account": req["account"], "quantity": req["quantity"],
+                                         "status": "error", "state": "FAILED", "detail": gone, "time": _now(), **choice,
+                                         **outcome_fields(gone, "FAILED", req.get("payment_method") or batch.get("payment_method"))})
+                engine.log(f"Bulk {batch['id']}: {gone}", "WARNING")
+                continue
             while True:
                 attempts += 1
                 batch["current"] = {"index": idx, "account": req["account"], "quantity": req["quantity"], "attempt": attempts}
@@ -500,12 +665,20 @@ def run_batch(
                 notification = engine.state.get("notification") or {}
                 detail = notification.get("reason") or engine.state.get("error") or ""
                 state = _classify(engine, status, stop_event.is_set(), pause_event.is_set())
+                unpaid = _unpaid_detail(engine, detail) if state not in ("CONFIRMED", "SUBMITTED", "REHEARSED") else {}
+                detail = unpaid.get("detail", detail)
+                if state == "FAILED":
+                    detail = _signed_out_detail(engine, req, detail)
                 if rehearse is not None and rehearse.get("seen") and not getattr(engine, "final_approved", False):
                     seen = rehearse["seen"]
                     state = "REHEARSED"
                     detail = (f"Rehearsal: profile {req['account']} reached '{seen['label']}' ({seen['total']}); "
                               "stopped there, nothing was ordered."
                               + (f" Evidence: {Path(rehearse['evidence']).name}" if rehearse.get("evidence") else ""))
+                if (notification.get("status") == "Rehearsal passed" and status == "cancelled" and batch.get("rehearsal")
+                        and state != "REHEARSED" and not getattr(engine, "final_approved", False)):
+                    # 27 Dec 2026 (FC): a Test-only run that stopped on purpose before saving the store's address form
+                    state, detail = "REHEARSED", notification.get("reason") or detail
                 if notification.get("status") == "Card check passed" and status == "cancelled":
                     # 10 Dec 2026: card checks stopped the batch after order 1 ("ended as 'cancelled'"): reaching the card
                     # form IS this mode's final step, so it counts like a rehearsed order and the next profile runs.
@@ -514,6 +687,10 @@ def run_batch(
                               "or ordered.")
                 if state == "FAILED" and not stop_event.is_set():
                     refusal = card_refused(engine, batch, req, detail)
+                    if refusal and refusal["switched"] and unpaid:
+                        # 27 Dec 2026 (review R4-F1): the store kept an unpaid order on THIS profile: the next card
+                        # serves the next profile, never this one again (a second order would be placed here)
+                        refusal = None
                     if refusal and refusal["switched"]:
                         # the bank refused this card: the same unit again at once with the next card (nothing was paid)
                         _set_item(batch["id"], idx, status="PENDING", detail=refusal["message"][:500])
@@ -521,7 +698,8 @@ def run_batch(
                         continue
                 # 17 Dec 2026 (bug #10): in fill mode the fill loop retries a glitch itself, so the runner retries once
                 # (10 s) instead of twice (10 s + 30 s): a hopeless unit costs ~20 s, not ~80 s
-                if state == "FAILED" and attempts <= int(batch.get("max_retries", MAX_RETRIES)) and is_recoverable(detail) and not stop_event.is_set():
+                if (state == "FAILED" and not unpaid and attempts <= int(batch.get("max_retries", MAX_RETRIES))
+                        and is_recoverable(detail) and not stop_event.is_set()):
                     wait = RETRY_BACKOFF[min(attempts - 1, len(RETRY_BACKOFF) - 1)]
                     _set_item(batch["id"], idx, status="PENDING", detail=f"retry in {wait:.0f}s after: {detail[:200]}")
                     batch["message"] = f"Order {idx}: recoverable error, retrying in {wait:.0f}s (attempt {attempts + 1})."
@@ -532,10 +710,13 @@ def run_batch(
                     continue
                 break
             confirmed = _confirmed_in_order_log(tag) if state == "CONFIRMED" else None
+            if state == "FAILED" and UNPAID_TEXT_RE.search(detail or ""):
+                batch.setdefault("_no_retry_profiles", set()).add(int(req.get("account") or 0))
             _set_item(batch["id"], idx, status=state, detail=detail[:500],
                       order_recorded_at=(confirmed or {}).get("recorded_at"), order_id=(confirmed or {}).get("order_id"))
             batch["results"].append({"index": idx, "account": req["account"], "quantity": req["quantity"],
-                                     "status": status, "state": state, "detail": detail, "time": _now(),
+                                     "status": status, "state": state, "detail": detail, "time": _now(), **choice,
+                                     **({"unpaid_store_order": unpaid["unpaid_store_order"]} if unpaid else {}),
                                      **outcome_fields(detail, state, req.get("payment_method") or batch.get("payment_method"))})
             batch["current"] = None
             if state == "PENDING" and pause_event.is_set():  # stopped while paused before submission: redo later
@@ -634,6 +815,19 @@ def run_batch(
                     _set_item(batch["id"], idx, status="FAILED", detail=f"{upi.get('detail', '')} {refusal['message']}"[:500])
                     batch["results"][-1].update(state="FAILED", detail=upi.get("detail", ""),
                                                 **outcome_fields(upi.get("detail", ""), "FAILED", req.get("payment_method")))
+                    if refusal["switched"] and _order_exists_before_payment(engine):
+                        # 27 Dec 2026 (review R4-F1 a): on vivo / OPPO / Mi the order already exists once the payment
+                        # page opened; re-queueing the SAME profile with the next card placed a second order there.
+                        # The unit ends with the unpaid order noted; the next card serves the next orders / profiles.
+                        unpaid_note = _unpaid_after_payment(engine, upi.get("detail", ""))
+                        _set_item(batch["id"], idx, status="FAILED", detail=unpaid_note[:500])
+                        batch.setdefault("_no_retry_profiles", set()).add(int(req.get("account") or 0))
+                        batch["results"][-1].update(state="FAILED", detail=unpaid_note,
+                                                    unpaid_store_order=_unpaid_marker(engine),
+                                                    **outcome_fields(unpaid_note, "FAILED", req.get("payment_method")))
+                        batch.update(status="running", message=f"{refusal['message']} {unpaid_note[:160]}")
+                        _save_job(batch)
+                        continue
                     if refusal["switched"]:
                         order_reqs.append(req)  # the same unit again (nothing was paid), with the next card
                         batch.update(status="running", message=refusal["message"])
@@ -642,7 +836,23 @@ def run_batch(
                     batch.update(status="failed", message=f"{refusal['message']} ({units_text(batch)}.)")
                     return batch  # the units left stay PENDING: Resume with another card places them
                 if not stop_event.is_set():
-                    _set_item(batch["id"], idx, status="FAILED", detail=upi.get("detail", "UPI payment not completed.")[:500])
+                    not_paid = upi.get("detail", "UPI payment not completed.")
+                    if _order_exists_before_payment(engine):
+                        # 27 Dec 2026 (review R4-F1 b): "the bank page has timed out. Nothing was paid." on vivo / OPPO /
+                        # Mi leaves the store's unpaid order: say so, so the fill loop never glitch-retries this profile
+                        not_paid = _unpaid_after_payment(engine, not_paid)
+                        batch["results"][-1].update(state="FAILED", detail=not_paid, unpaid_store_order=_unpaid_marker(engine))
+                    else:
+                        # 27 Dec 2026 (coordinator decision): a marketplace QR / bank wait that expired after the final
+                        # press may still have a pending order on the store (Amazon / Flipkart create one at that press).
+                        # The result is unknown: "check My Orders", and this profile is never tried again (the words
+                        # below are bulk_fill.UNPAID_LEFT / BRAND_FINAL ones: no glitch retry, next profile).
+                        store = str(getattr(engine, "brand", "") or "the store")
+                        not_paid = (f"{not_paid} The payment step was reached, so an unpaid order may exist on {store}: "
+                                    f"check {store}'s My Orders before ordering again. This profile is not tried again.")
+                        batch["results"][-1].update(state="FAILED", detail=not_paid)
+                    _set_item(batch["id"], idx, status="FAILED", detail=not_paid[:500])
+                    batch.setdefault("_no_retry_profiles", set()).add(int(req.get("account") or 0))
                     pause_event.set()
                     batch.update(status="paused", message=(f"Order {idx} was not paid ({upi.get('detail', '')[:140]}). "
                                                            "Resume to go on with the next order, or Cancel bulk."))
@@ -829,8 +1039,10 @@ def public_view(batch) -> Dict[str, Any]:
     view.setdefault("units_awaiting_payment", 0)
     view.setdefault("orders_awaiting_payment", 0)
     view.setdefault("refused_cards", [])
+    choices = batch.get("order_choices") or {}
     try:
-        view["items"] = [{**it, **outcome_fields(it.get("detail"), it.get("status"), batch.get("payment_method"))}
+        view["items"] = [{**it, **outcome_fields(it.get("detail"), it.get("status"), batch.get("payment_method")),
+                          **choices.get(str(it.get("idx")), {})}
                          for it in items(batch["id"])]
     except Exception:
         view["items"] = []

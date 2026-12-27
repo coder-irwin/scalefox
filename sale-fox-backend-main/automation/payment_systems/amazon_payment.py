@@ -19,9 +19,10 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import Select
 
-from .base_payment import (select_all_key, BasePaymentSystem, card_has_full_details, card_last4, card_not_saved_error,
+from .base_payment import (_COD_SELECTED_JS, BasePaymentSystem, note_final_press, card_has_full_details, card_last4, card_not_saved_error,
                            get_configured_card, stop_if_card_check, wait_for_person_cvv,
-                           click_pay_button, decline_save_card_prompt, save_card_prompt_visible, settle_after_pay)
+                           click_pay_button, decline_save_card_prompt, save_card_prompt_visible, settle_after_pay,
+                           CARD_REFUSAL_RE, CARD_REFUSAL_SENTENCE_JS, select_all_key, split_expiry, untick_save_card_boxes)
 
 logger = logging.getLogger("AmazonPaymentSystem")
 
@@ -291,6 +292,41 @@ const i = t.search(/cash on delivery(\/pay on delivery)?|pay on delivery/i);  //
 return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
 """
 
+    _COD_LISTED_JS = r"""
+const pat = /cash on delivery|pay on delivery/i;
+const others = /\b(UPI|Credit|Debit|Card|Net ?Banking|EMI|Wallet|Pay Later|Amazon Pay)\b/i;
+const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+return [...document.querySelectorAll('input[type=radio]')].some(i => {
+  if (!vis(i) && !(i.parentElement && vis(i.parentElement))) return false;
+  const lab = ((i.labels && i.labels[0]) || i.closest('label') || {}).innerText || '';
+  let t = lab;
+  for (let n = i.parentElement, k = 0; !pat.test(t) && n && k < 3; n = n.parentElement, k++) {
+    if (n.querySelectorAll('input[type=radio]').length > 1) break;
+    t = n.innerText || '';
+  }
+  return pat.test(t) && t.length < 240 && !others.test(t.replace(/cash on delivery|pay on delivery/gi, ' '));
+});"""
+
+    def _cod_state(self, driver, wait: float = 0.0) -> str:
+        """'cod' (a checked, enabled Cash on Delivery radio: base_payment's read-back), 'unchecked' (Amazon's payment
+        list still shows a COD radio but it is not the checked one) or 'gone' (no payment list on screen, e.g. the
+        collapsed review page after 'Use this payment method')."""
+        end = time.time() + max(0.0, wait)
+        while True:
+            try:
+                driver.switch_to.default_content()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if driver.execute_script(_COD_SELECTED_JS):
+                    return "cod"
+                listed = bool(driver.execute_script(self._COD_LISTED_JS))
+            except Exception:  # noqa: BLE001
+                listed = False
+            if time.time() >= end:
+                return "unchecked" if listed else "gone"
+            time.sleep(0.25)
+
     def _pay_cod(self, driver, engine, product_name: str) -> bool:
         engine.log("Selecting Amazon Cash on Delivery / Pay on Delivery...", "ACTION")
         self._decline_prime_upsell(driver, engine)
@@ -312,6 +348,14 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
         )
         if not selected:
             raise RuntimeError("Amazon did not show a Cash on Delivery option.")
+        # 27 Dec 2026 (edge-case review R1-5 / A2, P0): the click "lands" even on a greyed COD row worded other than
+        # 'Unavailable' ("Not eligible for Pay on Delivery"), selects nothing, and 'Place your order' then submitted the
+        # method Amazon had pre-selected (Amazon Pay balance: money moves without an OTP). COD must read back as the
+        # checked option before anything else is pressed.
+        if self._cod_state(driver, wait=3.0) != "cod":
+            raise RuntimeError("Amazon did not select Cash on Delivery after it was clicked (another payment method may "
+                               "still be selected), so Place your order was not pressed. Cash on Delivery was not "
+                               "selected. Nothing was ordered.")
         engine.log("Cash on Delivery selected on Amazon.", "SUCCESS")
         time.sleep(1.2)
         self._click_label(driver, "use this payment method") or self._click_label(driver, "continue")
@@ -320,7 +364,12 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
             time.sleep(1)
             try:
                 self._decline_prime_upsell(driver, engine)
+                if self._cod_state(driver, wait=0) == "unchecked":
+                    # the payment list is still on screen and COD is no longer the checked option (Amazon re-drew it)
+                    raise RuntimeError("Amazon no longer shows Cash on Delivery as the selected payment method, so Place "
+                                       "your order was not pressed. Cash on Delivery was not selected. Nothing was ordered.")
                 if self._click_label(driver, "place your order") or self._click_label(driver, "place order"):
+                    note_final_press(engine, "Place your order")
                     clicked = True
                     break
             except Exception as exc:  # noqa: BLE001
@@ -466,6 +515,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
                 if (self._click_label(driver, "pay with net banking") or self._click_label(driver, "pay with upi")
                         or self._click_label(driver, "place your order and pay") or self._click_label(driver, "place your order")
                         or self._click_label(driver, "pay now")):
+                    note_final_press(engine, f"Place your order ({label})")
                     clicked = True
                     break
             except Exception as exc:  # noqa: BLE001
@@ -480,13 +530,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
         # 'This is a pending order … place the same order again?' instead of the bank/UPI step. The person asked
         # for this order, so confirm it once; if Amazon still does not move on, say so instead of 'awaiting bank'.
         if self._pending_order_page(driver):
-            engine.log("Amazon asks whether to place the same order again (an unpaid order of this item is pending): confirming once.", "ACTION")
-            self._click_label(driver, "pay with net banking") or self._click_label(driver, "pay with upi") \
-                or self._click_label(driver, "place your order and pay") or self._click_label(driver, "place your order")
-            time.sleep(5)
-            if self._pending_order_page(driver):
-                raise RuntimeError("Amazon kept showing 'This is a pending order' and did not open the payment step. "
-                                   "Nothing was paid; cancel or pay the pending Amazon order first.")
+            self._stop_on_pending_order(engine)
         with engine.lock:
             engine.state["status"] = "awaiting_upi_qr" if is_upi else "awaiting_bank"
             engine.state["upi_qr_active"] = is_upi
@@ -542,7 +586,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
                 said = self._popup_error_text(driver)
                 raise RuntimeError(
                     f"Amazon did not add the card ending in {last4}: the add-card popup stayed open after Continue"
-                    + (f" and says '{said}'" if said else "") + ". Nothing was ordered."
+                    + (f" and says '{said}'" if said else "") + ". Nothing was ordered or paid."
                 )
             engine.log("Clicked Continue on the add-card popup.", "SUCCESS")
             time.sleep(1.0)
@@ -597,19 +641,23 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
             if self._label_visible(driver, "select a billing address"):
                 self._confirm_billing_address(driver, engine)
                 continue
+            # 27 Dec 2026 (edge-case review R1-1, P0): after ANY final press the loop ends. 'Pay with card **NNNN' used to
+            # be pressed again when its text was still on the page 1.2 s later (normal while Amazon creates the order),
+            # through click_pay_button in the same pass or _click_pay_with_card in the next one: a second order.
             if self._click_label(driver, "place your order") or self._click_label(driver, "pay now"):
+                note_final_press(engine, "Place your order")
                 engine.log("Clicked Place your order.", "SUCCESS")
                 placed = True
                 break
             if self._click_pay_with_card(driver, last4):
+                note_final_press(engine, f"Pay with card **{last4}")
                 engine.log(f"Clicked Pay with card **{last4}.", "SUCCESS")
                 placed = True
-                time.sleep(1.2)
-                if not self._pay_with_card_visible(driver, last4):
-                    break
+                break
             # any other final wording ('Make payment', 'Proceed to pay', 'Confirm & Pay', 'Place your order and pay')
             if self._visit_documents(driver, lambda current: click_pay_button(
                     current, last4, clicker=self.click_element_hard, search_frames=False)):
+                note_final_press(engine, "pay button")
                 engine.log("Clicked Amazon's pay button.", "SUCCESS")
                 placed = True
                 break
@@ -622,12 +670,7 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
         # for a card too. Confirm it once; if Amazon still does not move on, say so instead of 'awaiting bank'.
         time.sleep(2)
         if self._pending_order_page(driver):
-            engine.log("Amazon asks whether to place the same order again (an unpaid order of this item is pending): confirming once.", "ACTION")
-            self._click_label(driver, "place your order") or self._click_label(driver, "pay now") or self._click_pay_with_card(driver, last4)
-            time.sleep(5)
-            if self._pending_order_page(driver):
-                raise RuntimeError("Amazon kept showing 'This is a pending order' and did not open the card's bank step. "
-                                   "Nothing was paid; cancel or pay the pending Amazon order first.")
+            self._stop_on_pending_order(engine)
         # Amazon declining the card ('Payment declined / There was a problem with your payment / Revise payment') on
         # its own page is not the bank step: say what the store says instead of waiting 15 min for an OTP.
         # 18 Dec 2026: the shared after-Pay classifier first (settle_after_pay, as Flipkart / JioMart / Croma / Reliance):
@@ -806,9 +849,11 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
             )
         return bool(cvv) and entered["cvv"]
 
+    # 27 Dec 2026: the store's card refusal sentence first ('The card you entered has expired', 'This card type is not
+    # accepted', 'The CVV you entered is incorrect'), so the stop quotes it
     _POPUP_ERROR_JS = r"""const t = (document.body ? document.body.innerText : '') || '';
-      const m = t.match(/(please (check|enter) (your|a valid) card[^.\n]{0,80}|invalid card[^.\n]{0,60}|card number (is )?(invalid|incorrect)[^.\n]{0,40}|not (a )?valid[^.\n]{0,60}|unable to (add|verify)[^.\n]{0,60}|declined[^.\n]{0,60})/i);
-      return m ? m[1].trim() : '';"""
+      const m = t.match(/(__CARD__|please (check|enter) (your|a valid) card[^.\n]{0,80}|invalid card[^.\n]{0,60}|card number (is )?(invalid|incorrect)[^.\n]{0,40}|not (a )?valid[^.\n]{0,60}|unable to (add|verify)[^.\n]{0,60}|declined[^.\n]{0,60})/i);
+      return m ? m[1].trim() : '';""".replace("__CARD__", CARD_REFUSAL_SENTENCE_JS)
 
     def _popup_error_text(self, driver) -> str:
         def attempt(current):
@@ -824,6 +869,18 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
             pass
         return next((f for f in found if f), "")
 
+    @staticmethod
+    def _stop_on_pending_order(engine) -> None:
+        """27 Dec 2026 (edge-case review R1-1 / A7): Amazon answered the final press with 'This is a pending order …
+        place the same order again?'. That prompt used to be confirmed with a SECOND final press (17 Dec, bug #65); the
+        rule now is one final press per run, so the run stops and the person decides on Amazon."""
+        engine.log("Amazon asks whether to place the same order again (an unpaid order of this item is pending). The "
+                   "final button was pressed once and is not pressed again.", "WARNING")
+        raise RuntimeError("Amazon answered with 'This is a pending order … place the same order again?' (an unpaid order "
+                           "of this item is pending on this account). The final button was pressed once and is not "
+                           "pressed again. Check Amazon's My Orders: pay or cancel the pending order there before "
+                           "ordering again.")
+
     def _pending_order_page(self, driver) -> bool:
         try:
             if "duplicateOrder" in (driver.current_url or ""):
@@ -837,11 +894,12 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
     # amazon.in, an OTP box is visible, or an ACS / 3ds / bank iframe is shown); 'declined' = Amazon's own wording that
     # the card was refused; 'unknown' = neither yet (the watcher keeps looking; nothing is clicked here).
     _BANK_OR_DECLINE_JS = r"""const t = (document.body ? document.body.innerText : '') || '';
-      const declined = t.match(/payment (?:was )?(?:declined|failed|unsuccessful|not (?:successful|approved))|there was a problem with your payment|card (?:was )?declined|revise (?:your )?payment|payment revision needed|could not be processed|unable to (?:process|authori[sz]e) (?:your|the) payment|not accepted by your bank/i);
+      const declined = t.match(/__CARD__|payment (?:was )?(?:declined|failed|unsuccessful|not (?:successful|approved))|there was a problem with your payment|card (?:was )?declined|revise (?:your )?payment|payment revision needed|could not be processed|unable to (?:process|authori[sz]e) (?:your|the) payment|not accepted by your bank/i);
       const otp = [...document.querySelectorAll('input')].some(i => i.offsetParent && !/hidden|checkbox|radio|submit|button/.test(i.type) && /otp|one.?time|passcode|verification code|auth.?code|security code/i.test((i.placeholder||'') + ' ' + (i.name||'') + ' ' + (i.id||'') + ' ' + (i.getAttribute('aria-label')||'')));
       const acs = [...document.querySelectorAll('iframe')].some(f => f.offsetParent && /acs|3ds|secure|arcot|cardinal|netsafe|bank|otp|authenticat/i.test((f.src || '') + ' ' + (f.name || '') + ' ' + (f.id || '')));
       const asks = /\bOTP\b|one[- ]time password/i.test(t);
-      return {declined: declined ? declined[0] : '', otp: otp || (asks && /enter/i.test(t)), acs, host: location.hostname};"""
+      return {declined: declined ? declined[0].trim() : '', otp: otp || (asks && /enter/i.test(t)), acs, host: location.hostname};""".replace(
+        "__CARD__", CARD_REFUSAL_SENTENCE_JS)
 
     def _bank_or_decline(self, driver, seconds: float = 8) -> tuple:
         """Returns ('bank', '') | ('declined', store wording) | ('unknown', '')."""
@@ -863,8 +921,8 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
 
     # the store's own words when settle_after_pay said 'bounced' (its failed / pending wording or Amazon's decline wording)
     _BOUNCED_WORDS_JS = r"""const t = (document.body ? document.body.innerText : '') || '';
-      const m = t.match(/transaction is currently pending|payment (?:was )?(?:declined|failed|unsuccessful|not (?:successful|approved))|there was a problem with your payment|card (?:was )?declined|revise (?:your )?payment|could not be processed|try another payment|unable to (?:process|authori[sz]e) (?:your|the) payment|not accepted by your bank/i);
-      return m ? m[0] : '';"""
+      const m = t.match(/__CARD__|transaction is currently pending|payment (?:was )?(?:declined|failed|unsuccessful|not (?:successful|approved))|there was a problem with your payment|card (?:was )?declined|revise (?:your )?payment|could not be processed|try another payment|unable to (?:process|authori[sz]e) (?:your|the) payment|not accepted by your bank/i);
+      return m ? m[0].trim() : '';""".replace("__CARD__", CARD_REFUSAL_SENTENCE_JS)
 
     def _bounced_words(self, driver) -> str:
         try:
@@ -878,8 +936,13 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
             engine.raise_if_cancelled()
             if not self._add_card_popup_open(driver):
                 return True
+            # 27 Dec 2026 (owner rule): a pre-ticked 'Save this card' box in the popup is unticked (read back) first
+            untick_save_card_boxes(driver, "Amazon", engine)
             self._click_popup_continue(driver)
             time.sleep(1.2)
+            # the popup answered with the store's card refusal (expired / card type / CVV): Continue is not pressed again
+            if self._add_card_popup_open(driver) and CARD_REFUSAL_RE.search(self._popup_error_text(driver)):
+                return False
         return not self._add_card_popup_open(driver)
 
     def _click_popup_continue(self, driver) -> bool:
@@ -1797,12 +1860,10 @@ return i >= 0 && /^.{0,160}unavailable/i.test(t.slice(i, i + 200));
         return self._visit_documents(driver, check)
 
     def _expiry_parts(self, expiry: str):
-        digits = re.sub(r"\D", "", expiry)
-        if len(digits) >= 6:
-            return digits[:2], digits[2:6]
-        if len(digits) >= 4:
-            return digits[:2], "20" + digits[2:4]
-        raise ValueError("The selected card expiry must include a month and a year.")
+        parts = split_expiry(expiry)  # 27 Dec 2026: '1/30' and '12-2030' too; (MM, YYYY) for Amazon's dropdowns
+        if not parts:
+            raise ValueError("The selected card expiry must include a month and a year.")
+        return parts[0], "20" + parts[1]
 
     def _visit_documents(self, driver, visitor) -> bool:
         def run_here() -> bool:

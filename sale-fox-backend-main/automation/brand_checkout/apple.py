@@ -1343,8 +1343,10 @@ class AppleAdapter(BrandAdapter):
                                r"offers|subscri|applecare|protection|insurance|trade.?in|send me|email me|sms|whatsapp",
                                re.I)
 
-    def _review_checks(self, info: Dict[str, Any]) -> List[str]:
-        """What on Apple's review page differs from what this run asked for / saw (empty = all the same)."""
+    def _review_checks(self, info: Dict[str, Any], check_payment: bool = True) -> List[str]:
+        """What on Apple's review page differs from what this run asked for / saw (empty = all the same).
+        check_payment=False (card path, 27 Dec 2026): Apple's card wording on the review page has not been seen, so
+        the payment line is not compared; item, quantity, total, GSTIN, business name and delivery PIN still are."""
         bad: List[str] = []
         items = info.get("items") or []
         title = self._title
@@ -1370,9 +1372,9 @@ class AppleAdapter(BrandAdapter):
             want_name = self._expected_gst_name(self._gstin)
             if not want_name or self._name_key(want_name) != self._name_key(info.get("business_name")):
                 bad.append(f"business name: Apple shows '{info.get('business_name')}', expected '{want_name or '?'}'")
-        if self._pay_name and _norm(self._pay_name) not in _norm(info.get("pay_with")):
+        if check_payment and self._pay_name and _norm(self._pay_name) not in _norm(info.get("pay_with")):
             bad.append(f"payment: Apple shows '{info.get('pay_with')}', expected {self._pay_name}")
-        if self._bank and _norm(self._bank) not in _norm(info.get("pay_with")):
+        if check_payment and self._bank and _norm(self._bank) not in _norm(info.get("pay_with")):
             bad.append(f"bank: Apple shows '{info.get('pay_with')}', expected {self._bank}")
         if self._ship_pin and self._ship_pin not in (info.get("ship_to") or ""):
             bad.append(f"delivery address: PIN {self._ship_pin} not in '{info.get('ship_to')}'")
@@ -1400,11 +1402,11 @@ class AppleAdapter(BrandAdapter):
                 done["left_alone"].append({"label": box["label"][:80], "checked": box["checked"]})
         return done
 
-    def _review_result(self, step: str, **extra) -> StepResult:
+    def _review_result(self, step: str, check_payment: bool = True, **extra) -> StepResult:
         info = self.read_review()
         if not info.get("button"):
             return self.result(step, PAGE_CHANGED, "Apple's review page has no final button.", review=info)
-        bad = self._review_checks(info)
+        bad = self._review_checks(info, check_payment=check_payment)
         if bad:  # nothing is ticked on a page that does not match the request
             return self.result(step, STORE_REFUSED, "Apple's review page does not match the request: " + "; ".join(bad),
                                store_words=info.get("heading", ""), page="review", mismatches=bad, review=info, **extra)

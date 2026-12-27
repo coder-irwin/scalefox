@@ -144,7 +144,7 @@ class FirstRunWizardE2E(unittest.TestCase):
         self.d.get(BASE)
         self.wait("return !!document.querySelector('[data-testid=first-run-wizard]')")
         self.wait("return !!document.querySelector('[data-testid=frw-step-welcome]')")
-        self.assertIn("never saves a card's CVV", self.body())
+        self.assertIn("filled in automatically at payment", self.body())  # 27 Dec 2026 (Phase B): CVV saved
         self.assertNotIn("owner", self.body().lower())
         self.shot("01_welcome.png")
 
@@ -226,27 +226,32 @@ class FirstRunWizardE2E(unittest.TestCase):
         self.wait("return !document.querySelector('[data-testid=address-form]') && document.body.innerText.includes('110001')")
         self.shot("09_address_saved.png")
 
-        # 7. cards: no CVV box; an expired card is explained; the saved file keeps the number, never a CVV
+        # 7. cards (27 Dec 2026, Phase B): a CVV box with plain wording; an expired card, a bad number and a short CVV
+        #    are explained; the saved file keeps number + CVV (0600); the list shows "CVV saved ✓", never the value
         self.click("frw-next")
         self.wait("return !!document.querySelector('[data-testid=new-card-form]')")
-        self.assertFalse(self.js("return !!document.getElementById('nc-cvv')"))
-        self.assertFalse(self.js("return [...document.querySelectorAll('label')].some(l => /cvv/i.test(l.innerText))"))
-        self.assertIn("The CVV is never saved", self.body())
+        self.assertTrue(self.js("return document.getElementById('nc-cvv').type === 'password'"))
+        self.assertIn("Saved on this laptop only; filled automatically at payment.", self.body())
+        self.assertNotIn("never saved", self.body())
         self.type("#nc-name", "TEST USER")
         self.type("#nc-number", "4111111111111112")
         self.type("#nc-expiry", "0120")
+        self.type("#nc-cvv", "12")
         self.js("[...document.querySelectorAll('[data-testid=new-card-form] button')].find(b => b.innerText === 'Save card').click()")
-        self.wait("return document.body.innerText.includes('This card has expired') && document.body.innerText.includes('card number is not valid')")
+        self.wait("return document.body.innerText.includes('This card has expired') && document.body.innerText.includes('card number is not valid')"
+                  " && document.body.innerText.includes(\"Visa card's CVV has 3 digits\")")
         self.shot_at("10_card_validation.png", "new-card-form")
         self.type("#nc-number", "4111111111111111")
         self.type("#nc-expiry", "1230")
+        self.type("#nc-cvv", "123")
         self.js("[...document.querySelectorAll('[data-testid=new-card-form] button')].find(b => b.innerText === 'Save card').click()")
         self.wait("return document.body.innerText.includes('Card saved.')")
         self.wait("return [...document.querySelectorAll('[data-testid=saved-card]')].some(li => li.innerText.includes('•••• 1111'))")
         self.assertNotIn("4111111111111111", self.body())
+        self.wait("return [...document.querySelectorAll('[data-testid=cvv-saved]')].some(e => e.innerText.includes('CVV saved ✓'))")
         raw = self.cards_file.read_text()
         self.assertIn("4111111111111111", raw)  # kept locally so the app can type the card at checkout
-        self.assertNotIn("cvv", raw.lower())
+        self.assertIn('"cvv": "123"', raw)      # and its CVV, filled in at the payment step
         if sys.platform != "win32":  # Windows: icacls instead of mode bits (test_private_files)
             self.assertEqual(oct(self.cards_file.stat().st_mode & 0o777), "0o600")
         self.shot("11_card_saved.png")

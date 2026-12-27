@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>Product page (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: product pages with the stores' stock wording only (?store=). No Buy Now / Add to Cart is drawn,
+     as on the real pages when the item cannot be bought; the product name and price are made up. -->
+<body style="font-family:sans-serif"><h1>Galaxy Example 5G (Testing Blue, 128 GB)</h1><div>&#8377;9,999</div><div id=s></div>
+<script>
+const words = {
+  amazon: '<div id=availability><span>Currently unavailable.</span><br>We don’t know when or if this item will be back in stock.</div>',
+  flipkart: '<div>Sold Out</div><div>This item is currently out of stock</div><button style="width:160px;height:36px">NOTIFY ME</button>',
+  jiomart: '<div>Out of Stock</div><button style="width:160px;height:36px">Notify Me</button>',
+  reliance: '<div>Currently unavailable online. Visit nearest store.</div><button style="width:160px;height:36px">Notify Me</button>',
+};
+document.getElementById('s').innerHTML = words[new URLSearchParams(location.search).get('store') || 'amazon'];
+</script></body>

@@ -15,10 +15,12 @@ import logging
 from typing import Dict, Any, Optional, Tuple
 from selenium.webdriver.common.by import By
 
-from .base_payment import (COD_LABEL_RE, cod_is_selected, control_disabled, BasePaymentSystem, get_configured_card, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, card_has_full_details,
+from .base_payment import (_CVV_IN_ROW_JS, chosen_card_row, note_final_press, final_pressed, COD_LABEL_RE, cod_is_selected, control_disabled, BasePaymentSystem, get_configured_card, PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, card_has_full_details,
                            card_last4, card_not_saved_error, click_pay_button, cvv_length_anywhere,
                            decline_save_card_prompt, fill_cvv_anywhere, save_card_prompt_visible,
-                           select_saved_card_generic, settle_after_pay, stop_if_card_check, wait_for_person_cvv)
+                           select_saved_card_generic, settle_after_pay, stop_if_card_check, wait_for_person_cvv,
+                           CARD_REFUSAL_PATTERN, CARD_REFUSAL_RE, card_form_message, card_refusal_words,
+                           untick_save_card_boxes)
 
 logger = logging.getLogger("ReliancePaymentSystem")
 
@@ -35,7 +37,9 @@ URL_ORDER_ID_RE = re.compile(r"[?&]order_?id=([A-Za-z0-9-]{8,30})", re.I)
 GATEWAY_FAILED_RE = re.compile(
     r"(payment (?:has )?(?:failed|declined|unsuccessful|was declined|could not be (?:processed|completed))|"
     r"transaction (?:has )?(?:failed|declined|was declined|could not be (?:processed|completed))|"
-    r"(?:card|bank) (?:has )?declined[^.\n]{0,60}|could not be processed)",
+    r"(?:card|bank) (?:has )?declined[^.\n]{0,60}|could not be processed|"
+    # 27 Dec 2026: the gateway refusing the card itself (expired / wrong CVV / card type not accepted)
+    + CARD_REFUSAL_PATTERN + r")",
     re.I)
 
 
@@ -94,45 +98,46 @@ class ReliancePaymentSystem(BasePaymentSystem):
         if "cod" in p_meth:
             engine.log("Selecting Cash on Delivery on Reliance Digital...", "ACTION")
             # Only a COD control may be clicked: never "any radio" and never a label that merely
-            # contains the letters "COD" (e.g. "Apply coupon CODE").
-            cod_xpath = (
-                "//input[@type='radio' and (contains(translate(@value, 'cod', 'COD'), 'COD')"
-                " or contains(translate(@id, 'COD', 'cod'), 'cod'))]"
-                " | //label[contains(., 'Cash on Delivery') or contains(., 'Pay on Delivery')"
-                " or normalize-space(.)='COD']"
-            )
+            # contains the letters "COD" (e.g. "Apply coupon CODE"). 27 Dec 2026 (review R2-3): the old XPath's
+            # translate() matched radios whose value / id merely CONTAIN c-o-d ('Code10', 'pincode-110001'), so an
+            # address or coupon radio was clicked, read back as 'selected' and CONFIRM ORDER went out with UPI.
+            # Now see _COD_CONTROLS_JS: whole-token 'cod' value / id AND the radio's own label / row says Cash / Pay
+            # on Delivery, or a label whose whole text is exactly that wording.
             try:
-                # 27 Dec 2026 (fail-open fix): a greyed COD row says why in the store's own words: stop with them.
+                # 27 Dec 2026 (H4 replica proof, fail-open): the xpath matched the DISABLED COD radio / its label, the
+                # click 'succeeded' without selecting anything and CONFIRM ORDER went out with the pre-selected UPI.
+                # Now: the store's 'not available' words stop the run; disabled controls are skipped; CONFIRM ORDER
+                # only once a COD radio reads back as selected.
                 import store_says
                 words = store_says.option_unavailable(driver, COD_LABEL_RE)
                 if words:
-                    raise RuntimeError(store_says.unavailable_message(engine, "Reliance Digital", "Cash on Delivery",
-                                                                      words, store_says.page_total(driver)))
-                clicked = selected = False
-                for r in driver.find_elements(By.XPATH, cod_xpath):
-                    # the xpath also matches a DISABLED COD radio / its label: clicking it "works" but selects nothing
-                    if r.is_displayed() and not control_disabled(driver, r) and self.click_element_hard(driver, r):
-                        clicked = True
-                        if cod_is_selected(driver, wait=1.5):  # else try the next COD control (radio, then label)
-                            selected = True
+                    raise RuntimeError(store_says.unavailable_message(engine, "Reliance Digital", "Cash on Delivery", words,
+                                                                      store_says.page_total(driver)))
+                cod_selected = False
+                offered = False
+                for r in self._cod_controls(driver):
+                    if not r.is_displayed() or not self._cod_control_enabled(driver, r):
+                        continue
+                    offered = True
+                    if self.click_element_hard(driver, r):
+                        if self._cod_reads_selected(driver, r):
+                            cod_selected = True
+                            engine.log("Selected Cash on Delivery on Reliance Digital.", "SUCCESS")
                             break
-                if not clicked:
+                if not cod_selected:
                     # Do NOT go on to "Confirm Order": that would submit whatever method is selected.
                     raise RuntimeError(
+                        ("Reliance Digital did not select Cash on Delivery after it was clicked (no COD option reads as "
+                         "selected), so CONFIRM ORDER was not pressed. Nothing was submitted.") if offered else
                         "Reliance Digital did not show a Cash on Delivery option. Nothing was submitted."
                     )
-                if not selected:
-                    raise RuntimeError(
-                        "Reliance Digital did not offer Cash on Delivery as a selectable option (it was clicked but "
-                        "did not become selected), so CONFIRM ORDER was not pressed. Nothing was submitted."
-                    )
-                engine.log("Selected Cash on Delivery on Reliance Digital.", "SUCCESS")
 
                 time.sleep(1.5)
                 placed = False
                 for b in driver.find_elements(By.XPATH, "//button[contains(., 'CONFIRM ORDER') or contains(., 'Place Order') or contains(., 'Proceed To Pay')]"):
                     if b.is_displayed():
                         self.click_element_hard(driver, b)
+                        note_final_press(engine, "CONFIRM ORDER")
                         engine.log("Clicked Confirm Order for Reliance COD!", "SUCCESS")
                         placed = True
                         break
@@ -210,6 +215,130 @@ class ReliancePaymentSystem(BasePaymentSystem):
             # save-card prompt declined, settle_after_pay, honest bounce, 'awaiting_bank' for the dashboard OTP step.
             return self._pay_card(driver, engine, product_name, card_index, custom_card, gateway)
 
+    @staticmethod
+    def _cod_target(driver, control):
+        """The radio a COD control stands for: itself, its label's `for` target or the radio inside the label. Reads
+        every attribute defensively (a control that cannot say what it is counts as the radio itself)."""
+        tag = str(getattr(control, "tag_name", "") or "").lower()
+        if tag in ("", "input"):
+            return control
+        get_attribute = getattr(control, "get_attribute", None)
+        try:
+            target = get_attribute("for") if get_attribute else None
+            if target:
+                found = driver.find_elements(By.ID, target)
+                if found:
+                    return found[0]
+            find = getattr(control, "find_elements", None)
+            inside = find(By.XPATH, ".//input[@type='radio']") if find else []
+            return inside[0] if inside else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _cod_control_enabled(self, driver, control) -> bool:
+        """False for a greyed COD radio (disabled / aria-disabled, or inside an aria-disabled row / disabled fieldset)
+        or a label whose radio is disabled."""
+        if control_disabled(driver, control):
+            return False
+        radio = self._cod_target(driver, control)
+        for el in (control, radio):
+            if el is None:
+                continue
+            try:
+                is_enabled = getattr(el, "is_enabled", None)
+                if is_enabled is not None and not is_enabled():
+                    return False
+                get_attribute = getattr(el, "get_attribute", None)
+                if get_attribute is not None and (get_attribute("disabled") is not None
+                                                  or str(get_attribute("aria-disabled") or "").lower() == "true"):
+                    return False
+            except Exception:  # noqa: BLE001  (stale / gone: not a control we may click)
+                return False
+        return True
+
+    @staticmethod
+    def _reads_selected(el):
+        """True / False from el.is_selected(); None when the object has no such method (a non-Selenium stand-in).
+        A Selenium element that fails to answer (stale) reads as not selected."""
+        is_selected = getattr(el, "is_selected", None)
+        if is_selected is None:
+            return None
+        try:
+            return bool(is_selected())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _token_xpath(attr: str) -> str:
+        """XPath test: @attr holds 'cod' as a whole token ('cod', 'COD', 'cod-option', 'pay_cod'), never 'code',
+        'promoCode', 'pinCode' or 'barcode'."""
+        t = f"translate(@{attr}, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+        ends = " or ".join(f"substring({t}, string-length({t}) - 3) = '{sep}cod'" for sep in "-_ ")
+        mids = " or ".join(f"contains({t}, '{a}cod{b}')" for a in "-_ " for b in "-_ ")
+        starts = " or ".join(f"starts-with({t}, 'cod{sep}')" for sep in "-_ ")
+        return f"({t} = 'cod' or {starts} or {mids} or {ends})"
+
+    @classmethod
+    def cod_xpath(cls) -> str:
+        """The XPath of the page's COD controls: whole-token 'cod' radios and exact COD labels (see _cod_controls)."""
+        lower = "translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+        return (f"//input[@type='radio' and ({cls._token_xpath('value')} or {cls._token_xpath('id')})]"
+                f" | //label[{lower}='cash on delivery' or {lower}='pay on delivery' or {lower}='cod'"
+                # (the words as written on the page; kept for stand-ins that look the label up by them)
+                " or normalize-space(.)='Cash on Delivery']")
+
+    _COD_ROW_JS = r"""
+const r = arguments[0], pat = /cash on delivery|pay on delivery/i;
+const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+if (r.tagName === 'LABEL') return pat.test(norm(r.innerText)) || /^cod$/i.test(norm(r.innerText));
+const labs = [...(r.labels || [])].map(l => norm(l.innerText)).join(' ') || norm((r.closest('label') || {}).innerText);
+if (pat.test(labs)) return true;
+for (let n = r.parentElement, k = 0; n && k < 3; n = n.parentElement, k++) {
+  if (n.querySelectorAll('input[type=radio]').length > 1) break;   // past this option's own row
+  if (pat.test(norm(n.innerText).slice(0, 200))) return true;
+}
+return false;"""
+
+    def _cod_controls(self, driver) -> list:
+        """The page's COD controls: radios whose value / id holds 'cod' as a whole token AND whose own label / row says
+        Cash / Pay on Delivery, and labels whose whole text is exactly 'Cash on Delivery' / 'Pay on Delivery' / 'COD'.
+        27 Dec 2026 (review R2-3): replaces an XPath whose translate() matched any value / id CONTAINING c-o-d."""
+        try:
+            found = driver.find_elements(By.XPATH, self.cod_xpath())
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for el in found:
+            try:
+                says_cod = driver.execute_script(self._COD_ROW_JS, el)
+            except AttributeError:
+                says_cod = True   # a stand-in driver that cannot run scripts (unit tests): the XPath alone decides
+            except Exception:  # noqa: BLE001  (stale / gone)
+                says_cod = False
+            if says_cod:
+                out.append(el)
+        return out
+
+    def _cod_radio_selected(self, driver, control) -> bool:
+        """The clicked COD control's OWN radio reads back as selected. 27 Dec 2026 (review R2-3): no page-wide fallback
+        any more (it counted any selected radio whose id merely contained 'cod', e.g. 'pincode'); a label without a
+        radio of its own counts only when the page shows a checked, enabled COD radio (cod_is_selected). Only an object
+        without is_selected() (a non-Selenium stand-in) keeps the old trust in the click."""
+        radio = self._cod_target(driver, control)
+        if radio is not None:
+            return self._reads_selected(radio) is not False  # True, or None = cannot be asked (see above)
+        return cod_is_selected(driver, wait=0)
+
+    def _cod_reads_selected(self, driver, control) -> bool:
+        """After the click: a COD control reads back as selected within ~1.5 s (the store's script may take a moment).
+        Either H6's radio read-back (_cod_radio_selected) or the release guard's page check (cod_is_selected: a checked,
+        ENABLED COD radio / checkbox / aria-checked option) counts."""
+        for _ in range(3):
+            time.sleep(0.5)
+            if self._cod_radio_selected(driver, control):
+                return True
+        return False
+
     # ---------------- JioOnePay card (payments.jio.com), after Reliance's Pay Now ----------------
     GATEWAY_HOST = JIOONEPAY_HOST  # tests point this at a local replica ('' = file:// page)
 
@@ -237,7 +366,7 @@ class ReliancePaymentSystem(BasePaymentSystem):
             engine.log(f"Chose the saved JioOnePay card ending in {last4}.", "SUCCESS")
             time.sleep(1.0)
             if cvv_length_anywhere(driver) >= 0:  # the saved card asks for its CVV
-                if not (cvv and fill_cvv_anywhere(driver, cvv)):
+                if not (cvv and fill_cvv_anywhere(driver, cvv, last4)):  # that card's own CVV box (R2-4)
                     wait_for_person_cvv(driver, engine, last4, store)
                 else:
                     engine.log(f"Entered the CVV for the card ending in {last4} (from the local cards file).", "SUCCESS")
@@ -261,15 +390,29 @@ class ReliancePaymentSystem(BasePaymentSystem):
         if decline_save_card_prompt(driver, clicker=self.click_element_hard):
             engine.log("Declined JioOnePay's save-card prompt (the card is not stored).", "INFO")
             time.sleep(0.8)
+        # 27 Dec 2026 (owner rule): a pre-ticked 'save this card' box inside the form is unticked (read back) before Pay
+        untick_save_card_boxes(driver, "JioOnePay", engine)
         if not self._press_card_pay(driver, gateway, last4):
             raise RuntimeError(f"JioOnePay did not show a Pay button after the card ending in {last4} was entered. Nothing was paid.")
-        # 17 Dec 2026 14:53 live: Pay was 'pressed' but JioOnePay kept the filled card form; make sure it was taken
+        note_final_press(engine, "JioOnePay Pay")
+        # 17 Dec 2026 14:53 live: Pay was 'pressed' but JioOnePay kept the filled card form; make sure it was taken.
+        # 27 Dec 2026: a card refusal under the form (expired / wrong CVV / card type) IS the answer: never press again.
         if not self._form_left(driver, 8.0):
+            refusal = self._form_refusal(driver)
+            if refusal:
+                raise self._card_refused(last4, refusal)
+            untick_save_card_boxes(driver, "JioOnePay", engine)
             if self._pay_untaken(driver) and self._press_card_pay(driver, gateway, last4):
                 engine.log("JioOnePay still showed the card form after Pay; pressed its Pay once more.", "WARNING")
             if not self._form_left(driver, 15.0):
+                refusal = self._form_refusal(driver)
+                if refusal:
+                    raise self._card_refused(last4, refusal)
                 raise RuntimeError(f"JioOnePay did not take the Pay press for the card ending in {last4}: its card form "
                                    "is still on screen. Nothing was paid. Start again, or pay by UPI / Net Banking.")
+        refusal = self._form_refusal(driver)
+        if refusal:
+            raise self._card_refused(last4, refusal)
         engine.log(f"Submitted the card ending in {last4} on JioOnePay. The bank's OTP page follows.", "SUCCESS")
 
         where, said = self._settle_card(driver, engine, gateway, last4)
@@ -286,6 +429,8 @@ class ReliancePaymentSystem(BasePaymentSystem):
             raise RuntimeError(f"Reliance Digital returned 'payment not successful' for the card ending in {last4} "
                                "(order-status success=false). Nothing was paid; the unpaid Reliance order lapses. "
                                "Check the card, or pay by UPI / Net Banking.")
+        if where == "bounced" and CARD_REFUSAL_RE.search(said or ""):
+            raise self._card_refused(last4, said)
         if where == "bounced":
             raise RuntimeError(f"JioOnePay did not open the bank page for the card ending in {last4}: it came back with "
                                f"'{said or 'payment failed'}'. Nothing was paid (the unpaid Reliance order lapses). "
@@ -330,7 +475,24 @@ class ReliancePaymentSystem(BasePaymentSystem):
                 return False
         except Exception:  # noqa: BLE001
             pass
-        return not self._gateway_failure(driver)
+        return not (self._gateway_failure(driver) or card_form_message(driver))
+
+    def _form_refusal(self, driver) -> str:
+        """On JioOnePay with the card form still there: its words refusing the card, else the error line under the
+        filled form, else ''."""
+        if not self._on_gateway(driver):
+            return ""
+        said = self._gateway_failure(driver)
+        if said and CARD_REFUSAL_RE.search(said):
+            return said
+        return card_form_message(driver) if self._card_form_open(driver) else ""
+
+    @staticmethod
+    def _card_refused(last4: str, said: str) -> RuntimeError:
+        return RuntimeError(f"JioOnePay (Reliance Digital's payment page) refused the card ending in {last4}: '{said}'. "
+                            "Pay was not pressed again and no bank page opened. Nothing was paid (the unpaid Reliance "
+                            "order lapses). Use another card (check its expiry and CVV in Account Setup -> Cards), or pay "
+                            "by UPI / Net Banking.")
 
     def _form_left(self, driver, seconds: float) -> bool:
         """True once Pay got an answer (form gone, prompt or failure note shown) within `seconds`."""
@@ -379,10 +541,18 @@ class ReliancePaymentSystem(BasePaymentSystem):
             driver.switch_to.default_content()
         except Exception:  # noqa: BLE001
             pass
-        try:
-            anchor = driver.execute_script(self._CARD_ANCHOR_JS, last4)
-        except Exception:  # noqa: BLE001
-            anchor = None
+        anchor = None
+        row = chosen_card_row(driver)
+        if row is not None:  # a saved card was chosen: its own CVV box (else its row) is the anchor (review R2-4)
+            try:
+                anchor = driver.execute_script(_CVV_IN_ROW_JS, row) or row
+            except Exception:  # noqa: BLE001
+                anchor = None
+        if anchor is None:
+            try:
+                anchor = driver.execute_script(self._CARD_ANCHOR_JS, last4)
+            except Exception:  # noqa: BLE001
+                anchor = None
         if anchor is not None and gateway._click_pay_after(driver, anchor):
             return True
         if gateway._click_label(driver, "pay now") or gateway._click_label(driver, "make payment"):
@@ -402,6 +572,9 @@ class ReliancePaymentSystem(BasePaymentSystem):
             text = driver.execute_script("return document.body ? document.body.innerText : ''") or ""
         except Exception:  # noqa: BLE001
             return ""
+        card = card_refusal_words(text)  # the store's whole sentence ('The card you entered has expired')
+        if card:
+            return card
         m = GATEWAY_FAILED_RE.search(" ".join(text.split()))
         return m.group(1).strip()[:100] if m else ""
 
@@ -491,32 +664,37 @@ class ReliancePaymentSystem(BasePaymentSystem):
             raise RuntimeError("Reliance Digital's Pay Now button was not found. Nothing was paid.")
         self._wait_settled(driver)
         review_guard.confirm_final(driver, "Pay Now")
-        for attempt in range(2):  # at most two clicks; the second only if the page did not react at all
-            pay = self._pay_button(driver)
-            if pay is None and attempt == 0:
-                raise RuntimeError("Reliance Digital's Pay Now button disappeared. Nothing was paid.")
-            if pay is not None:
-                driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", pay)
-                time.sleep(0.5)
-                try:
-                    pay.click()
-                except Exception:
-                    driver.execute_script("arguments[0].click();", pay)
-            for _ in range(15):
-                if "payments.jio.com" in (driver.current_url or ""):
-                    return
-                body = (driver.execute_script("return document.body ? document.body.innerText : ''") or "").lower()
-                if "currently unavailable for the selected pin code" in body:
-                    # 9 Dec 2026: Reliance checks delivery only at Pay Now ("The product is currently unavailable for
-                    # the selected PIN Code. Please add another PIN Code."); nothing is recorded or paid.
-                    # 17 Dec 2026: the PIN was hard-coded as 110001 here; say the PIN the order review delivers to
-                    pins = re.findall(r"\b[1-9]\d{5}\b", driver.execute_script(
-                        "const h = [...document.querySelectorAll('*')].find(e => e.childElementCount < 3 && /^Delivering to/i"
-                        ".test((e.innerText||'').trim())); let b = h; for (let i = 0; b && i < 4 && (b.innerText||'').length < 60; i++)"
-                        " b = b.parentElement; return b ? b.innerText : '';") or "")
-                    where = f"PIN code {pins[-1]}" if pins else "selected PIN code"
-                    raise RuntimeError(f"Reliance Digital does not deliver this product to the {where} "
+        # 27 Dec 2026 (edge-case review R2 #8, P1): Pay Now is pressed ONCE. Reliance records the order at this press; the
+        # old second press "if the page did not react" also fired while order review still showed its spinner (> 15 s),
+        # which can record a second order. A slow page now ends with "check My Orders", never a second press.
+        pay = self._pay_button(driver)
+        if pay is None:
+            raise RuntimeError("Reliance Digital's Pay Now button disappeared. Nothing was paid.")
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", pay)
+        time.sleep(0.5)
+        try:
+            pay.click()
+        except Exception:
+            driver.execute_script("arguments[0].click();", pay)
+        note_final_press(engine, "Pay Now")
+        for _ in range(30):
+            if "payments.jio.com" in (driver.current_url or ""):
+                return
+            body = (driver.execute_script("return document.body ? document.body.innerText : ''") or "").lower()
+            if "currently unavailable for the selected pin code" in body:
+                # 9 Dec 2026: Reliance checks delivery only at Pay Now ("The product is currently unavailable for
+                # the selected PIN Code. Please add another PIN Code."); nothing is recorded or paid.
+                # 17 Dec 2026: the PIN was hard-coded as 110001 here; say the PIN the order review delivers to
+                pins = re.findall(r"\b[1-9]\d{5}\b", driver.execute_script(
+                    "const h = [...document.querySelectorAll('*')].find(e => e.childElementCount < 3 && /^Delivering to/i"
+                    ".test((e.innerText||'').trim())); let b = h; for (let i = 0; b && i < 4 && (b.innerText||'').length < 60; i++)"
+                    " b = b.parentElement; return b ? b.innerText : '';") or "")
+                where = f"PIN code {pins[-1]}" if pins else "selected PIN code"
+                refusal = RuntimeError(f"Reliance Digital does not deliver this product to the {where} "
                                        "right now (Reliance said so after Pay Now). Nothing was ordered or paid.")
-                time.sleep(1)
-            engine.log("Reliance did not open its payment page after Pay Now; trying once more.", "WARNING")
-        raise RuntimeError("Reliance Digital's payment page (JioOnePay) did not open. Nothing was paid.")
+                refusal.nothing_ordered = True  # the store's own refusal at Pay Now (seen live 9 Dec): no order exists
+                raise refusal
+            time.sleep(1)
+        raise RuntimeError("Reliance Digital did not open its payment page (JioOnePay) within 30 s after Pay Now. Pay Now "
+                           "was pressed once and is not pressed again: Reliance may have recorded the order. Check "
+                           "Reliance Digital's My Orders before ordering again.")

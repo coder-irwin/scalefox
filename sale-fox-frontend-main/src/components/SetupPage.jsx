@@ -4,7 +4,7 @@ import "./SetupPage.css";
 import { AddressBookStep } from "./AddressBook";
 import PeopleStep, { KeepAliveBanner } from "./PeopleStep";
 import { InboxPanel, StatusBadge, StoreSigninPanel, profileStatus, useMailboxes } from "./SetupSignin";
-import { cardNumberProblem, emailProblem, expiryProblem, gstinProblem, isValidGstin, loginProblem } from "../utils/setupValidation";
+import { cardNetwork, cardNumberProblem, cvvProblem, emailProblem, expiryProblem, gstinProblem, isValidGstin, loginProblem } from "../utils/setupValidation";
 
 export { isValidGstin };
 
@@ -481,10 +481,12 @@ function AccountsStep({ overview, reload, active, setActive, warnings = [], keep
   );
 }
 
-// 16 Dec 2026 (owner): save a card ONCE (name on card, number, expiry). At Buy the person picks it and types only the
-// CVV; the bot uses the store's own saved card with the same last 4 digits, else types this card into the store's form.
+// 16 Dec 2026 (owner): save a card ONCE (name on card, number, expiry). At Buy the person picks it; the bot uses the
+// store's own saved card with the same last 4 digits, else types this card into the store's form.
 // The dashboard never receives the card number back (only the last 4).
-// 27 Dec 2026 (public app step 11): the CVV is never saved anywhere (no CVV box here; the server drops any CVV sent).
+// 27 Dec 2026 (owner, Phase B): the CVV is saved with the card on this laptop and filled in at payment; only the bank OTP
+// is typed by the person. The dashboard never gets the CVV back either (only cvv_saved: "CVV saved ✓").
+const CVV_SAVED_HINT = "Saved on this laptop only; filled automatically at payment.";
 // 16 Dec 2026: card image (brand colour + masked number), shown in Cards and the order window.
 export const CARD_COLORS = { Visa: "linear-gradient(135deg,#1a1f71,#2e3fb8)", Mastercard: "linear-gradient(135deg,#1b1b1b,#eb001b 70%,#f79e1b)",
   Amex: "linear-gradient(135deg,#016fd0,#5aa9e6)", RuPay: "linear-gradient(135deg,#0b6e4f,#f47b20)", Diners: "linear-gradient(135deg,#304cb2,#7a8ad8)" };
@@ -507,15 +509,17 @@ export function CardImage({ card, small }) {
 }
 
 export function NewCardForm({ onAdd, onCancel }) {
-  const [c, setC] = useState({ label: "", name: "", number: "", expiry: "" });
+  const [c, setC] = useState({ label: "", name: "", number: "", expiry: "", cvv: "" });
   const [touched, setTouched] = useState(false);
   const digits = c.number.replace(/\D/g, "");
+  const network = cardNetwork(digits);
   const problems = {
     name: c.name.trim().length < 2 ? "Enter the name as printed on the card." : "",
     number: cardNumberProblem(digits),
     expiry: expiryProblem(c.expiry),
+    cvv: cvvProblem(c.cvv, network),
   };
-  const ok = !problems.name && !problems.number && !problems.expiry;
+  const ok = !problems.name && !problems.number && !problems.expiry && !problems.cvv;
   const fmt = (v) => v.replace(/\D/g, "").slice(0, 19).replace(/(\d{4})(?=\d)/g, "$1 ");
   const fmtExp = (v) => { const d = v.replace(/\D/g, "").slice(0, 4); return d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d; };
   return (
@@ -533,11 +537,15 @@ export function NewCardForm({ onAdd, onCancel }) {
           <input id="nc-expiry" autoComplete="off" inputMode="numeric" className={touched && problems.expiry ? "bad" : ""}
             value={c.expiry} onChange={(e) => setC({ ...c, expiry: fmtExp(e.target.value) })} placeholder="MM/YY" maxLength={5} />
           {touched && problems.expiry && <small className="bad-text">{problems.expiry}</small>}</div>
+        <div className="setup-field"><label htmlFor="nc-cvv">CVV</label>
+          <input id="nc-cvv" type="password" autoComplete="off" inputMode="numeric" className={touched && problems.cvv ? "bad" : ""}
+            value={c.cvv} onChange={(e) => setC({ ...c, cvv: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+            placeholder={network === "Amex" ? "4 digits (front of card)" : "3 digits (back of card)"} maxLength={4} />
+          {touched && problems.cvv ? <small className="bad-text">{problems.cvv}</small>
+            : <small data-testid="cvv-hint">{CVV_SAVED_HINT}</small>}</div>
         <div className="setup-field"><label htmlFor="nc-label">Short name (optional)</label>
           <input id="nc-label" value={c.label} onChange={(e) => setC({ ...c, label: e.target.value })} placeholder="e.g. Company IndusInd" /></div>
       </div>
-      <small style={{ color: "#64748b" }} data-testid="cvv-never-saved">The CVV is never saved. You type it in the order window
-        each time you pay with this card.</small>
       <div className="setup-bar">
         {onCancel ? <button type="button" className="btn" onClick={onCancel}>Cancel</button> : <span />}
         <button type="button" className="btn primary" onClick={() => { setTouched(true); if (ok) onAdd({ ...c, number: digits }); }}>Save card</button>
@@ -546,17 +554,41 @@ export function NewCardForm({ onAdd, onCancel }) {
   );
 }
 
+// Add / change the CVV of a card already saved (the dashboard never has the old value, so it is typed again).
+function CvvEditor({ card, busy, onSave, onCancel }) {
+  const [cvv, setCvv] = useState("");
+  const [touched, setTouched] = useState(false);
+  const problem = cvvProblem(cvv, card.network || "");
+  return (
+    <div className="setup-field" data-testid="cvv-editor" style={{ marginTop: 6 }}>
+      <label htmlFor={`cvv-${card.last4}`}>CVV for the card ending {card.last4}</label>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <input id={`cvv-${card.last4}`} type="password" autoComplete="off" inputMode="numeric" maxLength={4} style={{ width: 110 }}
+          className={touched && problem ? "bad" : ""} value={cvv} onChange={(e) => setCvv(e.target.value.replace(/\D/g, "").slice(0, 4))}
+          placeholder={card.network === "Amex" ? "4 digits" : "3 digits"} />
+        <button type="button" className="btn primary" disabled={busy} onClick={() => { setTouched(true); if (!problem) onSave(cvv); }}>Save CVV</button>
+        <button type="button" className="btn" onClick={onCancel}>Cancel</button>
+      </div>
+      {touched && problem ? <small className="bad-text">{problem}</small> : <small>{CVV_SAVED_HINT}</small>}
+    </div>
+  );
+}
+
 export function CardsStep({ overview, reload }) {
   const [cards, setCards] = useState(() => overview.cards.map((c) => ({ ...c })));
   const [adding, setAdding] = useState(!overview.cards.length);
+  const [editCvv, setEditCvv] = useState(null);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const put = async (list, okText) => {
     setBusy(true);
     setMsg(null);
     try {
-      const body = list.map(({ label, last4, name, bank, network, emi, number, expiry }) =>
-        (number ? { label, name, number, expiry, bank, emi } : { label, last4, name, bank, network, emi }));
+      // a card sent without "cvv" keeps the CVV already saved for it (server side); the CVV is never sent back to us
+      const body = list.map(({ label, last4, name, bank, network, emi, number, expiry, cvv }) => {
+        const row = number ? { label, name, number, expiry, bank, emi } : { label, last4, name, bank, network, emi };
+        return cvv ? { ...row, cvv } : row;
+      });
       const res = await api("/setup/cards", { method: "PUT", body: JSON.stringify({ cards: body }) });
       setCards(res.cards || []);
       setMsg({ kind: "ok", text: `${okText || `Saved ${res.saved} card(s).`}${res.notice ? ` ${res.notice}` : ""}` });
@@ -573,20 +605,30 @@ export function CardsStep({ overview, reload }) {
   return (
     <div className="setup-card" data-testid="cards-step">
       <h3>Cards</h3>
-      <p>Save a card once. When you buy, choose it in the order window and type its <strong>CVV</strong> there: Scalefox
-        uses the store's saved card with the same last 4 digits, or fills this card into the store's card form by itself.
-        Only the last 4 digits are shown here. The card number and expiry are kept on this computer only, never sent
-        anywhere else. The CVV is never saved.</p>
+      <p>Save a card once with its <strong>CVV</strong>. When you buy, choose it in the order window: Scalefox uses the
+        store's saved card with the same last 4 digits, or fills the number, expiry, name and CVV into the store's card form
+        by itself. You only type the bank's OTP. The card number, expiry and CVV are saved on this laptop only, never sent
+        anywhere else; only the last 4 digits are shown here.</p>
       <ul className="address-list">
         {cards.map((c, i) => (
           <li key={`${c.last4}-${i}`} data-testid="saved-card" style={{ alignItems: "center", gap: 14 }}>
             <CardImage card={c} small />
             <div style={{ flex: 1 }}><strong>{c.label || `Card ${c.last4}`}</strong> <span className="tag">{c.network || "Card"}</span><br />
               <small>•••• {c.last4}{c.name ? ` · ${c.name}` : ""}{c.expiry ? ` · exp ${c.expiry}` : ""}
-                {c.full_details ? " · filled in by the app (you type the CVV per order)" : " · only last 4 digits: works only where the store already has this card saved"}</small></div>
+                {c.full_details ? " · filled in by the app" : " · only last 4 digits: works only where the store already has this card saved"}</small><br />
+              {c.cvv_saved ? <small data-testid="cvv-saved" style={{ color: "#15803d", fontWeight: 600 }}>CVV saved ✓</small>
+                : <small data-testid="cvv-missing" style={{ color: "#b45309", fontWeight: 600 }}>No CVV saved{c.full_details ? ": the store's page will wait for you to type it" : ""}</small>}
+              {editCvv === i && (
+                <CvvEditor card={c} busy={busy} onCancel={() => setEditCvv(null)}
+                  onSave={async (cvv) => { if (await put(cards.map((x, j) => (j === i ? { ...x, cvv } : x)), "CVV saved.")) setEditCvv(null); }} />
+              )}</div>
             <div className="row-actions">
+              {editCvv !== i && (
+                <button type="button" className="btn" disabled={busy} data-testid="cvv-edit"
+                  onClick={() => setEditCvv(i)}>{c.cvv_saved ? "Change CVV" : "Add CVV"}</button>
+              )}
               <button type="button" className="btn" disabled={busy}
-                onClick={() => put(cards.filter((_, j) => j !== i), "Card removed.")}>Remove</button>
+                onClick={() => { setEditCvv(null); put(cards.filter((_, j) => j !== i), "Card removed."); }}>Remove</button>
             </div>
           </li>
         ))}

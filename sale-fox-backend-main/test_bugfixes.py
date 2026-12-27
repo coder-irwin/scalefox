@@ -20,10 +20,11 @@ from payment_systems.reliance_payment import ReliancePaymentSystem  # noqa: E402
 
 
 def reliance_cod_xpath() -> str:
-    """Pull the COD XPath straight out of the source so the test checks the real expression."""
-    source = (HERE / "automation" / "payment_systems" / "reliance_payment.py").read_text(encoding="utf-8")
-    block = re.search(r"cod_xpath = \((.*?)\n\s*\)", source, re.S).group(1)
-    return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', block))
+    """The real COD XPath. 27 Dec 2026 (review fix R2-3, fixer FB): the expression moved from an inline `cod_xpath = (...)`
+    literal (which this helper used to cut out of the source) to ReliancePaymentSystem.cod_xpath() - whole-token 'cod'
+    value / id instead of translate()+contains(), which matched 'Code10' / 'pincode-...' radios. Same assertions below."""
+    from payment_systems.reliance_payment import ReliancePaymentSystem
+    return ReliancePaymentSystem.cod_xpath()
 
 
 CHECKOUT_PAGE = """

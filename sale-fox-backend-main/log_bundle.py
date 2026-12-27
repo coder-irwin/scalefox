@@ -7,7 +7,9 @@ build_bundle(days) packs one zip in <data root>/logs/bundles/ with:
   journal/         logs/journal/<day>/*.jsonl run flight records of those days
   logs/            update.log (+ rotated), update-run.log, launcher.log (+ rotated), app.log tail, launchd out/err tail,
                    installer.log tail (install root)
-  screenshots/     failure screenshots from evidence/<day>/ of those days (optional, newest first, size-capped)
+  screenshots/     failure screenshots from evidence/<day>/ of those days (optional, newest first, size-capped);
+                   never one of a payment / card / bank / OTP / UPI step (it can show the card number or CVV the app
+                   filled in): only shots whose run-journal FAILURE record says the screen was not a payment step
   MANIFEST.json    every file packed, its size, what was skipped and how many lines the second redaction pass changed
 Every text file is redacted AGAIN while it is packed (activity_log.redact / redact_obj), so a line written before a
 redaction rule existed, or by another program (launcher, updater), never leaves the machine unredacted. Screenshots
@@ -140,6 +142,53 @@ def _journal_root() -> Path:
     return app_paths.env_path("SALEFOX_JOURNAL_DIR", "logs", "journal")
 
 
+# 27 Dec 2026 (Phase B: the CVV is saved with the card and filled in by the app). A screenshot is an image: it cannot be
+# redacted. So a failure screenshot is packed only when the run journal's FAILURE record that names it says the screen
+# was NOT a payment step (run_journal.payment_step: page / address / message / last step). Left out: the
+# "failure-payment" shots, any name with a payment word, and any shot with no journal record (unknown step).
+_PAYMENT_NAME = re.compile(r"(?i)failure-payment|card|cvv|cvc|pay|bank|otp|upi|qr|billing|emi")
+
+
+def _journal_failures(days: List[str]) -> Dict[str, Dict[str, Any]]:
+    """{screenshot name: its FAILURE record} from the run journal of those days."""
+    out: Dict[str, Dict[str, Any]] = {}
+    root = _journal_root()
+    for day in days:
+        folder = root / day
+        if not folder.is_dir():
+            continue
+        for f in folder.glob("*.jsonl"):
+            try:
+                lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("level") == "FAILURE" and rec.get("screenshot"):
+                    out[str(rec["screenshot"])] = rec
+    return out
+
+
+def payment_screenshot(name: str, record: Optional[Dict[str, Any]]) -> str:
+    """'' when the failure screenshot may be packed, else why it is left out."""
+    if _PAYMENT_NAME.search(name):
+        return "payment step: may show card details"
+    if record is None:
+        return "step unknown (no run record): may show card details"
+    try:
+        import run_journal
+    except ImportError:  # automation/ not on sys.path (log_bundle used on its own)
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
+        import run_journal
+    if record.get("payment_step") or run_journal.payment_step(record.get("page", ""), record.get("url", ""),
+                                                              record.get("msg", ""), record.get("last_step", "")):
+        return "payment step: may show card details"
+    return ""
+
+
 def _plan(days: List[str], screenshots: bool) -> Tuple[List[Dict[str, Any]], List[str]]:
     """[{arc, path, kind: text|jsonl|image, tail}] in packing order, and notes on what was skipped."""
     items: List[Dict[str, Any]] = []
@@ -177,8 +226,13 @@ def _plan(days: List[str], screenshots: bool) -> Tuple[List[Dict[str, Any]], Lis
             if folder.is_dir():
                 shots += [f for f in folder.glob("*.png") if "failure" in f.name.lower() and f.is_file()]
         shots.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        records = _journal_failures(days) if shots else {}
         total = 0
         for f in shots:
+            why = payment_screenshot(f.name, records.get(f.name))
+            if why:
+                skipped.append(f"screenshot {f.parent.name}/{f.name} ({why})")
+                continue
             size = f.stat().st_size
             if len([i for i in items if i["kind"] == "image"]) >= SCREENSHOT_MAX_COUNT or total + size > SCREENSHOT_MAX_TOTAL:
                 skipped.append(f"screenshot {f.parent.name}/{f.name} (screenshot limit reached)")

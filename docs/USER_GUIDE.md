@@ -124,12 +124,15 @@ If you wait more than 15 minutes, the sign-in window closes. Press **Open it aga
 
 ### 5.5 Cards
 
-1. Fill in **Name on card**, **Card number** and **Expiry** (MM/YY). **Short name** is optional.
-2. Press **Save card**. Only the last 4 digits are shown afterwards.
-3. There is no CVV box. Scalefox never saves a CVV. You type the CVV in the order window each time you pay with
-   the card (section 6).
+1. Fill in **Name on card**, **Card number**, **Expiry** (MM/YY) and **CVV** (3 digits on the back of the card;
+   4 digits on the front of an Amex card). **Short name** is optional.
+2. Press **Save card**. Only the last 4 digits and **CVV saved ✓** are shown afterwards. The CVV is saved on this
+   laptop only and filled in automatically at payment.
+3. A card saved earlier without a CVV shows **No CVV saved**. Press **Add CVV** on that card, type the CVV and press
+   **Save CVV**. **Change CVV** replaces a saved one.
 
-A card number that is not valid, or a card whose expiry month has passed, shows a red message.
+A card number that is not valid, a card whose expiry month has passed, or a CVV with the wrong number of digits
+shows a red message.
 
 ### 5.6 GST
 
@@ -165,8 +168,8 @@ button. Press **Start ordering** when you are done.
 1. Find the product (search box, or a store page in the menu).
 2. Press **Order with bot** on the product, or **Order** in a price comparison. The order window opens.
 3. Choose the profile(s), the address, the quantity and the payment method.
-4. For a card: under **Pay with card**, choose the saved card and type its CVV in the **CVV** box. The CVV is used
-   for this buy only and is never saved.
+4. For a card: under **Pay with card**, choose the saved card. Scalefox fills in the card's number, expiry, name
+   and saved CVV on the store's payment page. You only type the bank's OTP on the bank's page.
 5. **Approve each order myself** next to **Buy** is ticked when the order window opens. Leave it ticked to check
    every order yourself (recommended). Press **Buy**. Scalefox goes through the store's checkout in Chrome.
 6. With the box ticked, every order stops at the store's final step and waits for you: single orders and bulk

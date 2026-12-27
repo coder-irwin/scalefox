@@ -70,7 +70,14 @@ _QUERY_SECRET_RE = re.compile(
 # key: value / key=value / "key": "value"
 _KV_RE = re.compile(r"(?<![\w-])([\"']?)([A-Za-z][\w-]{0,40}?)\1(\s*[:=]\s*)")
 _PROSE_PASSWORD_RE = re.compile(r"(?i)\b(password|passcode|passwd|pwd)(\s+(?:is|was|set to)\s+)(\S+)")
-_CVV_RE = re.compile(r"(?i)\b(cvv2?|cvc2?|card verification (?:value|code)|security code)\b([^\d\n]{0,12}?)(?<!\d)(\d{3,4})(?!\d)")
+# 27 Dec 2026 (owner, Phase B: the CVV is now saved with the card): also csc / card_code / security_code / card_cvv and
+# an escaped JSON gap (\"cvv\": \"123\"); a letter may not touch the word ("card_cvv" counts, "cvvx" does not).
+_CVV_RE = re.compile(r"(?i)(?<![a-z])(cvv2?|cvc2?|csc|card[ _-]?code|card verification (?:value|code)|security[ _-]?code)"
+                     r"(?![a-z])([^\d\n]{0,16}?)(?<!\d)(\d{3,4})(?!\d)")
+# a saved CVV written on its own (no CVV word next to it) in a line about a card / payment: masked when it equals a CVV
+# saved in the cards file (saved_cvvs); see _mask_saved_cvvs
+_CARD_CONTEXT_RE = re.compile(r"(?i)card|cvv|cvc|csc|security|expir|payment|\bpay\b|\*{4}\d{4}")
+_BARE_CVV_RE = re.compile(r"(?<![\d*•/.,:-])(\d{3,4})(?!\d|[/.,:-]\d)")
 _UPI_PIN_RE = re.compile(r"(?i)\b(upi\s*pin|m-?pin|atm\s*pin|card\s*pin|transaction\s*pin|txn\s*pin|debit\s*card\s*pin)\b"
                          r"([^\d\n]{0,15}?)(?<!\d)(\d{4,6})(?!\d)")
 _OTP_KW = (r"otp|one[\s-]?time[\s-]?(?:password|passcode|code|pin)|verification\s+code|security\s+code|"
@@ -92,6 +99,7 @@ _STREET_WORDS = re.compile(r"(?i)\b(flat|house|h\.?\s?no|plot|floor|road|rd|stre
 _STREET_INLINE_RE = re.compile(r"(?<![\w])((?:[^\n,'\":;]{1,60},\s*){1,8}[^\n,'\":;]{0,60}?)(?<!\d)([1-9]\d{5})(?!\d)")
 
 _SECRET_WORDS = {"password", "passwd", "pwd", "passcode", "secret", "token", "cookie", "cookies", "cvv", "cvv2", "cvc",
+                 "cvc2", "csc",
                  "otp", "mpin", "csrf", "xsrf", "signature", "apikey", "authorization", "credential", "credentials",
                  "jwt", "bearer", "privatekey"}
 _SECRET_KEYS = {"pass", "auth", "sid", "session", "sessionid", "session_id", "sig", "api_key", "access_key", "private_key",
@@ -115,7 +123,8 @@ def is_secret_key(key: str) -> bool:
     words = _key_words(key)
     if any(w in _SECRET_WORDS for w in words):
         return True
-    if "".join(words) in {"apikey", "accesskey", "privatekey", "sessionid", "cardnumber", "upipin", "atmpin", "cardpin"}:
+    if "".join(words) in {"apikey", "accesskey", "privatekey", "sessionid", "cardnumber", "upipin", "atmpin", "cardpin",
+                          "securitycode", "cardcode", "cardverificationvalue", "cardverificationcode"}:
         return True
     for i, w in enumerate(words):  # pin / upi_pin / cardPin are secrets; pin_code / pincode (postal) are not
         if w == "pin" and (i + 1 >= len(words) or words[i + 1] not in ("code", "codes")):
@@ -247,6 +256,103 @@ def _protect(text: str, regex: "re.Pattern", vault: List[str], group: int = 0) -
     return regex.sub(keep, text)
 
 
+# ---- 27 Dec 2026 (owner, Phase B): the CVV is saved with the card (cards file). Besides the key/word rules above, a
+# CVV written on its own is masked when it equals one saved in the cards file and the line is about a card or payment
+# (a 3-4 digit number elsewhere is left alone). The file is re-read only when its size / mtime changes.
+_CVV_FILE_KEYS = ("cvv", "cvc", "cvv2", "csc", "security_code")  # same names as account_setup.CVV_KEYS
+_saved_cvv_cache: Dict[str, Any] = {"key": None, "values": frozenset()}
+
+
+def _cards_files() -> List[Path]:
+    paths: List[Path] = []
+    env = os.environ.get("AUTOMATION_CARDS_FILE", "").strip()
+    if env:
+        paths.append(Path(env).expanduser())
+    try:
+        paths.append(app_paths.cards_file())
+    except Exception:  # noqa: BLE001
+        pass
+    return list(dict.fromkeys(paths))
+
+
+def saved_cvvs() -> frozenset:
+    """The CVVs saved in the cards file(s) for real cards (test cards' public values are left out). Never logged."""
+    files = _cards_files()
+    key = []
+    for f in files:
+        try:
+            st = f.stat()
+            key.append((str(f), st.st_mtime_ns, st.st_size))
+        except OSError:
+            key.append((str(f), None, None))
+    key_t = tuple(key)
+    if _saved_cvv_cache["key"] == key_t:
+        return _saved_cvv_cache["values"]
+    values = set()
+    for f, mtime, _size in key_t:
+        if mtime is None:
+            continue
+        try:
+            cards = json.loads(Path(f).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for c in cards if isinstance(cards, list) else []:
+            if not isinstance(c, dict) or c.get("test"):
+                continue
+            for k in _CVV_FILE_KEYS:
+                v = str(c.get(k) or "").strip()
+                if re.fullmatch(r"\d{3,4}", v):
+                    values.add(v)
+    _saved_cvv_cache.update(key=key_t, values=frozenset(values))
+    return _saved_cvv_cache["values"]
+
+
+def _mask_saved_cvvs(s: str) -> str:
+    if not _CARD_CONTEXT_RE.search(s):
+        return s
+    cvvs = saved_cvvs()
+    if not cvvs:
+        return s
+    return _BARE_CVV_RE.sub(lambda m: "[cvv]" if m.group(1) in cvvs else m.group(0), s)
+
+
+def redact_card_text(text: Any) -> Any:
+    """Card-only redaction for app.log lines written by Python logging (install_error_hooks): CVV key/value pairs, the
+    CVV words, saved CVVs on their own and full card numbers. Other text is left as it is (the Send-logs bundle redacts
+    everything again)."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        out, pos = [], 0
+        for m in _KV_RE.finditer(text):
+            words = _key_words(m.group(2))
+            if m.start() < pos or not (set(words) & {"cvv", "cvv2", "cvc", "cvc2", "csc"} or
+                                       "".join(words) in {"securitycode", "cardcode", "cardnumber"} or
+                                       "_".join(words) in {"card_number", "card_no", "cardno"}):
+                continue
+            vend = _value_end(text, m.end())
+            value = text[m.end():vend]
+            if not value or value.strip("\"'") in (REDACTED, ""):
+                continue
+            quote = value[0] if value[0] in "\"'" else ""
+            out.append(text[pos:m.end()] + f"{quote}{REDACTED}{quote}")
+            pos = vend
+        out.append(text[pos:])
+        s = _CVV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[cvv]", "".join(out))
+        s = _mask_saved_cvvs(s)
+
+        def card(m: "re.Match") -> str:
+            digits = re.sub(r"\D", "", m.group(0))
+            if not 12 <= len(digits) <= 19 or not _luhn(digits) or set(digits) == {"0"}:
+                return m.group(0)
+            if _ID_BEFORE.search(s[max(0, m.start() - 40):m.start()]):
+                return m.group(0)
+            return "****" + digits[-4:]
+        return _CARD_RE.sub(card, s)
+    except Exception:  # noqa: BLE001 - a redaction bug must never let the raw text through
+        return "[redaction failed; line dropped]"
+
+
 def redact(text: Any) -> Any:
     """THE redaction function: every string written to the activity log or packed into a log bundle passes here.
     Non-strings are returned unchanged. Idempotent (redacting twice gives the same text)."""
@@ -313,6 +419,7 @@ def _redact(s: str) -> str:
                                                   and re.search(r"\d", m.group(0)) and not _looks_like_path(m.group(0)))
                             else m.group(0), s)
     s = _CVV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[cvv]", s)
+    s = _mask_saved_cvvs(s)
     s = _UPI_PIN_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}[pin]", s)
 
     def card(m: "re.Match") -> str:
@@ -600,6 +707,25 @@ class ErrorHandler:
         return h
 
 
+class CardFilter:
+    """logging filter (27 Dec 2026, Phase B): the record's message and traceback pass redact_card_text before any
+    handler writes them (the root handler writes to stderr = data/logs/app.log). Never drops a record."""
+
+    def filter(self, record) -> bool:
+        try:
+            msg = record.getMessage()
+            clean = redact_card_text(msg)
+            if clean != msg:
+                record.msg, record.args = clean, ()
+            if record.exc_info and record.exc_info[0] is not None and not getattr(record, "_scalefox_card_tb", False):
+                tb = "".join(traceback.format_exception(*record.exc_info))
+                record.exc_text = redact_card_text(tb).rstrip("\n")
+                record._scalefox_card_tb = True
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+
 def install_error_hooks() -> None:
     """Root-logger ERROR records and uncaught thread exceptions -> 'error' events (idempotent)."""
     try:
@@ -607,6 +733,9 @@ def install_error_hooks() -> None:
         root = logging.getLogger()
         if not any(getattr(h, "_scalefox_activity", False) for h in root.handlers):
             root.addHandler(ErrorHandler())
+        for h in root.handlers:  # 27 Dec 2026 (Phase B): app.log (stderr) never gets a card number or CVV in clear
+            if not any(isinstance(f, CardFilter) for f in getattr(h, "filters", [])):
+                h.addFilter(CardFilter())
         if not getattr(threading.excepthook, "_scalefox_activity", False):
             previous = threading.excepthook
 

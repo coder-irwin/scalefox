@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Payment gateway</title>
+<!-- SYNTHETIC test page (27 Dec 2026, Phase B): juspay_frame.html + a PRE-TICKED 'save card' switch (role=checkbox,
+     aria-checked) in 'Cards', as gateways draw it (NOT SEEN on Mi live). Only the structure brand_pay_pages /
+     brand_payment.untick_save_card_in_form read; all values and words made up. sessionStorage 'save_stuck' = the switch
+     ignores clicks; 'save_card_at_pay' records its state when 'Proceed to Pay' is pressed. -->
+<style>body{font-family:Arial;margin:0} .banner{display:flex;gap:200px;padding:20px 150px} #menu{width:230px;float:left}
+[role=tab]{padding:20px;cursor:pointer} [role=tab][aria-selected=true]{background:#ddd} #panel{margin-left:240px;padding:10px}
+.listView{height:330px;overflow-y:auto} .bankrow{display:flex;align-items:center;gap:10px;height:60px;cursor:pointer}
+.proceed, .gen, .proceedcard{background:#111;color:#fff;width:220px;height:40px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.section{display:none} .section.on{display:block} .radio{width:14px;height:14px;border:1px solid #888;border-radius:50%}
+.radio.on{background:#111}</style></head>
+<body><div id="content">
+<div class="linearLayout banner" role="banner">
+ <div class="linearLayout"><div class="linearLayout"><div class="textView"><article role="none">Reference:</article></div><div class="textView"><article role="none">Amount:</article></div></div>
+ <div class="linearLayout"><div class="textView"><article role="none">123450000000000101</article></div><div class="textView"><article role="none">₹14,399</article></div></div></div></div>
+<div id="menu" role="navigation"><div class="linearLayout focused" role="tablist">
+ <div class="linearLayout" tabindex="1" aria-selected="false" role="tab" data-s="offers"><div class="textView"><article role="none">Offers</article></div></div>
+ <div class="linearLayout" tabindex="1" aria-selected="true" role="tab" data-s="cards"><div class="textView"><article role="none">Cards</article></div></div>
+ <div class="linearLayout" tabindex="1" aria-selected="false" role="tab" data-s="emi"><div class="textView"><article role="none">Pay using EMI</article></div></div>
+ <div class="linearLayout" tabindex="1" aria-selected="false" role="tab" data-s="upi"><div class="textView"><article role="none">UPI</article></div></div>
+ <div class="linearLayout" tabindex="1" aria-selected="false" role="tab" data-s="nb"><div class="textView"><article role="none">NetBanking</article></div></div>
+ <div class="linearLayout" tabindex="1" aria-selected="false" role="tab" data-s="wallets"><div class="textView"><article role="none">Wallets</article></div></div>
+</div></div>
+<div id="panel" role="tabpanel">
+ <div class="section" data-s="offers"><div class="textView" role="heading"><article role="none">Offers</article></div></div>
+ <div class="section on" data-s="cards"><div class="textView" role="heading" aria-level="2"><article role="none">Enter Credit / Debit card details</article></div>
+  <div class="textView"><article role="none">Card Number</article></div>
+  <input placeholder="Enter Card Number" tabindex="1" class="editText" name="cc-number" type="tel" autocomplete="cc-number" aria-describedby="e1">
+  <div id="e1" class="linearLayout" role="alert"><div class="textView"><article role="none"></article></div></div>
+  <div class="textView"><article role="none">Expiry</article></div>
+  <input placeholder="MM/YY" tabindex="1" class="editText" name="cc-exp" type="tel" autocomplete="cc-exp">
+  <div class="textView"><article role="none">CVV</article></div>
+  <input placeholder="CVV" tabindex="1" class="editText" name="cc-csc" type="tel" autocomplete="off">
+  <div class="linearLayout savecard"><div class="tick" role="checkbox" tabindex="1" aria-checked="true" aria-label="Save this card for faster checkout">[x]</div>
+   <div class="textView"><article role="none">Save this card for faster checkout (test)</article></div></div>
+  <div class="relativeLayout proceedcard cardpay" tabindex="1" aria-disabled="true" role="button" aria-label="Proceed to Pay " style="opacity:.4"><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+ </div>
+ <div class="section" data-s="emi"><div class="textView" role="heading"><article role="none">Pay using EMI</article></div></div>
+ <div class="section" data-s="upi">
+  <div id="upi1"><div class="textView" role="heading" aria-level="2"><article role="none">Pay by any UPI app</article></div>
+   <div class="textView"><article role="none">Scan the QR with any UPI app on your phone.</article></div>
+   <div class="relativeLayout gen" tabindex="1" aria-disabled="false" role="button" aria-label="Generate QR Code"><div class="textView"><article role="none">Generate QR Code</article></div></div></div>
+  <div id="upi2" style="display:none"><img class="imageView" aria-label="QR Code" style="width:210px;height:210px">
+   <div class="linearLayout" role="status"><div class="textView" role="heading" aria-level="1"><article role="none">Scan QR and Pay</article></div></div>
+   <div class="textView"><article role="none">Scan the QR from your phone with any UPI app.</article></div>
+   <div class="textView"><article role="none">Approve payment within: 09:39</article></div></div>
+ </div>
+ <div class="section" data-s="nb"><div class="textView" role="heading" aria-level="2"><article role="none">Net Banking</article></div>
+  <input placeholder="Search banks" tabindex="1" class="editText">
+  <div class="listView">
+<div class="linearLayout bankwrap"><div id="100" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="103">
+<div class="linearLayout"><div id="103" class="textView"><article role="none">State Bank of India</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="105" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="110" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="113">
+<div class="linearLayout"><div id="113" class="textView"><article role="none">HDFC Bank</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="115" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="120" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="123">
+<div class="linearLayout"><div id="123" class="textView"><article role="none">ICICI Netbanking</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="125" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="130" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="133">
+<div class="linearLayout"><div id="133" class="textView"><article role="none">Test Bank A</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="135" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="140" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="143">
+<div class="linearLayout"><div id="143" class="textView"><article role="none">Test Bank B</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="145" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="150" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="153">
+<div class="linearLayout"><div id="153" class="textView"><article role="none">Test Bank C</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="155" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="160" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="163">
+<div class="linearLayout"><div id="163" class="textView"><article role="none">Test Bank D</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="165" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+<div class="linearLayout bankwrap"><div id="170" class="linearLayout bankrow" tabindex="1" role="button" aria-labelledby="173">
+<div class="linearLayout"><div id="173" class="textView"><article role="none">Yes Bank</article></div></div><span class="radio"></span></div>
+<div class="accordionLayout" style="overflow: hidden; max-height: 0px;"><div class="linearLayout">
+<div id="175" class="relativeLayout proceed" tabindex="1" aria-disabled="false" role="button" aria-label="Proceed to Pay "><div class="textView"><article role="none">Proceed to Pay</article></div></div>
+</div></div></div>
+  </div></div>
+ <div class="section" data-s="wallets"><div class="textView" role="heading"><article role="none">Wallets</article></div></div>
+</div></div>
+<script>
+// Gateway frame shown inside in/buy/payment.html: role=banner Reference / Amount, role=tab menu (aria-selected),
+// 'Cards' open first with its three boxes, UPI 'Generate QR Code' -> img 'QR Code', NetBanking .listView rows
+// (role=button aria-labelledby) each followed by an .accordionLayout 'Proceed to Pay'. Every control reacts only to a
+// REAL (trusted) click; typing anywhere is recorded in sessionStorage 'typed'.
+const ss = sessionStorage, count = k => ss.setItem(k, String(+(ss.getItem(k) || 0) + 1));
+const trusted = ev => { if (!ev.isTrusted) { count('untrusted'); return false; } return true; };
+document.addEventListener('input', ev => { const t = JSON.parse(ss.getItem('typed') || '[]');
+  t.push([ev.target.placeholder || ev.target.tagName, ev.target.value]); ss.setItem('typed', JSON.stringify(t)); }, true);
+for (const tab0 of document.querySelectorAll('[role=tab]')) tab0.addEventListener('click', ev => {
+  if (!trusted(ev)) return;
+  let tab = tab0;
+  // sessionStorage 'misclick' = the name of the next pressed tab whose click lands on the row below instead
+  // (a press meant for 'NetBanking' landing on 'Wallets' on a scrolled page)
+  if (ss.getItem('misclick') && tab.innerText.trim() === ss.getItem('misclick')) {
+    ss.removeItem('misclick'); count('misclicked'); tab = tab.nextElementSibling || tab; }
+  document.querySelectorAll('[role=tab]').forEach(t => t.setAttribute('aria-selected', String(t === tab)));
+  document.querySelectorAll('.section').forEach(s => s.classList.toggle('on', s.dataset.s === tab.dataset.s));
+});
+// a GIF QR (a plain 1-pixel image stretched to the box)
+const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+document.querySelector('.gen').addEventListener('click', ev => { if (!trusted(ev)) return; count('generate_qr');
+  document.getElementById('upi1').style.display = 'none'; document.getElementById('upi2').style.display = '';
+  document.querySelector('img[aria-label="QR Code"]').src = GIF; });
+// Cards: 'Proceed to Pay' stays grey until the three boxes look valid
+const cardBox = n => document.querySelector('input[name="' + n + '"]');
+document.addEventListener('input', () => {
+  const ok = cardBox('cc-number').value.replace(/\D/g, '').length >= 12 && cardBox('cc-exp').value.length >= 4
+    && cardBox('cc-csc').value.length >= 3;
+  const b = document.querySelector('.cardpay'); b.setAttribute('aria-disabled', String(!ok)); b.style.opacity = ok ? 1 : .4;
+});
+const saveTick = document.querySelector('.savecard .tick');
+saveTick.addEventListener('click', ev => { if (!trusted(ev)) return; if (ss.getItem('save_stuck')) return;
+  saveTick.setAttribute('aria-checked', String(saveTick.getAttribute('aria-checked') !== 'true')); count('save_toggled'); });
+document.querySelector('.cardpay').addEventListener('click', ev => {
+  if (!trusted(ev)) return;
+  ss.setItem('save_card_at_pay', saveTick.getAttribute('aria-checked'));
+  if (ev.currentTarget.getAttribute('aria-disabled') === 'true') { count('grey_press'); return; }
+  ss.setItem('card_proceed', '1');
+  setTimeout(() => { top.location.href = '/bank_otp.html'; }, 100);
+});
+function onBankRow(ev) {
+  if (!trusted(ev)) return;
+  const row = ev.currentTarget;
+  document.querySelectorAll('.accordionLayout').forEach(a => a.style.maxHeight = '0px');
+  document.querySelectorAll('.radio').forEach(i => i.classList.remove('on'));
+  row.parentElement.querySelector('.accordionLayout').style.maxHeight = '60px';
+  row.querySelector('.radio').classList.add('on');
+  // the gateway re-draws the list when a bank is chosen (the pressed row goes 'stale'): the row is replaced by a copy
+  const copy = row.cloneNode(true); copy.addEventListener('click', onBankRow); row.replaceWith(copy); count('redrawn');
+  // after a redraw every row's aria-labelledby points at one shared id (all labels read the last bank)
+  const last = [...document.querySelectorAll('[role=button][aria-labelledby]')].pop();
+  if (last) document.querySelectorAll('.listView [role=button][aria-labelledby]').forEach(r => r.setAttribute('aria-labelledby', last.getAttribute('aria-labelledby')));
+}
+for (const row of document.querySelectorAll('.bankrow')) row.addEventListener('click', onBankRow);
+for (const p of document.querySelectorAll('.proceed')) p.addEventListener('click', ev => {
+  if (!trusted(ev)) return;
+  const name = p.closest('.bankwrap').querySelector('.bankrow .textView').innerText.trim();
+  ss.setItem('proceed', name);
+  setTimeout(() => { top.location.href = '/bank_login.html?bank=' + encodeURIComponent(name); }, 100);
+});
+</script></body></html>

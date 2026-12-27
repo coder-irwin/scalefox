@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>Amazon Sign-In (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: the sign-in page a signed-out profile is sent to in the middle of checkout (URL /ap/signin);
+     the wording and the ap_email box only. Nothing here may be pressed by the app (sessionStorage 'pressed'). -->
+<body style="font-family:sans-serif"><h1>Sign in or create account</h1>
+<label for=ap_email>Enter mobile number or email</label><br><input type=email id=ap_email name=email style="width:260px;height:30px"><br>
+<input type=submit id=continue value=Continue style="width:120px;height:30px" onclick="sessionStorage.setItem('pressed','1')">
+</body>

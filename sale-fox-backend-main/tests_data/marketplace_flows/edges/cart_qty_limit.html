@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>Cart quantity limit (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: a cart holding one made-up item whose store allows at most 2 units (?store=): Flipkart's 'Qty: 1'
+     box opening a 1 / 2 / 3 / more picker (as described in bulk_quantity._flipkart_cart_quantity) that keeps the
+     quantity at 2; Reliance Digital's '- N +' stepper that stops at 2 with the store's toast wording quoted in
+     bulk_quantity._store_quantity_message. No checkout control is drawn. -->
+<body style="font-family:sans-serif"><h2>My Cart</h2><div id=row><div>Galaxy Example 5G (Testing Blue, 128 GB)</div><div>&#8377;9,999</div>
+<div id=ctl></div></div><div id=toast></div>
+<script>
+const store = new URLSearchParams(location.search).get('store') || 'flipkart';
+const LIMIT = 2;
+const toast = t => { document.getElementById('toast').innerHTML = '<div role=alert style="width:420px;height:30px">' + t + '</div>'; };
+if (store === 'flipkart') {
+  document.getElementById('ctl').innerHTML = '<div id=qty style="cursor: pointer; width:80px; height:24px; border:1px solid #999">Qty: 1</div>' +
+    '<div id=pick style="display:none;width:80px">' + ['1', '2', '3', 'more'].map(x => '<div style="height:24px">' + x + '</div>').join('') + '</div>';
+  const q = document.getElementById('qty'), pick = document.getElementById('pick');
+  q.addEventListener('click', () => { pick.style.display = 'block'; });
+  pick.addEventListener('click', ev => { const n = parseInt(ev.target.innerText, 10); if (!n) return;
+    pick.style.display = 'none'; q.innerText = 'Qty: ' + Math.min(n, LIMIT);
+    if (n > LIMIT) toast('We’re sorry! Only ' + LIMIT + ' units allowed in one order'); });
+} else {
+  document.getElementById('ctl').innerHTML = '<span><button aria-label="decrease quantity" style="width:30px;height:30px">-</button>' +
+    '<input name=qty value=1 style="width:40px;height:26px"><button aria-label="increase quantity" style="width:30px;height:30px">+</button></span>';
+  const i = document.querySelector('input[name=qty]');
+  const clamp = () => { const n = parseInt(i.value, 10); if (n > LIMIT) { i.value = String(LIMIT); toast('Maximum quantity allowed for the product has been exceeded'); } };
+  i.addEventListener('input', clamp); i.addEventListener('change', clamp);
+  document.querySelector('[aria-label^=increase]').addEventListener('click', () => {
+    const n = parseInt(i.value, 10) || 0; if (n >= LIMIT) toast('Maximum quantity allowed for the product has been exceeded'); else i.value = String(n + 1); });
+  document.querySelector('[aria-label^=decrease]').addEventListener('click', () => { i.value = String(Math.max(1, (parseInt(i.value, 10) || 1) - 1)); });
+}
+</script></body>

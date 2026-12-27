@@ -48,6 +48,40 @@ def step_error(brand: str, result: Dict[str, Any], guest_contact: bool = False) 
     return RuntimeError(f"{brand} checkout stopped at '{step}': {detail or state}.{said} Nothing was ordered.")
 
 
+def signed_out_message(brand: str) -> str:
+    return f"{brand} signed this profile out. Sign in again in Account Setup. Nothing was ordered."
+
+
+def listed_signed_in(brand_key: str, account: int) -> bool:
+    """Account Setup lists this profile as signed in on the store (account_setup's sign-in record)."""
+    try:
+        import account_setup
+        return account_setup.signin_state(brand_key, int(account)).get("signed_in") is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _note_signed_out(brand_key: str, account: int) -> None:
+    """Account Setup shows the sign-out the checkout found (bookkeeping only; never affects the order)."""
+    try:
+        import time as _time
+        import account_setup
+        account_setup._set_signin(brand_key, int(account), signed_in=False,
+                                  checked_at=_time.strftime("%Y-%m-%d %H:%M:%S"),
+                                  detail="checkout found the store's sign-in page")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def own_address_refusal(brand: str, adapter_cls) -> str:
+    """'' when the store can order to the profile's own saved address, else why not (said before anything opens)."""
+    if getattr(adapter_cls, "own_address_ok", False):
+        return ""
+    return (f"{brand} cannot use the profile's own saved address: orders on {brand} go through its guest checkout, "
+            f"which needs an address typed in. Choose a delivery address from the address book for {brand}. "
+            "Nothing was ordered.")
+
+
 def run_order(engine, brand_key: str, req: Dict[str, Any]) -> None:
     """One real (or Test-only) order on a brand store. Ends via finish_flow (payment step) or handle_pipeline_error."""
     import unified_automation as ua
@@ -66,6 +100,12 @@ def run_order(engine, brand_key: str, req: Dict[str, Any]) -> None:
         adapter_cls = base.adapter_for(brand_key)
         if adapter_cls is None:
             raise RuntimeError(f"The {engine.brand} checkout adapter is not available. Nothing was ordered.")
+        # 27 Dec 2026 (edge-case review R3 P1-1, fix FA-8): "each profile's own saved address" sent no address at all, so
+        # Samsung failed with a misleading "needs pincode, house and area" and Apple stopped at the sign-in page.
+        # Samsung now keeps the account's selected saved address (checked); Apple (guest only) is refused up front.
+        own = bool(req.get("own_address")) and not req.get("delivery_address")
+        if own and own_address_refusal(engine.brand, adapter_cls):
+            raise RuntimeError(own_address_refusal(engine.brand, adapter_cls))
         if not (product_url.startswith("https://") or options.get("allow_any_host")):
             raise RuntimeError(f"A {engine.brand} product link (https://...) is needed to order on the store. "
                                "Nothing was ordered.")
@@ -78,13 +118,22 @@ def run_order(engine, brand_key: str, req: Dict[str, Any]) -> None:
             driver.set_page_load_timeout(45)
         except Exception:  # noqa: BLE001
             pass
-        address = req.get("delivery_address") or {}
+        ctx = engine.run_context if isinstance(engine.run_context, dict) else {}
+        own_pins = [str(p) for p in (ctx.get("own_address_pins") or []) if p]
+        address = req.get("delivery_address") or ({"own_address": True, "own_address_pins": own_pins} if own else {})
+        # "rehearsal": a Test-only run never saves a new address on the store (the vivo / OPPO / Mi adapters read it)
         request = {"account": account, "product_url": product_url, "quantity": quantity,
                    "gst_number": req.get("gst_number", ""), "gst_business_name": req.get("gst_business_name", ""),
-                   **options}
+                   "rehearsal": bool(req.get("rehearsal")), "own_address_pins": own_pins, **options}
         adapter = adapter_cls(driver, engine.log, request)
         engine.brand_adapter = adapter   # the payment processor continues on the same adapter (same page state)
-        contact = service.guest_contact(address) if getattr(adapter_cls, "guest_checkout", False) else None
+        # 27 Dec 2026 (coordinator decision, edge-case review R3 P1-2, fix FA-6): a profile Account Setup lists as signed
+        # in NEVER falls back to guest checkout by itself (its order would go under the shared guest email); only an
+        # order that explicitly chose guest mode (guest_checkout: true) may continue as a guest then.
+        signed_in_listed = listed_signed_in(brand_key, account)
+        explicit_guest = req.get("guest_checkout") is True
+        contact = (service.guest_contact(address) if getattr(adapter_cls, "guest_checkout", False) and not own
+                   and (explicit_guest or not signed_in_listed) else None)
         variant = req.get("variant") or service.for_store(brand_key, service.variant_from_title(product_name))
         with engine.lock:
             engine.state.update(current_step=2, progress=25)
@@ -95,7 +144,14 @@ def run_order(engine, brand_key: str, req: Dict[str, Any]) -> None:
                                    gst_business_name=req.get("gst_business_name", ""),
                                    allow_guest=bool(contact), contact=contact,
                                    between=lambda _res: tidy(driver, engine, engine.brand))
+        if any(st.get("step") == "continue_as_guest" and st.get("state") == base.OK for st in result.get("steps") or []):
+            # a guest order never marks the profile "signed in" (review_guard._note_signed_in reads this)
+            if isinstance(engine.run_context, dict):
+                engine.run_context["guest_checkout"] = True
         if result.get("state") != base.FINAL_STEP:
+            if result.get("state") == base.NEEDS_ACCOUNT and signed_in_listed and not explicit_guest:
+                _note_signed_out(brand_key, account)
+                raise RuntimeError(signed_out_message(engine.brand))
             raise step_error(engine.brand, result, guest_contact=bool(contact))
         final = next((s for s in reversed(result.get("steps") or []) if s.get("step") == "final_review"), {}) or {}
         total = str((final.get("data") or {}).get("total") or "")

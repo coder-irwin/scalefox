@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><title>Payment gateway (synthetic replica)</title>
+<body style="font-family:sans-serif">
+<!-- SYNTHETIC replica of a store payment gateway page (served as payments.jio.com.localhost): 'Add new card' ->
+     'Proceed' -> card form (cardNumber, expiry 'MM/YY', cvv, cardName) -> 'Pay <amount>', then net-banking rows with
+     their own Pay buttons. Only the attributes the app's JioMart / Reliance card code looks for are copied; values
+     are made up. -->
+<h2>Pay securely</h2><p>Amount payable ₹1,499</p><h3>Credit/Debit/ATM Card</h3>
+<button style="display:block;width:220px;height:36px" onclick="document.getElementById('proc').style.display='block'">Add new card</button>
+<button id=proc style="display:none;width:220px;height:36px" onclick="document.getElementById('form').style.display='block'">Proceed</button>
+<div id=form style="display:none;padding:8px;border:1px solid #ccc;width:560px">
+ <input name=cardNumber autocomplete=cc-number placeholder="Card Number" style="width:220px;height:28px">
+ <input name=expiry autocomplete=cc-exp placeholder="MM/YY" style="width:90px;height:28px">
+ <input name=cvv autocomplete=cc-csc placeholder="CVV" type=password style="width:70px;height:28px">
+ <input name=cardName autocomplete=cc-name placeholder="Name on card" style="width:220px;height:28px">
+ <div id=savewrap></div>
+ <p id=err style="color:#b00"></p>
+ <button id=cardpay style="display:block;width:220px;height:40px">Pay ₹1,499</button>
+</div>
+<h3>Net Banking</h3>
+<div><span>Example Bank One</span><button style="display:block;width:220px;height:40px" onclick="record('netbanking_pay')">Pay ₹1,499</button></div>
+<script src="cards_replica.js"></script>
+<script>
+drawSaveBox('savewrap');
+let pays = 0;
+document.getElementById('cardpay').onclick = () => {
+  pays += 1;
+  record('pay', {pays: pays, number: val('[name=cardNumber]').replace(/\D/g, ''), name: val('[name=cardName]'),
+                 expiry: val('[name=expiry]'), cvv_len: val('[name=cvv]').length, save_card: saveTicked()});
+  if (MODE.after === 'bank') { location.href = bankUrl(); return; }
+  document.getElementById('err').innerText = ERRORS[MODE.after];
+};
+</script>

@@ -1,6 +1,6 @@
 // 27 Dec 2026 (public app step 11): field checks for Account Setup and the first-run wizard. Same rules and words as
 // account_setup.py (phone_problem, email_problem, login_problem, pin_problem, gstin_problem, expiry_problem,
-// card_number_problem), so a mistake shows while typing and the server says the same thing if it gets through.
+// card_number_problem, card_network, cvv_problem), so a mistake shows while typing and the server says the same thing if it gets through.
 // Each function returns "" when the value is fine, else a message for the person.
 
 export const MOBILE_ONLY_STORES = ["jiomart", "croma", "reliance"];
@@ -81,4 +81,27 @@ export function expiryProblem(value, now = new Date()) {
     return "This card has expired (the expiry month has passed).";
   }
   return "";
+}
+
+// Same prefixes as account_setup.card_network.
+export function cardNetwork(value) {
+  const n = String(value || "").replace(/\D/g, "");
+  if (/^4/.test(n)) return "Visa";
+  if (/^(5[1-5]|2[2-7])/.test(n)) return "Mastercard";
+  if (/^3[47]/.test(n)) return "Amex";
+  if (/^(36|38|30[0-5])/.test(n)) return "Diners";
+  if (/^(60|65|81|82|508)/.test(n)) return "RuPay";
+  return "Card";
+}
+
+// 27 Dec 2026 (owner, Phase B): the CVV is saved with the card and filled in at payment. Same rule as
+// account_setup.cvv_problem: digits only; 3 digits, 4 on Amex, either when the network is unknown.
+export function cvvProblem(value, network = "") {
+  const text = String(value || "").trim();
+  if (!/^\d+$/.test(text)) return "The CVV is digits only (3 digits on the back of the card; 4 on the front of an Amex card).";
+  if (network === "Amex") return text.length === 4 ? "" : "An Amex card's CVV has 4 digits (printed on the front of the card).";
+  if (["Visa", "Mastercard", "RuPay", "Diners"].includes(network)) {
+    return text.length === 3 ? "" : `A ${network} card's CVV has 3 digits (on the back of the card).`;
+  }
+  return text.length === 3 || text.length === 4 ? "" : "The CVV has 3 digits (4 on Amex).";
 }

@@ -1,0 +1,49 @@
+<!doctype html><meta charset=utf-8><title>Order summary (synthetic replica)</title>
+<!-- HAND-WRITTEN SYNTHETIC REPLICA (27 Dec 2026): only the wordings that unified_automation._flipkart_apply_chosen_address
+     looks for ('Deliver to:' + 'Change', 'Select delivery address', 'Saved addresses', 'Selected', '+ Add New',
+     'Away from my location', 'Search by area...', 'Deliver To', 'Add address Details', field labels, 'Save address');
+     every name, number and address is made up. ?s=<scenario> picks the saved addresses and the store's answer. -->
+<body style="font-family:sans-serif">
+<div id=summary><div><span>Deliver to:</span> <b id=cur></b>
+  <button id=chg onclick="openPanel()">Change</button></div><div>Place order</div></div>
+<div id=panel style="display:none"><div>Select delivery address</div>
+  <div>Saved addresses <span id=addnew onclick="addNew()">+ Add New</span></div><div id=list></div></div>
+<div id=step1 style="display:none"><button onclick="away()">Away from my location</button><button>Use current location</button></div>
+<div id=step2 style="display:none"><input placeholder="Search by area, name, street." oninput="sugg(this.value)" style="width:300px">
+  <div id=sug></div><div id=dt></div></div>
+<div id=form style="display:none">
+  <div><label>Flat/House/building name *</label><input id=f_house></div>
+  <div><label>Enter your full name *</label><input id=f_name value="Account Holder"></div>
+  <div><label>10-digit mobile number *</label><input id=f_mob value="9000000031"></div>
+  <button id=home onclick="kind='Home'">Home</button><button id=work onclick="kind='Work'">Work</button>
+  <div id=err style="color:#b00"></div>
+  <button onclick="save()">Save address</button></div>
+<script>
+const S = new URLSearchParams(location.search).get('s') || 'saved';
+const OTHER = 'Example Person\nFlat 7, Demo Residency, Sample Nagar, Mumbai, 400001';
+const CHOSEN = 'Testraj Singh\nSecond Floor, AB-12C, Samplepur Road, Testapuri, New Delhi, 110001';
+const FORMATTED = 'TESTRAJ SINGH\n2ND FLR AB 12-C SAMPLEPUR RD TESTAPURI NEW DELHI 110001';
+const BOOKS = {saved: [OTHER, CHOSEN], missing: [OTHER], formatted: [OTHER, FORMATTED], invalid: [OTHER],
+               unserviceable: [OTHER], full: [OTHER]};
+const ANSWERS = {invalid: 'Please enter a valid 10 digit mobile number',
+                 unserviceable: 'Sorry, we do not deliver to this pincode yet',
+                 full: 'You can save at most 20 addresses. Remove one to add a new address'};
+window.book = BOOKS[S].slice(); window.added = []; let current = OTHER, kind = '';
+const $ = id => document.getElementById(id);
+function show() { $('cur').innerText = current.replace('\n', ', '); }
+function openPanel() {
+  $('list').innerHTML = book.map((a, i) => '<div onclick="pick(' + i + ')" style="margin:4px 0">' + a.replace('\n', (a === current ? ' <span>Selected</span>' : '') + '<br>') + '</div>').join('');
+  $('panel').style.display = 'block'; }
+function pick(i) { current = book[i]; $('panel').style.display = 'none'; show(); }
+function addNew() { $('panel').style.display = 'none'; $('step1').style.display = 'block'; }
+function away() { $('step1').style.display = 'none'; $('step2').style.display = 'block'; }
+function sugg(v) { $('sug').innerHTML = /samplepur/i.test(v) ? '<li onclick="choose()">Samplepur Road<br>Block A3, Testapuri, Delhi, India</li>' : ''; }
+function choose() { $('dt').innerHTML = 'Deliver To<br>Samplepur Road, Testapuri, New Delhi, Delhi, 110001<br><button onclick="details()">Add address Details</button>'; }
+function details() { $('step2').style.display = 'none'; $('form').style.display = 'block'; }
+function save() {
+  if (ANSWERS[S]) { $('err').innerText = ANSWERS[S]; return; }
+  window.added.push({house: $('f_house').value, name: $('f_name').value, mob: $('f_mob').value, kind: kind});
+  const a = $('f_name').value + '\n' + $('f_house').value + ', Samplepur Road, Testapuri, New Delhi, 110001';
+  book.push(a); current = a; $('form').style.display = 'none'; show(); }
+show();
+</script></body>

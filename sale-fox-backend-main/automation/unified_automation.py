@@ -133,6 +133,34 @@ CROMA_CUSTOMER = {
     "gst_number": os.environ.get("AUTOMATION_GST_NUMBER", "").strip(),
 }
 
+# 27 Dec 2026 (Phase B, agreed with H3): a brand adapter whose payment failed AFTER the store created the order sets
+# engine.run_context["unpaid_store_order"] = {"order_id": str, "store": str}. Older adapters only say it in words.
+UNPAID_ON_STORE = "Unpaid on store"
+UNPAID_ORDER_STORES = {"vivo", "oppo", "xiaomi", "mi"}
+_UNPAID_TEXT_RE = re.compile(r"an unpaid order may exist| exists unpaid|order may exist unpaid|unpaid order left on", re.I)
+
+
+def unpaid_notice(unpaid: dict) -> str:
+    return f"Unpaid order left on {unpaid.get('store') or 'the store'}; it closes by itself."
+
+
+def unpaid_store_order(engine, status: str = "", text: str = ""):
+    """{'order_id', 'store'} when this run ended with an unpaid order left on the store, else None. Never for a run
+    that completed / is still waiting for payment / was a test."""
+    if status in ("completed", "awaiting_upi_qr", "awaiting_bank", "awaiting_confirmation", "rehearsed", "card_check"):
+        return None
+    ctx = getattr(engine, "run_context", None) or {}
+    if ctx.get("rehearsal"):
+        return None
+    got = ctx.get("unpaid_store_order")
+    brand = str(getattr(engine, "brand", "") or "")
+    if isinstance(got, dict):
+        return {"order_id": str(got.get("order_id") or "")[:60], "store": str(got.get("store") or brand)[:40]}
+    if brand.lower().replace(" ", "") in UNPAID_ORDER_STORES and _UNPAID_TEXT_RE.search(str(text or "")):
+        return {"order_id": str(extract_order_id(str(text or "")) or ""), "store": brand}
+    return None
+
+
 def dispatch_order_email(brand: str, product_name: str, status_msg: str, reason: str, card_last4: str):
     """Send a minimal notification only when local SMTP and recipient are configured."""
     recipient = os.environ.get("AUTOMATION_NOTIFICATION_EMAIL", "").strip()
@@ -303,7 +331,8 @@ class AutomationEngine:
                     "last4": str(card.get("last4") or "")[-4:],
                     "test": _is_test_card(card),
                     "full_details": bool(re.sub(r"\D", "", str(card.get("number") or ""))),  # app can type it in
-                    "cvv_saved": False,  # 27 Dec 2026: a CVV is never saved; it is typed in the order window per buy
+                    # 27 Dec 2026 (owner): the CVV may be saved with the card (yes / no only, never the value)
+                    "cvv_saved": bool(_saved_cvv(card)) and not _is_test_card(card),
                 }
                 for index, card in enumerate(all_cards)
             ],
@@ -334,12 +363,15 @@ class AutomationEngine:
         return True
 
     def import_cards(self, cards_list: list):
-        """Cards from the dashboard CSV. Security rule: a REAL card's number / CVV / password / PIN is never kept;
-        only label, brand and last 4 digits (used to pick the card already saved on the store account).
-        Published test numbers (e.g. 4111 1111 1111 1111) keep their values for the local test form only."""
+        """Cards from the dashboard CSV. 27 Dec 2026 (owner, Phase B): a card's number, expiry, name and CVV are kept
+        when they are valid (account_setup checks: Luhn number, a month that has not passed, 3-digit CVV / 4 on Amex),
+        so the app can type the card at the store's payment step. A row with only the last 4 digits picks the card
+        already saved on the store account (it may carry a valid CVV). A password / PIN / OTP column is never kept and
+        no value is ever logged. Published test numbers (e.g. 4111 1111 1111 1111) are kept for the local test form."""
+        import account_setup as setup
         if not 1 <= len(cards_list) <= 20:
             raise ValueError("Provide between 1 and 20 payment cards.")
-        normalized_cards = []
+        normalized_cards, notes = [], []
         for index, card in enumerate(cards_list):
             if not isinstance(card, dict):
                 raise ValueError(f"Card entry {index + 1} must be an object.")
@@ -349,16 +381,39 @@ class AutomationEngine:
                 raise ValueError(f"Card entry {index + 1} needs a card number or its last 4 digits.")
             entry = {"label": str(card.get("label") or f"Card {index + 1}")[:60],
                      "brand": str(card.get("brand") or "Card")[:20], "last4": last4}
+            expiry = str(card.get("expiry", "")).strip()
             if number in PUBLISHED_TEST_CARDS:
-                entry.update(number=number, expiry=str(card.get("expiry", "")).strip(),
+                entry.update(number=number, expiry=expiry,
                              cvv=str(card.get("cvv", "")).strip(), name=str(card.get("name") or "TEST CARDHOLDER"), test=True)
+                normalized_cards.append(entry)
+                continue
+            problem = (setup.card_number_problem(number) or setup.expiry_problem(expiry)) if number else ""
+            network = setup.card_network(number) if number else ""
+            if number and not problem:
+                entry.update(number=number, expiry=expiry, store_saved_only=False,
+                             name=" ".join(str(card.get("name") or entry["label"]).upper().split())[:60])
+                if entry["brand"] == "Card" and network != "Card":
+                    entry["brand"] = network
             else:
-                entry["store_saved_only"] = True  # pay with the card saved on the store account; nothing secret kept
+                entry["store_saved_only"] = True  # pay with the card saved on the store account
+                if number:
+                    notes.append(f"card {index + 1} kept by its last 4 digits only ({problem.rstrip('.')})")
+            cvv = re.sub(r"\D", "", str(card.get("cvv") or ""))
+            if str(card.get("cvv") or "").strip():
+                bad = setup.cvv_problem(str(card.get("cvv")).strip(), network)
+                if bad:
+                    notes.append(f"card {index + 1}: CVV not kept ({bad.rstrip('.')})")
+                else:
+                    entry["cvv"] = cvv
             normalized_cards.append(entry)
         with self.lock:
             self.imported_cards = normalized_cards
-        kept = sum(1 for c in normalized_cards if c.get("store_saved_only"))
-        self.log(f"Loaded {len(normalized_cards)} card(s) ({kept} real card(s) kept as label + last 4 only).", "SUCCESS")
+        full = sum(1 for c in normalized_cards if c.get("number") and not c.get("test"))
+        with_cvv = sum(1 for c in normalized_cards if c.get("cvv") and not c.get("test"))
+        last4_only = sum(1 for c in normalized_cards if c.get("store_saved_only"))
+        self.log(f"Loaded {len(normalized_cards)} card(s): {full} with number + expiry, {with_cvv} with a saved CVV, "
+                 f"{last4_only} by last 4 digits only (picked from the store's saved cards)."
+                 + (f" Note: {'; '.join(notes)}." if notes else ""), "SUCCESS")
         return True
 
     def stop(self):
@@ -403,6 +458,23 @@ class AutomationEngine:
                     CUSTOMER.get("address"), CUSTOMER.get("city"), CUSTOMER.get("state"), CUSTOMER.get("pincode"),
                 ) if part
             )
+            # 27 Dec 2026 (Phase B): the card this order used (last 4 only) when the pipeline did not name it
+            if not card_last4 and str(context.get("payment_method") or "").lower() in CARD_METHODS:
+                card_last4 = str(context.get("card_last4") or "")[-4:]
+            if not context.get("delivery_address") and context.get("own_address"):
+                address = "Profile's own saved address on the store"
+            # 27 Dec 2026 (Phase B): vivo / OPPO / Mi create the order before payment; a failed payment leaves it unpaid
+            unpaid = unpaid_store_order(self, status, f"{status_title} {details}")
+            order_id = extract_order_id(details, status_title)
+            if unpaid:
+                order_id = str(unpaid.get("order_id") or "") or order_id
+                notice = unpaid_notice(unpaid)
+                status, status_title = UNPAID_ON_STORE, notice
+                details = details if notice in str(details) else f"{notice} {details}".strip()
+                context["unpaid_store_order"] = unpaid
+                with self.lock:
+                    if isinstance(self.state.get("notification"), dict):
+                        self.state["notification"]["unpaid_store_order"] = unpaid
             row = append_order({
                 "store": self.brand,
                 "account": context.get("account", self.state.get("account", "")),
@@ -413,7 +485,7 @@ class AutomationEngine:
                 "product_url": context.get("product_url", ""),
                 "quantity": context.get("quantity", 1),
                 "payment_method": context.get("payment_method", ""),
-                "order_id": extract_order_id(details, status_title),
+                "order_id": order_id,
                 "status": STATUS_LABELS.get(status, status),
                 "status_title": status_title,
                 "details": details,
@@ -430,6 +502,46 @@ class AutomationEngine:
         except Exception:
             logger.exception("Could not write the order-tracking log.")
 
+    _NOTHING_DONE_RE = re.compile(r"\s*\(?\b(?:nothing (?:new )?was (?:ordered|submitted|placed)(?: or paid)?|no order was placed)"
+                                  r"\b[^.]*\.?\)?", re.I)
+    _START_AGAIN_RE = re.compile(r"\s*\bstart again\b[^.]*\.", re.I)
+
+    def _after_final_press(self, error: Exception, message: str) -> str:
+        """27 Dec 2026 (edge-case review R1-C4 / R2 #23 / R3, P1): once this run pressed (or approved) a store's final
+        button, the order may exist; no error after that may say "Nothing was ordered" / "start again" (a person then
+        re-buys and a duplicate is placed). The store's own refusal at that button that is known to leave no order
+        (error.nothing_ordered) keeps its words."""
+        try:
+            from payment_systems.base_payment import final_pressed
+            pressed = final_pressed(self)
+        except Exception:  # noqa: BLE001
+            pressed = bool(getattr(self, "final_approved", False))
+        if not pressed or getattr(error, "nothing_ordered", False):
+            return message
+        store = self.brand or "the store"
+        lowered = message.lower()
+        if "window was closed or lost" in lowered:
+            text = f"The checkout Chrome window was closed or lost after the final step was pressed on {store}."
+        elif "stopped responding" in lowered:
+            text = f"The {store} page stopped responding (the browser timed out) after the final step was pressed."
+        elif "page changed while the bot was clicking" in lowered:
+            text = f"The {store} page changed (it redrew) after the final step was pressed."
+        elif lowered.startswith("network problem"):
+            text = f"Network problem on {store} after the final step was pressed."
+        else:
+            text = self._START_AGAIN_RE.sub("", self._NOTHING_DONE_RE.sub("", message)).strip()
+            text = re.sub(r"\s{2,}", " ", text).replace(" .", ".").replace(";.", ".").rstrip(" ;,")
+            if text and not text.endswith("."):
+                text += "."
+        brand_store = str(store).lower().replace(" ", "") in UNPAID_ORDER_STORES | {"samsung", "apple"}
+        # brand stores create the order at their final button and take payment after it: say "unpaid" (the H2/H3
+        # unpaid-order wording, read by unpaid_store_order / bulk_runner.BRAND_FINAL)
+        note = (f"The final button was already pressed, so an order may exist unpaid on {store}: check {store}'s My "
+                "Orders before ordering again." if brand_store else
+                f"The final button was already pressed, so the order may exist on {store}: check {store}'s My Orders "
+                "before ordering again.")
+        return f"{text} {note}".strip() if note.lower() not in text.lower() else text
+
     def handle_pipeline_error(self, error: Exception):
         from payment_systems.base_payment import CardFormReached
         if isinstance(error, CardFormReached):
@@ -440,6 +552,21 @@ class AutomationEngine:
                                               "time": datetime.now().strftime("%H:%M:%S")}
             self.log(str(error), "SUCCESS")
             self.record_order("card_check", "Card check passed", str(error))
+            return
+        ctx_now = self.run_context or {}
+        if ctx_now.get("rehearsal") and "rehearsal finished before saving" in str(error).lower():
+            # 27 Dec 2026 (review fix, agreed with FC): a Test-only run on vivo / OPPO / Mi fills the store's add-address
+            # form and closes it WITHOUT saving (the real store account is never touched). That stop is the expected end
+            # of the test, not a failure: the row says "Rehearsed" with the store step's own note.
+            detail = str(error).split("\nStacktrace:")[0].strip()
+            with self.lock:
+                self.state["status"] = "cancelled"  # as every other finished rehearsal (bulk reads REHEARSED from it)
+                self.state["error"] = None
+                self.state["otp_required"] = False
+                self.state["notification"] = {"brand": self.brand, "status": "Rehearsal passed", "reason": detail,
+                                              "time": datetime.now().strftime("%H:%M:%S")}
+            self.log(f"Test only: {detail}", "SUCCESS")
+            self.record_order("rehearsed", "Rehearsed (Test only)", detail)
             return
         if isinstance(error, AutomationCancelled) or self.cancel_event.is_set():
             ctx = self.run_context or {}
@@ -473,14 +600,31 @@ class AutomationEngine:
         logger.exception("Automation pipeline failed.")
         message = str(error)
         lowered = message.lower()
+        keep_browser = False  # set when a lost window happened after the final press (the browser is kept)
         if any(k in lowered for k in ("no such window", "web view not found", "invalid session id", "chrome not reachable",
                                       "connection refused", "max retries exceeded", "httpconnectionpool")):
             # Selenium stack traces are useless to the user; say what actually happened.
             message = "The checkout Chrome window was closed or lost during the run. Nothing was ordered. Start again and keep that window open."
-            lost, self.driver = self.driver, None
-            self.driver_account = None
-            if lost is not None:
-                chrome_session.stop_service(lost)  # 28 Dec 2026: the lost session's chromedriver process stops too
+            try:
+                from payment_systems.base_payment import final_pressed as _final_pressed
+                keep_browser = _final_pressed(self)
+            except Exception:  # noqa: BLE001
+                keep_browser = bool(getattr(self, "final_approved", False))
+            if keep_browser:
+                # 27 Dec 2026 (review fix, agreed with FA): after the final press the store's payment window (e.g.
+                # Samsung's QR after Place Order) may still be needed: the browser is kept, nothing is stopped; the
+                # session moves to a window that is still open
+                try:
+                    handles = self.driver.window_handles if self.driver is not None else []
+                    if handles:
+                        self.driver.switch_to.window(handles[-1])
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                lost, self.driver = self.driver, None
+                self.driver_account = None
+                if lost is not None:
+                    chrome_session.stop_service(lost)  # 28 Dec 2026: the lost session's chromedriver process stops too
         elif "receiving message from renderer" in lowered or "timeout: timed out" in lowered:
             # 10 Dec 2026: raw "Message: timeout: Timed out receiving message from renderer: 44.986" reached the user
             message = (f"The {self.brand} page stopped responding (the browser timed out). Nothing was ordered; "
@@ -496,6 +640,7 @@ class AutomationEngine:
                        "Nothing was ordered; start again (a bulk run retries this once by itself).")
         else:
             message = message.split("\nStacktrace:")[0].strip()
+        message = self._after_final_press(error, message)
         cod_missing = ("cash on delivery" in message.lower() and any(
             k in message.lower() for k in ("did not show", "unavailable", "not available", "not offered")))
         said = (self.run_context or {}).get("store_says")
@@ -523,7 +668,8 @@ class AutomationEngine:
         stuck = None
         try:
             import run_journal
-            stuck = run_journal.on_failure(self, self.driver if self.driver_is_alive() else None, message)
+            keep = keep_browser and self.driver is not None
+            stuck = run_journal.on_failure(self, self.driver if keep or self.driver_is_alive() else None, message)
         except Exception:  # noqa: BLE001
             stuck = None
         with self.lock:
@@ -782,7 +928,12 @@ class AutomationEngine:
         status: str | None = None,
     ):
         """Set final state and emit a minimal local notification."""
-        if self.cancel_event.is_set() and not getattr(self, "final_approved", False):
+        try:  # 27 Dec 2026 (review R2 #7): a final press made with approval switched off counts too
+            from payment_systems.base_payment import final_pressed as _final_pressed
+            pressed = _final_pressed(self)
+        except Exception:  # noqa: BLE001
+            pressed = bool(getattr(self, "final_approved", False))
+        if self.cancel_event.is_set() and not pressed:
             # Stopped before approval: nothing may be reported as paid / placed (8 Dec 2026 a Flipkart step did).
             raise AutomationCancelled("Stopped by the user before the final step was approved. Nothing was submitted.")
         if success and status is None:
@@ -1306,6 +1457,44 @@ def _profile_contact_email(engine) -> str:
         return ""
 
 
+# 27 Dec 2026 (Phase B, H4 replica proofs): the store's own words when it refuses an address (validation, PIN not
+# served, address book full), read right after the save press and quoted in the stop, on every add-address path.
+ADDRESS_REFUSAL_PATTERN = (r"please (?:enter|select|provide)|enter (?:a )?valid|is required|not valid|invalid|not deliver|"
+                           r"unable to deliver|cannot (?:be )?deliver|not serviceable|unserviceable|"
+                           r"(?:maximum|at most|up to)\D{0,30}\d+\s*addresses|maximum number of (?:saved )?addresses|"
+                           r"delete an address")
+ADDRESS_REFUSAL_RE = re.compile(ADDRESS_REFUSAL_PATTERN, re.I)
+
+
+def _address_refusal(driver, limit: int = 2) -> str:
+    """Visible lines of the page that refuse the address in the store's words ('' when none)."""
+    try:
+        text = driver.find_element(By.TAG_NAME, "body").text or ""
+    except Exception:  # noqa: BLE001
+        return ""
+    seen = []
+    for line in (l.strip() for l in text.splitlines()):
+        if line and len(line) < 200 and ADDRESS_REFUSAL_RE.search(line) and line not in seen:
+            seen.append(line)
+    return " | ".join(seen[:limit])
+
+
+def _signin_wall_stop(driver, brand_name: str) -> None:
+    """27 Dec 2026 (H4 replica proofs): a checkout step that meets the store's sign-in form says so (bulk then skips
+    this profile instead of retrying it). A mobile-number box alone is not enough: the page must also talk about
+    logging in (an address form has a mobile box too)."""
+    try:
+        if not _store_needs_login(driver, brand_name):
+            return
+        text = driver.execute_script("return (document.body && document.body.innerText) || ''") or ""
+        path = urlparse(driver.current_url).path.lower()
+    except Exception:  # noqa: BLE001
+        return
+    if any(t in path for t in ("/ap/", "/signin", "/login")) or re.search(r"log ?in|sign ?in|sign ?up|\botp\b", text, re.I):
+        raise RuntimeError(f"{brand_name} is not signed in on this profile (its sign-in form is showing). Nothing was "
+                           "ordered; sign in once and try again.")
+
+
 def _reliance_add_address(driver, engine, addr: dict) -> None:
     """The Reliance account has no saved address and the order carries a chosen one (the app's address book): add it on
     Reliance's own 'Add address' form at checkout, save, and check order review delivers to it. Fail-closed: every
@@ -1448,9 +1637,7 @@ def _reliance_add_address(driver, engine, addr: dict) -> None:
             engine.log(f"Reliance Digital: added the chosen address and order review delivers to it ({label}, {pincode}).", "SUCCESS")
             _evidence_shot(driver, engine, "address")
             return
-        complaint = driver.execute_script(
-            "const m = (document.body.innerText || '').match(/(please (?:enter|select|provide)|enter (?:a )?valid|invalid|is required)[^\\n]{0,60}/i);"
-            " return m ? m[0] : '';") or complaint
+        complaint = _address_refusal(driver) or complaint
     raise RuntimeError(f"Reliance Digital's order review does not show the added address '{label}' ({pincode})"
                        f"{': Reliance said ' + repr(complaint.strip()) if complaint else ''}. Nothing was ordered.")
 
@@ -1459,6 +1646,7 @@ def _reliance_review_ready(driver, engine) -> None:
     """Order review must have LOADED before anything is decided on it (see the 14:05 note above). Not loaded after
     20 s -> one reload -> still not -> stop and say so. No address -> one reload to confirm -> chosen address added on
     Reliance's form, or (nothing chosen) an honest stop. A header-PIN toast beside a real address is closed."""
+    _signin_wall_stop(driver, "Reliance Digital")  # 27 Dec 2026: a sign-in wall is not a page "still loading"
     st = _reliance_wait_review(driver)
     if st is None:
         return  # page not readable (no browser): the checks that follow decide
@@ -1469,6 +1657,7 @@ def _reliance_review_ready(driver, engine) -> None:
         if st is None:
             return
         if not st["ready"]:
+            _signin_wall_stop(driver, "Reliance Digital")
             raise RuntimeError("Reliance Digital's order review did not finish loading (still loading after a reload). "
                                "Nothing was ordered; try again.")
     if not st["has_address"]:
@@ -1495,7 +1684,14 @@ def _reliance_use_delivery_pincode(driver, engine: AutomationEngine) -> None:
     review said Greater Noida 201306 while Testapuri 110001 was the default). Pick the delivery-PIN address or stop."""
     _reliance_review_ready(driver, engine)  # 17 Dec 2026 14:05: decide only on a loaded page (see the note above)
     pin = delivery_pin("reliance", _run_account(engine))
-    if pin in _reliance_delivering_to(driver):
+    import delivery_addresses as _da
+    chosen_addr = (getattr(engine, "run_context", None) or {}).get("delivery_address")
+    chosen_addr = chosen_addr if isinstance(chosen_addr, dict) and str(chosen_addr.get("pincode") or "").strip() else None
+
+    def delivers(text: str) -> bool:
+        # 27 Dec 2026 (H4 replica): with a chosen address, the same PIN is not enough (another house in that PIN)
+        return pin in text and (chosen_addr is None or _da.matches(chosen_addr, text))
+    if delivers(_reliance_delivering_to(driver)):
         engine.log(f"Reliance delivers to the {pin} address.", "SUCCESS")
         return
     engine.log(f"Reliance order review shows another address; switching to the {pin} address.", "ACTION")
@@ -1507,10 +1703,13 @@ def _reliance_use_delivery_pincode(driver, engine: AutomationEngine) -> None:
         except Exception:
             driver.execute_script("arguments[0].click();", change[0])
         time.sleep(3)
-        card = driver.execute_script("""const pin = arguments[0];
+        cards = driver.execute_script("""const pin = arguments[0];
           return [...document.querySelectorAll('[aria-label], label, li, div')].filter(e => e.offsetParent &&
             ((e.getAttribute('aria-label')||'') + ' ' + (e.innerText||'')).includes(pin) && !/Delivering to/i.test(e.innerText||'') &&
-            (e.innerText||'').length < 400).sort((a, b) => (a.innerText||'').length - (b.innerText||'').length)[0] || null;""", pin)
+            (e.innerText||'').length < 400).sort((a, b) => (a.innerText||'').length - (b.innerText||'').length);""", pin) or []
+        if chosen_addr is not None:  # the card that IS the chosen address (PIN + house), never just the same PIN
+            cards = [c for c in cards if _da.matches(chosen_addr, ((c.get_attribute("aria-label") or "") + " " + (c.text or "")))]
+        card = cards[0] if cards else None
         if card is not None:
             try:
                 card.click()
@@ -1524,13 +1723,14 @@ def _reliance_use_delivery_pincode(driver, engine: AutomationEngine) -> None:
                     time.sleep(3)
                     break
     for _ in range(10):
-        if pin in _reliance_delivering_to(driver):
+        if delivers(_reliance_delivering_to(driver)):
             engine.log(f"Reliance now delivers to the {pin} address.", "SUCCESS")
             return
         time.sleep(1)
     shown = " ".join(_reliance_delivering_to(driver).split())[:120]
     own = re.sub(r"^\s*Delivering to\s*", "", shown, flags=re.I)
     chosen = (getattr(engine, "run_context", None) or {}).get("delivery_address") or {}
+    add_error = ""
     if isinstance(chosen, dict) and str(chosen.get("pincode") or "").strip():
         # 17 Dec 2026 17:14 live (owner's real order, profiles 5 and 6): each account HAS an address, just not the chosen
         # one, so the profile was skipped and the order never placed. Add the chosen address on Reliance (the same add
@@ -1539,8 +1739,8 @@ def _reliance_use_delivery_pincode(driver, engine: AutomationEngine) -> None:
         try:
             _reliance_add_address(driver, engine, chosen)
         except RuntimeError as exc:
-            engine.log(f"Adding the address on Reliance did not work: {str(exc)[:160]}", "WARNING")
-        import delivery_addresses as _da
+            add_error = str(exc)
+            engine.log(f"Adding the address on Reliance did not work: {add_error[:160]}", "WARNING")
         for _ in range(10):
             now = _reliance_delivering_to(driver)
             if pin in now and _da.matches(chosen, now):
@@ -1551,9 +1751,11 @@ def _reliance_use_delivery_pincode(driver, engine: AutomationEngine) -> None:
         # 17 Dec 2026 05:29 (by eye): with 'Testapuri office (110001)' chosen, profile 5 had no such address on
         # Reliance and the run went on to Pay Now with the profile's own address. Never ship elsewhere: stop this
         # profile (the fill moves to the next one) and say so.
+        why = re.sub(r"\s*Nothing was ordered\.?\s*$", "", add_error).strip()
         raise RuntimeError(f"Reliance Digital's order review does not show the chosen address "
-                           f"'{chosen.get('label') or pin}' ({pin}) on this profile: it is delivering to '{own[:90]}'. "
-                           "Nothing was ordered; add the address to this Reliance account or choose another profile.")
+                           f"'{chosen.get('label') or pin}' ({pin}) on this profile: it is delivering to '{own[:90]}'"
+                           + (f" (adding it failed: {why[:220]})" if why else "") +
+                           ". Nothing was ordered; add the address to this Reliance account or choose another profile.")
     if re.search(r"\b[1-9]\d{5}\b", own) or len(own) > 25:  # a real saved address of this account
         engine.log(f"Reliance: this account has no {pin} address; delivering to its own saved address: '{own[:100]}'.", "WARNING")
         return
@@ -2180,6 +2382,21 @@ def _jiomart_scheduled_cart(driver, engine: AutomationEngine) -> bool:
             raise RuntimeError(store_says.unavailable_message(
                 engine, "JioMart", "Cash on Delivery", ["Pay online"], store_says.page_total(driver))
                 .replace("JioMart says: \u201cPay online.\u201d", "JioMart shows only \u201cPay online\u201d (no \u201cPay cash on delivery\u201d)."))
+        # 27 Dec 2026 (review R2 #9): a GREYED 'Pay cash on delivery' was "clicked" (nothing happened), after the person
+        # had been asked to approve, and the row said "clicked - confirmation not seen". A disabled button is JioMart
+        # saying no: stop with its words before any approval.
+        if driver.execute_script("const b = arguments[0]; return !!(b.disabled || b.getAttribute('aria-disabled') === 'true'"
+                                 " || b.closest('[aria-disabled=true], fieldset:disabled'));", cod):
+            import store_says
+            words = store_says.option_unavailable(driver, r"cash on delivery|pay on delivery")
+            if words:
+                raise RuntimeError(store_says.unavailable_message(engine, "JioMart", "Cash on Delivery", words,
+                                                                  store_says.page_total(driver)))
+            qty = int((engine.run_context or {}).get("quantity") or 1)
+            raise RuntimeError(f"Cash on Delivery not available (profile {(engine.run_context or {}).get('account', '?')}, "
+                               f"{qty} unit{'s' if qty > 1 else ''}): JioMart shows 'Pay cash on delivery' greyed out "
+                               "(no reason on the page). Nothing was ordered; try fewer units per order, another "
+                               "profile, or another payment method.")
         import review_guard
         engine.log("JioMart cart: 'Pay cash on delivery' places the order directly (final step).", "ACTION")
         review_guard.confirm_final(driver, "Pay cash on delivery")  # the cart page is otherwise exempt from the guard
@@ -2188,6 +2405,8 @@ def _jiomart_scheduled_cart(driver, engine: AutomationEngine) -> bool:
             raise RuntimeError("JioMart's 'Pay cash on delivery' button disappeared before it could be clicked. Nothing was ordered.")
         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", cod)
         cod.click()
+        from payment_systems.base_payment import note_final_press
+        note_final_press(engine, "Pay cash on delivery")
         engine.log("Clicked JioMart 'Pay cash on delivery'.", "SUCCESS")
         # JioMart then asks "Confirm payment by cash on delivery? Place order now and pay via cash/UPI upon receiving
         # your order - Cancel / Proceed" (9 Dec 2026). Proceed belongs to the step the person just approved.
@@ -3618,6 +3837,62 @@ return b.every(e => e.disabled || e.getAttribute('aria-disabled') === 'true' || 
   getComputedStyle(e).pointerEvents === 'none' || /disabled/i.test(e.className || ''));"""
 
 
+def _flipkart_otp_sign_in(driver, engine, check_is_logged_in) -> None:
+    """Flipkart shows its sign-in form during checkout: sign in by OTP (the person types the code in the app or the
+    window). 27 Dec 2026 (review R1-B11): in a hidden window the run stops at once, before any OTP is requested."""
+    if (os.environ.get("AUTOMATION_BROWSER_MODE", "").lower() == "background"
+            and not getattr(engine, "show_browser", False)):
+        # 27 Dec 2026 (review R1-B11): in a hidden window nobody can type the code, yet a REAL OTP was sent to
+        # the account holder and the run waited 5 min (and again on every retry / later Buy). Stop at once,
+        # before any OTP is requested, in the words bulk_fill.SIGNED_OUT skips the profile on.
+        account = (getattr(engine, "run_context", None) or {}).get("account", "?")
+        raise RuntimeError(f"Flipkart profile {account} is not signed in any more (the store asked to sign in "
+                           f"during checkout). Sign in again: Account Setup → Flipkart → profile {account}, then "
+                           "run it again. No OTP was requested. Nothing was ordered on this profile.")
+    login_id = engine.login_email()
+    if not login_id:
+        raise ValueError("Set this profile's email in accounts.json (or AUTOMATION_CUSTOMER_EMAIL), or sign in through the browser profile first.")
+    otp_requested_at = datetime.now()
+    _flipkart_request_otp(driver, engine, login_id)
+    _start_mailbox_otp(engine, login_id, otp_requested_at, "flipkart")
+
+    with engine.lock:
+        engine.state["status"] = "awaiting_otp"
+        engine.state["otp_required"] = True
+        engine.state["otp_target"] = login_id
+    engine.log(f"[OTP REQUIRED] Enter the code Flipkart sent to {login_id} (in this app, or directly in the window).", "ALERT")
+    engine.otp_event.clear()
+
+    logged_in = False
+    otp_wait_s = int(os.environ.get("AUTOMATION_OTP_WAIT_S", "300"))
+    otp_deadline = time.time() + otp_wait_s
+    while time.time() < otp_deadline:
+        engine.raise_if_cancelled()
+        if check_is_logged_in():
+            logged_in = True
+            break
+        if engine.otp_event.is_set() and engine.submitted_otp:
+            code = re.sub(r"\D", "", engine.submitted_otp)
+            engine.otp_event.clear()
+            engine.log("Submitting the entered Flipkart verification code.", "ACTION")
+            _flipkart_submit_otp(driver, engine, code)
+            time.sleep(3)
+            if check_is_logged_in():
+                logged_in = True
+                break
+            engine.log("Flipkart has not accepted the code yet. Check the live view; you can enter a new code.", "WARNING")
+        time.sleep(1)
+    if not logged_in:
+        # (R1-B11) worded so bulk_fill.SIGNED_OUT skips this profile instead of sending it another OTP on a retry
+        account = (getattr(engine, "run_context", None) or {}).get("account", "?")
+        raise RuntimeError(f"Flipkart login was not completed within {otp_wait_s // 60} minutes (no valid OTP): profile "
+                           f"{account} is not signed in. Sign in again in Account Setup. Nothing was ordered.")
+    with engine.lock:
+        engine.state["status"] = "running"
+        engine.state["otp_required"] = False
+    engine.log("SUCCESS: Flipkart login verified. Moving to the delivery address.", "SUCCESS")
+
+
 def run_flipkart_pipeline(
     engine: AutomationEngine,
     account: int,
@@ -3758,6 +4033,14 @@ def run_flipkart_pipeline(
             for key, why in (("not deliverable in your location", "is not deliverable to this account's address"),
                              ("currently unavailable", "is currently unavailable"), ("sold out", "is sold out")):
                 if key in page_now and driver.execute_script(_FK_CART_BUTTON_DEAD_JS):
+                    if key.startswith("not deliverable") and (engine.run_context or {}).get("address_add_at_checkout"):
+                        chosen_now = (engine.run_context or {}).get("delivery_address") or {}
+                        raise RuntimeError(
+                            f"Flipkart: '{product_name}' is not deliverable to this account's own saved address, and "
+                            f"Flipkart blocks the cart before checkout, where the chosen address "
+                            f"({chosen_now.get('label') or ''}, {chosen_now.get('pincode') or ''}) would be added. The "
+                            "delivery address could not be added on this profile. Nothing was ordered; the next profile "
+                            "is tried.")
                     raise RuntimeError(f"Flipkart: '{product_name}' {why}. Nothing was ordered; pick another variant or account.")
         if buy_el:
             pass
@@ -3957,45 +4240,7 @@ def run_flipkart_pipeline(
         if check_is_logged_in() or not visible_login_inputs():
             engine.log("[SESSION ACTIVE] A signed-in Flipkart profile is active.", "SUCCESS")
         else:
-            login_id = engine.login_email()
-            if not login_id:
-                raise ValueError("Set this profile's email in accounts.json (or AUTOMATION_CUSTOMER_EMAIL), or sign in through the browser profile first.")
-            otp_requested_at = datetime.now()
-            _flipkart_request_otp(driver, engine, login_id)
-            _start_mailbox_otp(engine, login_id, otp_requested_at, "flipkart")
-
-            with engine.lock:
-                engine.state["status"] = "awaiting_otp"
-                engine.state["otp_required"] = True
-                engine.state["otp_target"] = login_id
-            engine.log(f"[OTP REQUIRED] Enter the code Flipkart sent to {login_id} (in this app, or directly in the window).", "ALERT")
-            engine.otp_event.clear()
-
-            logged_in = False
-            otp_wait_s = int(os.environ.get("AUTOMATION_OTP_WAIT_S", "300"))
-            otp_deadline = time.time() + otp_wait_s
-            while time.time() < otp_deadline:
-                engine.raise_if_cancelled()
-                if check_is_logged_in():
-                    logged_in = True
-                    break
-                if engine.otp_event.is_set() and engine.submitted_otp:
-                    code = re.sub(r"\D", "", engine.submitted_otp)
-                    engine.otp_event.clear()
-                    engine.log("Submitting the entered Flipkart verification code.", "ACTION")
-                    _flipkart_submit_otp(driver, engine, code)
-                    time.sleep(3)
-                    if check_is_logged_in():
-                        logged_in = True
-                        break
-                    engine.log("Flipkart has not accepted the code yet. Check the live view; you can enter a new code.", "WARNING")
-                time.sleep(1)
-            if not logged_in:
-                raise RuntimeError(f"Flipkart login was not completed within {otp_wait_s // 60} minutes (no valid OTP). Nothing was ordered.")
-            with engine.lock:
-                engine.state["status"] = "running"
-                engine.state["otp_required"] = False
-            engine.log("SUCCESS: Flipkart login verified. Moving to the delivery address.", "SUCCESS")
+            _flipkart_otp_sign_in(driver, engine, check_is_logged_in)
 
         # Step 5: Address Selection & Delivery Confirmation
         with engine.lock:
@@ -4702,6 +4947,7 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
     # the header shows only the start of the address; the chooser shows it in full
     chooser = leaf(r"^(Home|Work|Other)$", 70)
     if chooser is None:
+        _signin_wall_stop(driver, "JioMart")  # 27 Dec 2026 (H4): a sign-in wall says so (bulk skips the profile)
         raise RuntimeError("JioMart's page shows no delivery-address chooser in the header. Nothing was ordered.")
     click(chooser)
     # 17 Dec 2026 15:18 live: JioMart renamed the panel 'Select delivery location' (rows under 'Saved addresses', the
@@ -4772,7 +5018,9 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
             if more is not None:
                 break
         if more is None:
-            raise RuntimeError("JioMart did not show 'Add More Details' after the map pin. Nothing was ordered.")
+            said = _address_refusal(driver)  # 27 Dec 2026: the map panel's own message (e.g. PIN not served)
+            raise RuntimeError("JioMart did not show 'Add More Details' after the map pin"
+                               f"{' (JioMart says: ' + said[:160] + ')' if said else ''}. Nothing was ordered.")
         pin_text = body()
         if addr.get("pincode") not in pin_text:
             raise RuntimeError(f"JioMart's map pin is not in PIN {addr.get('pincode')}. Nothing was ordered.")
@@ -4818,7 +5066,7 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
             engine.log(f"JioMart: {how} and delivers to it ({addr.get('label')}).", "SUCCESS")
             _evidence_shot(driver, engine, "address")
             return
-    problem = next((l.strip() for l in body().splitlines() if re.search(r"not deliver|unserviceable|required|invalid", l, re.I)), "")
+    problem = _address_refusal(driver)  # 27 Dec 2026: shared store-words pattern (incl. 'Please enter a valid ...')
     raise RuntimeError(f"JioMart's header does not show the chosen address ({addr.get('label')}) after choosing it"
                        f"{' (' + problem[:100] + ')' if problem else ''}. Nothing was ordered.")
 
@@ -5011,8 +5259,7 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
                 break
             click(go)
             time.sleep(2.5)
-        problem = next((l.strip() for l in driver.find_element(By.TAG_NAME, "body").text.splitlines()
-                        if re.search(r"please enter|is required|not valid|invalid", l, re.I)), "")
+        problem = _address_refusal(driver)  # 27 Dec 2026: the store's words (validation, PIN, address book full)
         if problem:
             raise RuntimeError(f"Amazon did not accept the new address ({problem[:120]}). Nothing was ordered.")
         how = "saved the new address on Amazon"
@@ -5048,6 +5295,7 @@ def _flipkart_apply_chosen_address(driver, engine, addr: dict) -> None:
         engine.log(f"Flipkart already delivers to the chosen address ({addr.get('label')}).", "SUCCESS")
         return
     if not _flipkart_open_address_panel(driver):
+        _signin_wall_stop(driver, "Flipkart")  # 27 Dec 2026 (H4): a sign-in wall says so (bulk skips the profile)
         raise RuntimeError("Flipkart showed no 'Change' for the delivery address, so the chosen address could not be set. "
                            "Nothing was ordered.")
     entries = driver.execute_script("""// the list box: contains the heading AND the entries (the 'Selected' tag); the heading row alone holds no entry (QA 16 Dec)
@@ -5155,8 +5403,7 @@ def _flipkart_apply_chosen_address(driver, engine, addr: dict) -> None:
         _fk_click(driver, save)
         engine.log(f"Flipkart: saved the new address {addr.get('label')} on this account.", "ACTION")
         time.sleep(5)
-        said = driver.execute_script("return [...document.querySelectorAll('div,span,p')].filter(e => e.offsetWidth && e.childElementCount === 0"
-                                     " && /required|invalid|please enter|not valid/i.test(e.innerText||'')).map(e => e.innerText.trim()).slice(0, 3).join(' | ');") or ""
+        said = _address_refusal(driver, 3)  # 27 Dec 2026: the store's words (validation, PIN, address book full)
         if said:
             raise RuntimeError(f"Flipkart did not accept the new address: '{said[:160]}'. Nothing was ordered.")
         if not da.matches(addr, driver.execute_script(_FK_DELIVER_TO_JS) or "") and _flipkart_open_address_panel(driver):
@@ -5240,16 +5487,16 @@ def _flipkart_use_other_address(driver, engine) -> bool:
 
 
 def _same_house(address: dict, text: str) -> bool:
-    """The chosen address's house number (a word with a digit, e.g. 'AB-12C') is in the store's text. Flipkart's address
-    chooser shows no PIN, so this is the PIN-less half of delivery_addresses.matches."""
+    """The chosen address's house line is the store's text. Flipkart's product-page chooser often shows no PIN, so this
+    is delivery_addresses.same_house (the PIN-less half of matches: house numbers as whole tokens, PIN / phone / price
+    digits ignored). 27 Dec 2026 (review R5-F1): where the text DOES show a PIN, it must be the chosen address's PIN
+    (house "12" used to match a row that only held "12" inside its PIN or phone, and any other flat with the same number
+    in another city)."""
     import delivery_addresses
-    key = delivery_addresses.house_key(text)
-    numbers = [delivery_addresses.house_key(t) for t in re.findall(r"[A-Za-z0-9/-]*\d[A-Za-z0-9/-]*", str(address.get("house") or ""))]
-    numbers = [t for t in numbers if len(t) >= 2]
-    if numbers:
-        return any(t in key for t in numbers)
-    house = delivery_addresses.house_key(address.get("house"))[:12]
-    return bool(house) and house in key
+    pins = re.findall(r"(?<!\d)[1-9]\d{5}(?!\d)", str(text or ""))
+    if pins and str(address.get("pincode") or "") not in pins:
+        return False
+    return delivery_addresses.same_house(address, text)
 
 
 _FK_PDP_ROW_JS = """const h = [...document.querySelectorAll('div,span')].find(e => e.offsetWidth && /^Delivery details$/i.test((e.innerText||'').trim()));
@@ -5278,7 +5525,8 @@ def _flipkart_pdp_choose_address(driver, engine) -> None:
     'Delivery details' (the account's default, e.g. Noida), before checkout applies the chosen one, so profiles whose
     default is elsewhere were refused. Pick the CHOSEN saved address in Flipkart's own 'Select delivery address' panel
     (seen read-only 19 Dec 01:05: it lists the account's saved addresses). Never 'Use my current location', never
-    'Add New'. Not saved on this account -> stop with a clear reason (the bulk run moves to the next profile)."""
+    'Add New' here. 27 Dec 2026 (owner, Phase B / G1): not saved on this account -> go on; checkout adds it with
+    Flipkart's own form (_flipkart_apply_chosen_address) and the run stops only if adding there fails."""
     chosen = (getattr(engine, "run_context", None) or {}).get("delivery_address") or {}
     if not chosen:
         return
@@ -5308,9 +5556,15 @@ def _flipkart_pdp_choose_address(driver, engine) -> None:
             driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
         except Exception:  # noqa: BLE001
             pass
-        raise RuntimeError(f"The chosen delivery address ({chosen.get('label') or 'chosen'}, {chosen.get('pincode') or ''}) "
-                           "is not saved on this Flipkart account (its 'Select delivery address' list does not have it). "
-                           "Nothing was ordered. Add it once on Flipkart (Account → Addresses) or use another profile.")
+        try:
+            driver.execute_script(_FK_CLOSE_SHEET_JS)
+        except Exception:  # noqa: BLE001
+            pass
+        engine.run_context["address_add_at_checkout"] = True
+        engine.log(f"The chosen delivery address ({chosen.get('label') or 'chosen'}, {chosen.get('pincode') or ''}) is not "
+                   "saved on this Flipkart account yet; the app adds it at checkout with Flipkart's own form (and checks "
+                   "it again before Pay).", "ACTION")
+        return
     driver.execute_script("arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();", pick)
     time.sleep(3)
     row = driver.execute_script(_FK_PDP_ROW_JS)
@@ -5488,9 +5742,9 @@ def _wait_for_store_login(driver, engine, brand_name: str, account: int, timeout
     if os.environ.get("AUTOMATION_BROWSER_MODE", "").lower() == "background" and not getattr(engine, "show_browser", False):
         # The window is headless here: nobody can type a password into it. Waiting 15 min helped no one
         # (Amazon account 2 in a bulk run, 7 Dec 2026). Stop at once and say which account needs a sign-in.
-        raise RuntimeError(f"{brand_name} account {account} is not signed in, and this run's browser is hidden. "
-                           f"Sign in to {brand_name} account {account} once in a visible window, then run again. "
-                           "Nothing was ordered.")
+        raise RuntimeError(f"{brand_name} profile {account} is not signed in any more (the store asked to sign in during "
+                           f"checkout). Sign in again: Account Setup → {brand_name} → profile {account}, then run it again. "
+                           "Nothing was ordered on this profile.")
     with engine.lock:
         engine.state["status"] = "awaiting_otp"
         engine.state["otp_required"] = True
@@ -5532,7 +5786,8 @@ def _wait_for_store_login(driver, engine, brand_name: str, account: int, timeout
                 break
             return
         time.sleep(2)
-    raise RuntimeError(f"{brand_name} login was not completed within {timeout_s // 60} minutes. Nothing was ordered.")
+    raise RuntimeError(f"{brand_name} login was not completed within {timeout_s // 60} minutes: profile {account} is not "
+                       "signed in. Sign in again in Account Setup. Nothing was ordered on this profile.")
 
 
 def run_generic_store_pipeline(
@@ -6229,14 +6484,27 @@ def _prepare_fill(engine, brand_key: str, data: dict, total_units: int, units_pe
         per_profile = 5
     per_profile = max(1, min(per_profile, 20))
 
+    # 27 Dec 2026 (Phase B): each profile's own address / card from the order window's per-profile plan
+    choices = profile_choices(engine, brand_key, data, accounts, _request_user())
+
     def make_req(account: int, quantity: int, index: int, method: str = "") -> dict:
         extra = {"payment_method": method} if method else {}
         if method == "upi":
             extra["upi_id"] = str(data.get("upi_id") or "")
         if method == "netbanking":
             extra["bank_name"] = str(data.get("bank_name") or "HDFC Bank")
-        return validate_checkout_request(engine, brand_key, {**data, **extra, "account": account, "quantity": quantity,
-                                                             "confirm_auto_place": True})
+        payload = with_profile_choice({**data, **extra}, account, choices)  # (a card only matters for card methods)
+        try:
+            return validate_checkout_request(engine, brand_key, {**payload, "account": account, "quantity": quantity,
+                                                                 "confirm_auto_place": True})
+        except CheckoutRequestError as exc:
+            if int(account) in choices and not str(exc).startswith("Profile "):
+                raise CheckoutRequestError(f"Profile {account}: {exc}", exc.status)
+            raise
+
+    for p in profiles:  # every profile with its own choice is checked now: one bad choice starts nothing
+        if p in choices:
+            make_req(p, 1, 0)
 
     # 15 Dec 2026: payment-method fallback (fill mode): the chosen method first, then the others the store offers
     offered = {"amazon": ["cod", "upi", "netbanking"], "flipkart": ["cod", "upi", "netbanking"],
@@ -6333,11 +6601,165 @@ def require_chosen_address(brand_key: str, data: dict) -> None:
     """18 Dec 2026 (client flows #17, P0): an order with NO chosen address went on with the profile's default address
     (Testraj, Sample Garden) up to the final Pay step. On a store where the address can be chosen, and with addresses in
     the address book, every order (single, bulk, resume) must name one; nothing starts otherwise."""
-    if data.get("address_id") or brand_key not in ADDRESS_READY:
+    if data.get("address_id") or brand_key not in ADDRESS_READY or own_address_requested(data):
         return
     import delivery_addresses
     if delivery_addresses.list_all():
         raise CheckoutRequestError(NO_ADDRESS_CHOSEN)
+
+
+# ---------------------------------------------------------------------------
+# 27 Dec 2026 (owner, Phase B): any profile, any delivery address and any saved card for each order inside ONE Buy.
+# The run keeps one default (address_id / address_mode "own" / card_index); an optional per-profile plan
+#   profile_choices: [{account, address_id: <address book id> | "own" | ""/None (= run default),
+#                      card_index: <saved card index> | None (= run default), card_last4?: "1234"}]
+# overrides it for the profiles it names. Every choice is checked before anything starts.
+# ---------------------------------------------------------------------------
+CARD_METHODS = {"cards", "card", "credit_debit", "emi"}
+
+
+def own_address_requested(data: dict) -> bool:
+    """The person explicitly chose "each profile's own saved address" (address_mode / address_id 'own')."""
+    import delivery_addresses
+    return delivery_addresses.is_own(data.get("address_mode")) or delivery_addresses.is_own(data.get("address_id"))
+
+
+def _card_digits(value) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def _saved_cvv(card: dict) -> str:
+    """The CVV saved with this card in the cards file (3-4 digits), else ''. Never logged or returned by an API."""
+    cvv = _card_digits((card or {}).get("cvv"))
+    return cvv if 3 <= len(cvv) <= 4 else ""
+
+
+def _card_by_last4(cards: list, last4: str):
+    """Index of the one non-test card ending in last4, else None (none or several)."""
+    hits = [i for i, c in enumerate(cards) if str(c.get("last4") or "")[-4:] == last4 and not c.get("test")]
+    return hits[0] if len(hits) == 1 else None
+
+
+def resolve_card_index(engine, card_index: int, last4: str = "") -> int:
+    """The card the person chose, by index, re-checked against its last 4 digits (the cards list can change between the
+    plan and the order: a card removed in Account Setup shifts the others). Raises CheckoutRequestError when the chosen
+    card is gone."""
+    last4 = _card_digits(last4)[-4:]
+    if len(last4) != 4:
+        return card_index
+    try:
+        cards = engine.available_cards()
+    except (OSError, ValueError) as exc:
+        raise CheckoutRequestError(str(exc))
+    if 0 <= card_index < len(cards) and str(cards[card_index].get("last4") or "")[-4:] == last4:
+        return card_index
+    moved = _card_by_last4(cards, last4)
+    if moved is not None:
+        return moved
+    raise CheckoutRequestError(f"The card ending in {last4} is not saved on this computer any more (it was removed from "
+                               "Account Setup → Cards after it was chosen). Choose the card again. Nothing was ordered.")
+
+
+def profile_choices(engine, brand_key: str, data: dict, accounts=None, user=None) -> dict:
+    """The validated per-profile plan: {account: {"address_id": id | "own", "card_index": int, "card_last4": str}}
+    (only the keys a profile overrides). Raises CheckoutRequestError listing every problem; nothing starts then."""
+    raw = data.get("profile_choices")
+    if raw in (None, "", [], {}):
+        return {}
+    if isinstance(raw, dict):
+        raw = [{**(v if isinstance(v, dict) else {}), "account": k} for k, v in raw.items()]
+    if not isinstance(raw, list) or len(raw) > MAX_ACCOUNTS:
+        raise CheckoutRequestError(f"profile_choices must be a list of at most {MAX_ACCOUNTS} entries "
+                                   "({account, address_id, card_index}).")
+    import delivery_addresses
+    method = str(data.get("payment_method", "cod")).strip().lower()
+    ticked = {int(a) for a in accounts} if accounts is not None else None
+    out, errors = {}, []
+    try:
+        cards = engine.available_cards()
+    except (OSError, ValueError):
+        cards = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            errors.append("Each profile choice must be an object.")
+            continue
+        acc_raw = entry.get("account")
+        if isinstance(acc_raw, bool) or not str(acc_raw).strip().isdigit() or not 1 <= int(str(acc_raw).strip()) <= MAX_ACCOUNTS:
+            errors.append(f"A profile choice names profile {acc_raw!r}, not a profile number from 1 to {MAX_ACCOUNTS}.")
+            continue
+        acc = int(str(acc_raw).strip())
+        if acc in out:
+            errors.append(f"Profile {acc} has two choices; keep one.")
+            continue
+        if ticked is not None and acc not in ticked:
+            errors.append(f"Profile {acc} has its own choice but is not ticked for this Buy.")
+            continue
+        choice = {}
+        addr = entry.get("address_id")
+        if addr not in (None, ""):
+            if delivery_addresses.is_own(addr):
+                choice["address_id"] = delivery_addresses.OWN
+            elif brand_key not in ADDRESS_READY:
+                errors.append(f"Profile {acc}: choosing the delivery address is not available on {engine.brand}.")
+            elif not delivery_addresses.get_for(addr, user):
+                errors.append(f"Profile {acc}: the chosen delivery address is not in the address book any more "
+                              "(deleted?); pick it again.")
+            else:
+                choice["address_id"] = str(addr)
+        card = entry.get("card_index")
+        if card not in (None, ""):
+            if isinstance(card, bool) or not str(card).strip().isdigit():
+                errors.append(f"Profile {acc}: card_index must be a whole number.")
+            elif method not in CARD_METHODS:
+                errors.append(f"Profile {acc}: a card was chosen, but this Buy pays by {method.upper() or 'another method'}. "
+                              "Choose 'Card' as the payment method, or clear this profile's card.")
+            else:
+                idx = int(str(card).strip())
+                want = _card_digits(entry.get("card_last4"))[-4:]
+                if want and not (0 <= idx < len(cards) and str(cards[idx].get("last4") or "")[-4:] == want):
+                    idx = _card_by_last4(cards, want) if _card_by_last4(cards, want) is not None else -1
+                if not 0 <= idx < len(cards):
+                    errors.append(f"Profile {acc}: the chosen card{' ending in ' + want if want else ''} is not saved in "
+                                  "Account Setup → Cards any more; choose it again.")
+                elif cards[idx].get("test") and data.get("card_form_check") is not True:
+                    errors.append(f"Profile {acc}: card ending {cards[idx].get('last4', '')} is a dummy test card; it only "
+                                  "works on the local test page.")
+                else:
+                    choice["card_index"] = idx
+                    choice["card_last4"] = str(cards[idx].get("last4") or "")[-4:]
+        out[acc] = choice
+    if errors:
+        raise CheckoutRequestError("Nothing was started: " + " ".join(errors[:8]))
+    return out
+
+
+def with_profile_choice(data: dict, account: int, choices: dict) -> dict:
+    """The request for one profile: the run's defaults with this profile's own address / card from the plan."""
+    import delivery_addresses
+    choice = (choices or {}).get(int(account)) or {}
+    out = dict(data)
+    if "address_id" in choice:
+        if choice["address_id"] == delivery_addresses.OWN:
+            out["address_id"], out["address_mode"] = "", delivery_addresses.OWN
+        else:
+            out["address_id"] = choice["address_id"]
+            out.pop("address_mode", None)
+    if "card_index" in choice:
+        try:
+            default = int(data.get("card_index", 0))
+        except (TypeError, ValueError):
+            default = -1
+        if choice["card_index"] != default:
+            out["card_cvv"] = ""  # a CVV typed for the run's card is never used for another card
+        out["card_index"], out["card_last4"] = choice["card_index"], choice.get("card_last4", "")
+    return out
+
+
+def require_address_for_buy(brand_key: str, data: dict, accounts, choices: dict) -> None:
+    """/bulk/start: a run default address (or the explicit own-address choice), or an address for every ticked profile."""
+    if accounts and all("address_id" in ((choices or {}).get(int(a)) or {}) for a in accounts):
+        return
+    require_chosen_address(brand_key, data)
 
 
 def _check_spending_limit(user, data: dict) -> None:
@@ -6448,7 +6870,13 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
             # 24 Dec 2026 16:28 live: OPPO's payment page hides its UPI option; refused before anything is ordered
             raise CheckoutRequestError(f"{engine.brand} does not offer UPI on its website: pay by card or Net Banking. "
                                        "Nothing was ordered.")
-        raise CheckoutRequestError(f"{payment_method!r} payment is not available for {engine.brand}.")
+        # 27 Dec 2026 (Phase B): name the method and what the store does offer; refused before anything starts
+        words = {"cod": "Cash on Delivery", "upi": "UPI", "netbanking": "Net Banking", "cards": "card", "card": "card",
+                 "credit_debit": "card", "emi": "EMI"}
+        offered = ", ".join(words.get(m, m) for m in dict.fromkeys(PAYMENT_METHODS_BY_PLATFORM[brand_key])
+                            if m not in ("card", "credit_debit"))
+        raise CheckoutRequestError(f"{words.get(payment_method, repr(payment_method))} is not available on {engine.brand}"
+                                   + (f": pay by {offered}" if offered else "") + ". Nothing was started.")
     upi_id = str(data.get("upi_id", "")).strip()
     if payment_method == "upi" and (len(upi_id) > 128 or (upi_id and not re.fullmatch(r"[\w.\-]{2,64}@[A-Za-z][\w]{1,32}", upi_id))):
         raise CheckoutRequestError("The UPI ID must look like name@bank (or leave it empty to pay from any UPI app).")
@@ -6456,19 +6884,25 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
     if payment_method == "upi" and not upi_id and upi_mode(brand_key) == "upi_id_required":
         # 24 Dec 2026 (owner): OPPO's payment page has no UPI QR, only a UPI ID box
         raise CheckoutRequestError(upi_id_required_message(_store_word(engine, brand_key)) + " Nothing was started.")
-    # 16 Dec 2026: the CVV is typed in the order window for each buy; it lives only in this run's memory (never saved,
-    # never logged, stripped before the bulk job is written to the database).
+    # 16 Dec 2026: a CVV typed in the order window for this buy lives only in this run's memory (never logged, stripped
+    # before the bulk job is written to the database). 27 Dec 2026 (owner): the CVV may also be SAVED with the card
+    # (Account Setup); a typed one wins for this buy.
     card_cvv = re.sub(r"\D", "", str(data.get("card_cvv") or ""))
     if card_cvv and not 3 <= len(card_cvv) <= 4:
         raise CheckoutRequestError("The CVV is 3 digits (4 on Amex).")
     bank_name = str(data.get("bank_name", "")).strip()
     if payment_method == "netbanking" and not (2 <= len(bank_name) <= 40):
         raise CheckoutRequestError("Choose the bank for Net Banking (e.g. HDFC Bank, ICICI Bank, State Bank of India).")
+    card_last4 = ""
     if payment_method in {"cards", "card", "credit_debit", "emi"}:
+        card_index = resolve_card_index(engine, card_index, str(data.get("card_last4") or ""))
         try:
             card = get_configured_card(engine, card_index)
-        except (OSError, ValueError) as exc:
-            raise CheckoutRequestError(str(exc))
+            raw_card = engine.available_cards()[card_index]  # the saved card itself (no CVV of an earlier run mixed in)
+        except (OSError, ValueError, IndexError) as exc:
+            raise CheckoutRequestError(f"{exc} Choose the card again in the order window; nothing was started."
+                                       if "unavailable" in str(exc) else str(exc))
+        card_last4 = str(card.get("last4") or "")[-4:]
         if card.get("test") and data.get("card_form_check") is True and brand_key == "reliance":
             raise CheckoutRequestError(
                 "Card check is not possible on Reliance Digital: its card form appears only after 'Pay Now', and Reliance "
@@ -6480,13 +6914,13 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
                 f"Card ending {card.get('last4', '')} is a dummy test card; it only works on the local test page. "
                 "Use Cash on Delivery for real store orders."
             )
-        elif (not card_cvv and data.get("card_form_check") is not True and data.get("rehearsal") is not True
-              and len(re.sub(r"\D", "", str(card.get("number") or ""))) >= 12):
-            # 27 Dec 2026 (public app): the app has this card's number + expiry but never its CVV; without the CVV
-            # typed in the order window the store would stop at its card form. Refused before anything is opened.
+        elif (not card_cvv and not _saved_cvv(raw_card) and data.get("card_form_check") is not True
+              and data.get("rehearsal") is not True and len(re.sub(r"\D", "", str(card.get("number") or ""))) >= 12):
+            # 27 Dec 2026 (public app): the app has this card's number + expiry but no CVV (none saved with the card and
+            # none typed for this buy); the store would stop at its card form. Refused before anything is opened.
             # (A rehearsal stops before paying and a card check never types the card, so neither needs it.)
-            from payment_systems.base_payment import card_last4, cvv_missing_message
-            raise CheckoutRequestError(cvv_missing_message(card_last4(card)))
+            from payment_systems.base_payment import card_last4 as _last4_of, cvv_missing_message
+            raise CheckoutRequestError(cvv_missing_message(_last4_of(card)))
 
     # Profile's login ID + default GST from accounts.json; a GST typed in the UI wins.
     try:
@@ -6495,10 +6929,18 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
         raise CheckoutRequestError(f"accounts.json problem: {exc}")
     # 16 Dec 2026 (owner): the delivery address chosen for this order (address book); None = the account's default
     delivery_address = None
-    if data.get("address_id") and brand_key not in ADDRESS_READY:
+    own_address = own_address_requested(data)  # 27 Dec 2026: explicit "each profile's own saved address"
+    if own_address and brand_key == "apple":
+        # 27 Dec 2026 (review fix, agreed with FA): Apple's checkout cannot be checked against a profile's own saved
+        # address, so this choice is refused before anything starts
+        raise CheckoutRequestError("Apple cannot use the profile's own saved address for this order. Choose a delivery "
+                                   "address from the address book for Apple. Nothing was ordered.")
+    if own_address:
+        pass
+    elif data.get("address_id") and brand_key not in ADDRESS_READY:
         raise CheckoutRequestError(f"Choosing the delivery address is not switched on for {engine.brand} yet (it is being "
                                    "checked live store by store). Leave 'Deliver to' empty (nothing was started).")
-    if data.get("address_id"):
+    elif data.get("address_id"):
         import delivery_addresses
         delivery_address = delivery_addresses.get_for(data.get("address_id"), user)  # 19 Dec: own addresses only
         if not delivery_address:
@@ -6567,6 +7009,8 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
         "payment_method": payment_method, "upi_id": upi_id,
         "gst_number": gst_number, "gst_business_name": gst_business_name, "profile": profile,
         "delivery_address": delivery_address,
+        "own_address": bool(own_address and not delivery_address),
+        "card_last4": card_last4,
         "auto_approve_max_total": auto_cap,
         "auto_approve_cod": auto_approve_cod,
         "auto_approve_pay": auto_approve_pay,
@@ -6574,6 +7018,9 @@ def validate_checkout_request(engine: AutomationEngine, brand_key: str, data: di
         "card_form_check": payment_method in {"cards", "card", "credit_debit"} and data.get("card_form_check") is True,
         "bank_name": bank_name if payment_method == "netbanking" else "",
         "rehearsal": data.get("rehearsal") is True,  # a test run stopped at the final step: no person window
+        # 27 Dec 2026 (verified decision): guest checkout on Samsung / Apple only when chosen explicitly for this order;
+        # a signed-in profile never falls back to guest by itself
+        "guest_checkout": data.get("guest_checkout") is True,
     }
 
 
@@ -6647,15 +7094,34 @@ def begin_run(engine: AutomationEngine, req: dict, batch: str = "") -> bool:
             "upi_id": req.get("upi_id", ""),   # 24 Dec 2026: typed on a UPI-ID-only store's page (OPPO); not a secret
             "delivery_address": req.get("delivery_address"),
             "card_cvv": req.get("card_cvv", ""),
+            # 27 Dec 2026 (Phase B): what this order uses, for the Orders row / bulk rows (card: last 4 only)
+            "own_address": bool(req.get("own_address")),
+            "own_address_pins": _own_address_pins(engine, req) if req.get("own_address") else [],
+            "card_last4": req.get("card_last4", "") if str(req.get("payment_method", "")).lower() in CARD_METHODS else "",
+            "guest_checkout": req.get("guest_checkout") is True,  # explicit guest mode for this order only
         }
     profile = req["profile"]
     engine.log(
         f"Profile {req['account']}: login ID {profile.get('email') or '(none set, using browser session / AUTOMATION_CUSTOMER_EMAIL)'}"
         f"{', GST ' + req['gst_number'] if req['gst_number'] else ''}"
-        f"{', deliver to ' + req['delivery_address']['label'] + ' (' + req['delivery_address']['pincode'] + ')' if req.get('delivery_address') else ''}.",
+        f"{', deliver to ' + req['delivery_address']['label'] + ' (' + req['delivery_address']['pincode'] + ')' if req.get('delivery_address') else ''}"
+        f"{', deliver to the profile’s own saved address on the store' if req.get('own_address') else ''}"
+        f"{', card ending ' + engine.run_context['card_last4'] if engine.run_context.get('card_last4') else ''}.",
         "INFO",
     )
     return True
+
+
+def _own_address_pins(engine, req: dict) -> list:
+    """PINs of this profile's own saved addresses on the store (read on Account Setup); [] when unknown."""
+    try:
+        import account_setup
+        key = next((k for k, v in ENGINES.items() if v is engine), "") or engine.store_key
+        addr = account_setup.signin_state(key, int(req["account"])).get("address") or {}
+        pins = list(addr.get("pins") or re.findall(r"\b[1-9]\d{5}\b", str(addr.get("first") or "")))
+        return [str(p) for p in pins if re.fullmatch(r"[1-9]\d{5}", str(p))][:10]
+    except Exception:  # noqa: BLE001  (unknown = the final page is not compared)
+        return []
 
 
 def _pipeline_target(engine: AutomationEngine, brand_key: str, req: dict):
@@ -6845,6 +7311,10 @@ def attach_flask_automation_routes(app, brand_key: str, url_prefix: str = "/api/
             return jsonify({"error": "The request body must be a JSON object."}), 400
         wait_for_keepalive()
         try:
+            account_raw = data.get("account", 1)
+            choices = profile_choices(engine, brand_key, data, None, _request_user())  # 27 Dec 2026: per-profile plan
+            if str(account_raw).strip().isdigit():
+                data = with_profile_choice(data, int(str(account_raw).strip()), choices)
             req = validate_checkout_request(engine, brand_key, data)
         except CheckoutRequestError as exc:
             return jsonify({"error": str(exc)}), exc.status
@@ -6914,7 +7384,9 @@ def attach_flask_automation_routes(app, brand_key: str, url_prefix: str = "/api/
                 raise CheckoutRequestError("pause_seconds must be a number.")
             if not 0 <= pause_seconds <= bulk_runner.MAX_PAUSE_SECONDS:
                 raise CheckoutRequestError(f"pause_seconds must be from 0 to {bulk_runner.MAX_PAUSE_SECONDS}.")
-            require_chosen_address(brand_key, data)  # 18 Dec 2026 (#17): before any plan or profile check
+            # 18 Dec 2026 (#17): before any plan or profile check. 27 Dec 2026: the per-profile plan is checked here too.
+            choices = profile_choices(engine, brand_key, data, accounts, _request_user())
+            require_address_for_buy(brand_key, data, accounts, choices)
 
             if (brand_key == "amazon" and str(data.get("gst_number") or "").strip() and data.get("fill_mode") is True
                     and data.get("tries_per_profile")):
@@ -6932,7 +7404,8 @@ def attach_flask_automation_routes(app, brand_key: str, url_prefix: str = "/api/
                 raise CheckoutRequestError(" ".join(checked["errors"]))
             order_reqs = [] if plan else [fill["first"]]
             for order in plan:
-                payload = {**data, "account": order["account"], "quantity": order["quantity"], "confirm_auto_place": True}
+                payload = {**with_profile_choice(data, order["account"], choices), "account": order["account"],
+                           "quantity": order["quantity"], "confirm_auto_place": True}
                 try:
                     req = validate_checkout_request(engine, brand_key, payload)
                 except CheckoutRequestError as exc:
@@ -7086,16 +7559,37 @@ def attach_flask_automation_routes(app, brand_key: str, url_prefix: str = "/api/
         job = bulk_runner.load_job(str(data.get("job_id") or ""))
         if not job or job["store"] != engine.brand or job["status"] not in ("paused", "failed", "requires_review", "stopped"):
             return jsonify({"error": "Nothing to resume for this store (give job_id of a paused / stopped job)."}), 409
-        units = [u for u in bulk_runner.items(job["id"]) if u["status"] in ("PENDING", "FAILED", "CANCELLED")]
-        if any(u["status"] == "REQUIRES_REVIEW" for u in bulk_runner.items(job["id"])):
+        all_units = bulk_runner.items(job["id"])
+        if any(u["status"] == "REQUIRES_REVIEW" for u in all_units):
             return jsonify({"error": "Some units need review first (check My Orders and mark them)."}), 409
-        if not units:
-            return jsonify({"error": "This job has no units left to place."}), 409
         request_data = json.loads(job["request_json"] or "{}")
+        if request_data.get("fill_mode") is True:
+            # 27 Dec 2026 (edge-case review R5-F5 / R1-C6): a one-box Buy records every TRY as its own unit; a try that
+            # was refused (4 units), left an unpaid order, or was signed out is FAILED although a later try (on the same
+            # or another profile) bought those units. Replaying them ordered several times the units asked for. Such a
+            # job is never replayed: the person presses Buy again for what is really left.
+            placed = sum(int(u["quantity"]) for u in all_units if u["status"] in ("CONFIRMED", "SUBMITTED"))
+            left = max(0, int(job.get("total_units") or 0) - placed)
+            return jsonify({"error": (f"This Buy ran profile by profile, so its failed tries are not replayed (a later try "
+                                      f"may already have bought those units). {placed} unit(s) are placed or awaiting "
+                                      "payment; " + (f"press Buy again for the remaining {left} unit(s)." if left else
+                                                     "nothing is left to buy."))}), 409
+        # never retry a profile that left an unpaid order on the store (it would place a second order there)
+        unpaid_profiles = {u["account"] for u in all_units
+                           if bulk_runner.UNPAID_TEXT_RE.search(str(u.get("detail") or ""))}
+        units = [u for u in all_units if u["status"] in ("PENDING", "FAILED", "CANCELLED")
+                 and u["account"] not in unpaid_profiles]
+        skipped = [u for u in all_units if u["status"] in ("PENDING", "FAILED", "CANCELLED") and u["account"] in unpaid_profiles]
+        if not units:
+            return jsonify({"error": "This job has no units left to place." + (
+                f" Profile(s) {', '.join(str(a) for a in sorted(unpaid_profiles))} left an unpaid order on the store and "
+                "are not used again." if skipped else "")}), 409
         order_reqs = []
         try:
+            choices = profile_choices(engine, brand_key, request_data, None, _request_user())  # 27 Dec 2026
             for u in units:
-                req = validate_checkout_request(engine, brand_key, {**request_data, "account": u["account"],
+                req = validate_checkout_request(engine, brand_key, {**with_profile_choice(request_data, u["account"], choices),
+                                                                     "account": u["account"],
                                                                      "quantity": u["quantity"], "confirm_auto_place": True})
                 order_reqs.append({**req, "_index": u["idx"]})
         except CheckoutRequestError as exc:
@@ -7111,7 +7605,9 @@ def attach_flask_automation_routes(app, brand_key: str, url_prefix: str = "/api/
             batch["orders_done"], batch["units_done"] = len(done), sum(u["quantity"] for u in done)
             engine.bulk = batch
         threading.Thread(target=bulk_runner.run_batch, args=(engine, brand_key, batch, order_reqs), daemon=True).start()
-        return jsonify({**bulk_runner.public_view(batch), "message": f"Resumed {len(order_reqs)} unit(s)."}), 202
+        return jsonify({**bulk_runner.public_view(batch), "message": f"Resumed {len(order_reqs)} unit(s)." + (
+            f" Not resumed: {len(skipped)} unit(s) on profile(s) {', '.join(str(a) for a in sorted(unpaid_profiles))}, "
+            "which left an unpaid order on the store." if skipped else "")}), 202
 
     @routes.get("/bulk/jobs")
     def bulk_jobs():

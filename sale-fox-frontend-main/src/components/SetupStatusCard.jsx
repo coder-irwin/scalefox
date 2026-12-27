@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { UNIFIED_API_BASE } from "../services/scrapersConfig";
 
 // What the app has saved from Account Setup (accounts.json, cards.local.json, mail.env), 9 Dec 2026; wording 27 Dec 2026.
+// 27 Dec 2026 (Phase B): /api/setup/status sends cvv_saved per card (true/false, never the CVV).
 const STORES = [
   ["amazon", "Amazon"],
   ["flipkart", "Flipkart"],
@@ -50,8 +51,8 @@ export default function SetupStatusCard() {
     <div className="placeholder-card" data-testid="setup-status" style={{ textAlign: "left" }}>
       <h3>Your setup</h3>
       <p style={{ marginTop: 0 }}>
-        What Scalefox has saved from Account Setup. A saved card is chosen in the order window; the CVV, card PIN and OTPs
-        are never saved: you type them for each order.
+        What Scalefox has saved from Account Setup. A saved card is chosen in the order window and filled in at payment
+        (number, expiry, name and CVV, saved on this laptop only); the card PIN and OTPs are never saved.
       </p>
       {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
       {!status && !error && <p>Loading…</p>}
@@ -70,7 +71,7 @@ export default function SetupStatusCard() {
               {STORES.map(([key, name]) => {
                 const s = status.stores?.[key] || {};
                 const cards = (s.cards || []).map((c) =>
-                  `••${c.last4}${c.profiles?.length ? ` (profile ${c.profiles.join(", ")})` : ""}${c.full_details ? " · typed from file" : ""}`);
+                  `••${c.last4}${c.profiles?.length ? ` (profile ${c.profiles.join(", ")})` : ""}${c.full_details ? " · typed from file" : ""}${c.cvv_saved ? " · CVV saved ✓" : ""}`);
                 return (
                   <tr key={key}>
                     <td style={cell}>{name}</td>

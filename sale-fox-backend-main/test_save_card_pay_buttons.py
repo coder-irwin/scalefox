@@ -122,15 +122,41 @@ class PayButtonTests(_Page):
         self.assertTrue(base_payment.click_pay_button(self.d)); self.assertEqual(self.clicked(), "Proceed to pay")
 
     def test_wordings_unknown_to_review_guard_go_through_its_approval_pause(self):
+        # 27 Dec 2026 (edge-case review fix FA-3): 'Make payment' / 'Confirm & Pay' are now in review_guard.FINAL_RE, so
+        # click_pay_button no longer needs confirm_final for them: the guarded CLICK itself pauses. This test used to
+        # check only that confirm_final was called (mocked); it now proves the real pause for every wording: in a guarded
+        # run the click waits for approval, nothing is clicked while it waits, and it goes through once approved.
+        import threading
+        import time
         import review_guard
-        for label, paused in (("Make payment", True), ("Confirm & Pay", True), ("Pay now", False), ("Pay ₹1,234", False)):
+        review_guard.install(self.d)
+        for label in ("Make payment", "Confirm & Pay", "Pay now", "Pay ₹1,234"):
+            self.assertTrue(review_guard.FINAL_RE.search(label), label)
             self.page(f"<button {BTN} onclick='window.clicked=this.innerText'>{label}</button>")
-            with mock.patch.object(review_guard, "confirm_final") as confirm:
-                self.assertTrue(base_payment.click_pay_button(self.d), label)
-            self.assertEqual(confirm.called, paused, label)
-            if paused:
-                self.assertEqual(confirm.call_args[0][1], label)
+            engine = mock.MagicMock()
+            engine.final_approved = False
+            engine.state = {"status": "running"}
+            engine.lock = threading.Lock()
+            engine.approval_event, engine.cancel_event = threading.Event(), threading.Event()
+            engine.run_context = {"account": 1, "quantity": 1}
+            out = {}
+
+            def run():
+                with review_guard.guarded(engine):
+                    out["ok"] = base_payment.click_pay_button(self.d)
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            end = time.time() + 10
+            while time.time() < end and not engine.state.get("final_pending"):
+                time.sleep(0.05)
+            self.assertTrue(engine.state.get("final_pending"), label)          # paused at the click
+            self.assertIn(label.split()[0], engine.state["final_pending"]["label"])
+            self.assertIsNone(self.d.execute_script("return window.clicked || null"), label)   # nothing clicked yet
+            engine.approval_event.set()
+            t.join(10)
+            self.assertTrue(out.get("ok"), label)
             self.assertEqual(self.clicked(), label)
+            self.assertTrue(engine.run_context.get("final_pressed"), label)    # the press is recorded
 
 
 class FlipkartTests(_Page):

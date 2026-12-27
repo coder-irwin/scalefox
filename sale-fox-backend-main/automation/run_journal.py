@@ -32,6 +32,36 @@ _lock = threading.Lock()
 _STEP_LEVELS = {"START", "ACTION", "SUCCESS", "WARNING", "ERROR", "HANDOFF", "ALERT", "STOP"}
 
 
+def _redact(text: Any) -> str:
+    """27 Dec 2026 (Phase B: the CVV is saved with the card): journal text passes activity_log.redact before it is
+    written (no card number, CVV, OTP, password; phones/emails masked). Never the raw text if redaction fails."""
+    try:
+        import activity_log
+        return activity_log.redact(str(text))
+    except Exception:  # noqa: BLE001
+        return "[redaction failed; line dropped]"
+
+
+# 27 Dec 2026 (Phase B): a failure screenshot taken on a payment / card / bank / OTP / UPI screen can show the card
+# number or CVV the app just filled. It is still kept on this laptop (Account Setup evidence), but named
+# "<time>_<store>_failure-payment_p<profile>.png" and recorded with "payment_step": true, and log_bundle never packs it.
+PAYMENT_PAGES = {"payment", "payment_failed", "bank_otp", "upi_qr", "save_card_sheet", "off_store", "store_otp",
+                 "flipkart_pay_refusal", "flipkart_payment_retry"}
+PAYMENT_SHOT_MARK = "failure-payment"
+_PAYMENT_WORDS = re.compile(r"(?i)\b(cards?|cvv|cvc|csc|security code|expiry|payments?|pay|paying|bank|net ?banking|otp|"
+                            r"one[- ]time|upi|qr|3-?d ?secure|juspay|razorpay|payu|billdesk|emi)\b")
+_PAYMENT_URL = re.compile(r"(?i)pay|juspay|razorpay|billdesk|ccavenue|3ds|acs|otp|secure|bank|upi|/emi")
+
+
+def payment_step(page: str = "", url: str = "", *texts: Any) -> bool:
+    """True when the screen is (or may be) a payment / card / bank / OTP / UPI step. Leans to True when unsure."""
+    if str(page or "") in PAYMENT_PAGES:
+        return True
+    if url and _PAYMENT_URL.search(str(url)):
+        return True
+    return any(_PAYMENT_WORDS.search(str(t or "")) for t in texts)
+
+
 def _root() -> Path:
     return app_paths.env_path("SALEFOX_JOURNAL_DIR", "logs", "journal")
 
@@ -74,7 +104,7 @@ def record(engine, level: str, message: str) -> None:
             begin(engine)
         if level not in _STEP_LEVELS and not str(message).startswith(("Healed", "Where it stopped")):
             return  # 18 Dec 2026: self-heal lines are logged at INFO and were never journaled (daily report saw 0)
-        entry = {"t": datetime.now().strftime("%H:%M:%S"), "level": level, "msg": str(message)[:400],
+        entry = {"t": datetime.now().strftime("%H:%M:%S"), "level": level, "msg": _redact(message)[:400],
                  "step": (getattr(engine, "state", {}) or {}).get("current_step")}
         # 18 Dec 2026 (phase 2.4): at the checkout's milestones, also record which page the app really sees, so the
         # health analytics can compare 'expected' (the step's words) with 'seen' (the page model).
@@ -122,11 +152,14 @@ def on_failure(engine, driver, message: str) -> Dict[str, Any]:
             seen = page_model.where_am_i(driver, getattr(engine, "brand", ""))
             info.update(page=seen.get("page", "unknown"), url=seen.get("url", ""), reason=seen.get("reason", ""),
                         overlay=seen.get("overlay", ""), buttons=seen.get("buttons", [])[:15])
+            info["payment_step"] = payment_step(info["page"], info["url"], message, info["last_step"],
+                                                (getattr(engine, "state", {}) or {}).get("current_step"))
             try:
                 folder = _evidence_dir()
                 folder.mkdir(parents=True, exist_ok=True)
                 acc = (getattr(engine, "state", {}) or {}).get("account") or "?"
-                name = f"{time.strftime('%H%M%S')}_{_store(engine)}_failure_p{acc}.png"
+                kind = PAYMENT_SHOT_MARK if info["payment_step"] else "failure"
+                name = f"{time.strftime('%H%M%S')}_{_store(engine)}_{kind}_p{acc}.png"
                 driver.save_screenshot(str(folder / name))
                 info["screenshot"] = name
             except Exception:  # noqa: BLE001
@@ -135,8 +168,9 @@ def on_failure(engine, driver, message: str) -> Dict[str, Any]:
         info["where"] = (f"Stopped on the {page} page ({_short(info['url'])})" if info["url"] else f"Stopped ({page})") + \
                         (f" with a pop-up: '{info['overlay'][:60]}'" if info.get("overlay") else "") + \
                         (f" after: {info['last_step'][:120]}" if info["last_step"] else "")
-        _write(engine, {"t": datetime.now().strftime("%H:%M:%S"), "level": "FAILURE", "msg": str(message)[:400], **{
-            k: v for k, v in info.items() if k != "buttons"}, "buttons": info.get("buttons", [])})
+        _write(engine, {"t": datetime.now().strftime("%H:%M:%S"), "level": "FAILURE", "msg": _redact(message)[:400], **{
+            k: (_redact(v) if k in ("where", "last_step", "overlay", "reason") and isinstance(v, str) else v)
+            for k, v in info.items() if k != "buttons"}, "buttons": info.get("buttons", [])})
     except Exception:  # noqa: BLE001
         pass
     return info

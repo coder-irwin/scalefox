@@ -286,8 +286,11 @@ class DemoFixesTests(unittest.TestCase):
             def log(self, *a):
                 pass
 
+        # 27 Dec 2026 (review fix R1-5, fixer FB): COD must read back as selected before anything else; this fake page has
+        # no DOM, so its read-back says COD was selected (Amazon then switches the order to the card, as seen 9 Dec)
         with patch.object(system, "_click_label", side_effect=lambda d, label: label in (
                 "cash on delivery/pay on delivery", "use this payment method") or clicked.append(label) and False), \
+                patch.object(system, "_cod_state", return_value="cod"), \
                 patch("payment_systems.amazon_payment.time.sleep"):
             with self.assertRaises(RuntimeError) as ctx:
                 system._pay_cod(Driver(), Engine(), "cable")

@@ -198,18 +198,148 @@ def house_key(text: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
 
 
+# 27 Dec 2026 (edge-case review R1-3 / R2-1 / R5-F1, P0): the house number used to be searched as a SUBSTRING of the
+# whole store text with every separator removed, so house "12" was "found" in PIN 122001, "Flat 40" in PIN 400001 and
+# "Flat 12" in the phone 90000120.., and another flat with the same PIN passed both the store pickers and the final-page
+# guard. Now: PINs, phone numbers, prices and e-mails are removed from the store text first, and each house number
+# must equal a WHOLE store token (separators inside a token ignored: AB-12C == AB 12C == AB12C; 12 != 122001,
+# 12 != B-125, 12 != B-12, Flat 40 != Flat 4), in the same order as on the chosen house line.
+_PIN_TEXT_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
+_NOISE_RE = re.compile(
+    r"(?:₹|\brs\.?|\binr)\s*[\d,]+(?:\.\d+)?"                       # prices: ₹1,12,999 / Rs. 499 / INR 10
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"                                     # e-mail addresses
+    r"|(?<![\w])(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)"            # mobiles: 9000012000, +91 90000 12000
+    r"|(?<![\w])(?:\+?91[\s-]?)?[6-9]\d[\dxX*•]{6,8}\d{0,2}(?![\w])",  # masked mobiles: 98xxxxxx11
+    re.I)
+_WORD_RE = re.compile(r"[a-z0-9]+(?:[-/][a-z0-9]+)*")   # one store word; '-' and '/' join a compound (B-12, 4/12)
+_FLOOR_NUM_RE = re.compile(r"^(?:\d{1,3}(?:st|nd|rd|th)|ground|first|second|third|fourth|fifth|sixth|seventh|eighth|"
+                           r"ninth|tenth)$")
+
+
+def address_text_without_noise(store_text: Any) -> str:
+    """The store's address text with PINs, phone numbers, prices and e-mails blanked out (lowercase)."""
+    return _PIN_TEXT_RE.sub(" ", _NOISE_RE.sub(" ", str(store_text or "")).lower())
+
+
+def _store_keys(text: str) -> List[Tuple[str, int]]:
+    """(key, index) for every store word and every 2-3 word run that meets at a letter/digit change ('AB 12C' ->
+    'ab12c'), so a house number written with spaces is one token, but '1 2' never becomes '12'."""
+    words = [re.sub(r"[^a-z0-9]", "", w) for w in _WORD_RE.findall(text)]
+    out = []
+    for i, w in enumerate(words):
+        out.append((w, i))
+        key = w
+        for j in range(i + 1, min(i + 3, len(words))):
+            prev, nxt = words[j - 1], words[j]
+            if not prev or not nxt or prev[-1].isdigit() == nxt[0].isdigit():
+                break
+            key += nxt
+            out.append((key, j))
+    return out
+
+
+def house_number_choices(house: Any) -> List[List[str]]:
+    """The house line's numbers in order, each as its accepted keys: every word that holds a digit ('Flat 4B, Tower 3'
+    -> [['4b'], ['3']]); a short letter prefix written apart joins it too ('AB 12C' -> [['12c', 'ab12c']]). Floor words
+    are left out ('2nd Floor', 'Floor 3': stores rewrite the floor)."""
+    text = str(house or "").lower()
+    found = [(m.group(0), m.start(), m.end()) for m in _WORD_RE.finditer(text)]
+    out = []
+    for i, (w, start, end) in enumerate(found):
+        key = re.sub(r"[^a-z0-9]", "", w)
+        if not re.search(r"\d", key):
+            continue
+        prev = found[i - 1] if i else None
+        nxt = found[i + 1] if i + 1 < len(found) else None
+        glued_prev = prev is not None and not re.search(r"[,;]", text[prev[2]:start])
+        glued_next = nxt is not None and not re.search(r"[,;]", text[end:nxt[1]])
+        if _FLOOR_NUM_RE.match(key) and glued_next and nxt[0] in ("floor", "flr"):
+            continue                                       # '2nd Floor'
+        if key.isdigit() and len(key) <= 3 and glued_prev and prev[0] in ("floor", "flr"):
+            continue                                       # 'Floor 3'
+        keys = [key]
+        if glued_prev and re.fullmatch(r"[a-z]{1,3}", prev[0]) and prev[0] not in ("no", "flat", "h") \
+                and key[0].isdigit():
+            keys.append(prev[0] + key)
+        out.append(keys)
+    return out
+
+
+def house_numbers(house: Any) -> List[str]:
+    """The house line's numbers as comparable keys, in order ('Flat 4B, Tower 3' -> ['4b', '3'])."""
+    return [c[0] for c in house_number_choices(house)]
+
+
+def house_numbers_in(numbers: List[Any], store_text: Any) -> bool:
+    """Every house number (a key, or a list of accepted keys) is a whole token of the noise-free store text, in the
+    same order as on the house line. An empty list is False."""
+    if not numbers:
+        return False
+    keys = _store_keys(address_text_without_noise(store_text))
+    at = -1
+    for n in numbers:
+        choices = [n] if isinstance(n, str) else list(n)
+        hit = min((i for k, i in keys if k in choices and i > at), default=None)
+        if hit is None:
+            return False
+        at = hit
+    return True
+
+
+def same_house(a: Dict[str, Any], store_text: str) -> bool:
+    """PIN-less half of matches() (Flipkart's product-page chooser shows no PIN): the chosen house line is the store's.
+    House numbers as whole tokens in order; a house line without a digit: its letters at the start of a store word."""
+    numbers = house_number_choices(a.get("house"))
+    if numbers:
+        return house_numbers_in(numbers, store_text)
+    house = house_key(a.get("house"))[:12]
+    if len(house) < 3:
+        return False
+    # letters only ('Rose Villa'): the same letters, separators ignored, starting at a store word
+    pattern = r"(?<![a-z0-9])" + r"[^a-z0-9]*".join(re.escape(c) for c in house)
+    return bool(re.search(pattern, address_text_without_noise(store_text)))
+
+
 def matches(a: Dict[str, Any], store_text: str) -> bool:
-    """True when a store's address text is this address: same PIN and the house line (letters+digits) inside it."""
+    """True when a store's address text is this address: the same PIN and the same house line (see same_house)."""
     text = str(store_text or "")
     if a.get("pincode") not in re.findall(r"\b\d{6}\b", text):
         return False
-    key = house_key(text)
     # 16 Dec 2026 (live, Flipkart profile 9): the same address was written "Second floor Samplepur road testapuri
-    # AB-12C" on the store; comparing the start of the line missed it. Same PIN + the house NUMBER (a word with a
-    # digit, e.g. "AB-12C" -> "ab12c") anywhere in the store's text = same address.
-    numbers = [house_key(t) for t in re.findall(r"[A-Za-z0-9/-]*\d[A-Za-z0-9/-]*", str(a.get("house") or ""))]
-    numbers = [t for t in numbers if len(t) >= 2]
-    if numbers:
-        return any(t in key for t in numbers)
-    house = house_key(a.get("house"))[:12]
-    return bool(house) and house in key
+    # AB-12C" on the store; comparing the start of the line missed it. Same PIN + the house NUMBER(S) as whole tokens.
+    return same_house(a, text)
+
+
+# ---------------------------------------------------------------------------
+# 27 Dec 2026 (owner, Phase B): "each profile's own saved address" is an explicit choice (per order or per profile).
+# The order then goes to the address the store account already has; the final page must show one of that account's own
+# saved addresses (PINs read on Account Setup), never somewhere else.
+# ---------------------------------------------------------------------------
+
+OWN = "own"  # address_id / address_mode value for "this profile's own saved address on the store"
+OWN_LABEL = "Profile's own saved address"
+
+
+def is_own(value: Any) -> bool:
+    return str(value or "").strip().lower() == OWN
+
+
+def choice_label(address: Optional[Dict[str, Any]], own: bool = False) -> str:
+    """Short text for bulk rows / logs: 'Home (110001)' or "Profile's own saved address"; '' when nothing was chosen."""
+    if isinstance(address, dict) and address.get("pincode"):
+        label = str(address.get("label") or "Address")
+        return label if str(address["pincode"]) in label else f"{label} ({address['pincode']})"
+    return OWN_LABEL if own else ""
+
+
+def own_address_mismatch(blocks: List[str], pins: List[str]) -> Optional[str]:
+    """Stop text when the final page's delivering-to block(s) show a PIN that is none of this profile's own saved
+    addresses on the store; None when one matches, the page shows no readable block, or the PINs are unknown."""
+    known = [p for p in (re.sub(r"\D", "", str(x or "")) for x in pins or []) if len(p) == 6]
+    if not known or not blocks:
+        return None
+    seen = [b for b in blocks if re.findall(r"\b[1-9]\d{5}\b", b)]
+    if not seen or any(set(re.findall(r"\b[1-9]\d{5}\b", b)) & set(known) for b in seen):
+        return None
+    return (f"The final page delivers to '{seen[0][:120]}', which is not one of this profile's own saved addresses on the "
+            f"store (PIN {', '.join(known[:4])}); nothing was paid.")

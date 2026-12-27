@@ -54,7 +54,10 @@ class StaleRetryTests(unittest.TestCase):
             return True  # choosing COD / use this payment method
 
         engine = _Engine()
+        # 27 Dec 2026 (review fix R1-5, fixer FB): Place your order now needs Cash on Delivery to read back as the
+        # selected option; this fake page has no DOM, so its read-back says COD is selected (as on the live page)
         with mock.patch.object(ps, "_click_label", side_effect=click_label), \
+                mock.patch.object(ps, "_cod_state", return_value="cod"), \
                 mock.patch.object(ps, "_decline_prime_upsell", return_value=None), \
                 mock.patch.object(ps, "watch_order_confirmation", return_value=(True, None)), \
                 mock.patch.object(ps, "_latest_order_id", return_value="404-0000000-0000001"), \

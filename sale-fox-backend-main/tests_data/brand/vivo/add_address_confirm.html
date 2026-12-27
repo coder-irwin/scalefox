@@ -1,0 +1,116 @@
+<!-- SYNTHETIC test page (27 Dec 2026, Phase B): vivo's order confirm page with ONE saved address that is NOT the chosen
+     one, the [Add address] control and its address form. Only the structure brand_checkout.vivo reads (the confirm
+     page as in confirm_signed_in.html; the form's boxes by their aria-labels, #save-address, .privacy-box, the
+     'Use as default' role=checkbox, as seen on vivo's account address form on 23 Dec 2026). All values and every
+     message are made up. The script at the end is a REPLICA of what the form does (PIN lookup, checks, Save). -->
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Billing page</title>
+<style>.details{display:none;border:1px solid #999;padding:8px;margin:8px}.details.open{display:block}
+.btn-disable{opacity:.4}.privacy-box svg{width:16px;height:16px;cursor:pointer}.err-tip{color:#c00}</style></head>
+<body>
+<div class="address-list-box">
+  <div><div class="add-address-box" role="button" tabindex="0" aria-label="Add address"><span>Add address</span></div></div>
+  <div id="2000001">
+    <div class="address-item-wrapper">
+      <div class="left-half" role="radio" tabindex="0" aria-checked="true">
+        <div class="main">
+          <div class="title"><div class="name">Other Person</div> <div class="phone">+91 9000000099</div></div>
+          <div class="content"><div class="address">House 9, Other Lane, Otherpur</div>
+            <div class="info"><span>110075</span> <span>Delhi</span> <span>Delhi</span></div></div>
+        </div>
+      </div>
+      <div class="right-half"><div class="edit" role="button" tabindex="0"><span>Edit</span></div> <div class="delete" role="button" tabindex="0"><span>Delete</span></div></div>
+    </div>
+  </div>
+</div>
+<div class="details" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+  <div class="title"><h2 id="detailTitle">Add address</h2> <span role="button" tabindex="0" aria-label="Cancel" class="cancel">Cancel</span></div>
+  <div class="list">
+    <div class="name"><div class="key"><span>Name</span></div><input placeholder="Please enter name" aria-label="Please enter name" maxlength="100" class="val"><div class="err-tip"></div></div>
+    <div class="address"><div class="key"><span>Full Address</span></div><input placeholder="Please enter address" aria-label="Please enter address" maxlength="500" class="val"><div class="err-tip"></div></div>
+    <div class="landmark"><div class="key"><span>Landmark</span></div><input placeholder="Please enter landmark" aria-label="Please enter landmark" maxlength="200" class="val"></div>
+    <div class="pincode"><div class="key"><span>Postcode</span></div><input placeholder="Please enter pincode" aria-label="Please enter pincode" maxlength="6" class="val"><div class="err-tip"></div></div>
+    <div class="state-city no-edit">
+      <div class="state"><div class="key"><span>State</span></div><input placeholder="Please enter state" aria-label="Please enter state" readonly disabled class="val"></div>
+      <div class="city"><div class="key"><span>City</span></div><input placeholder="Please enter city" aria-label="Please enter city" readonly disabled class="val"></div>
+    </div>
+    <div class="phone-email">
+      <div class="phone"><div class="key"><span>Phone</span></div><div class="phone-box"><input placeholder="Please enter phone number" aria-label="Please enter phone number" maxlength="10" class="val"></div><div class="err-tip"></div></div>
+      <div class="email"><div class="key"><span>Email</span></div><input placeholder="Please enter email" aria-label="Please enter email" maxlength="100" class="val"></div>
+    </div>
+  </div>
+  <div role="checkbox" aria-checked="false" aria-label="Use as default" tabindex="0" class="check-box"><span class="use-as-default">Use as default</span></div>
+  <div class="privacy-box"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="#999"/></svg>
+    <p class="tip">I agree that the test store keeps these details to deliver this test order (<span class="tip-url" role="link" tabindex="0">Test Terms</span>).</p></div>
+  <div id="save-address" role="button" tabindex="-1" aria-label="Save" aria-disabled="true" class="btn btn-disable"><span>Save</span></div>
+</div>
+<div class="pay-method-box"><div class="title">Payment method</div><div class="online-pay">Online payments</div></div>
+<div>
+  <section class="payment-box">
+    <div class="total"><div class="name">Total</div><div class="price">₹12,999.00</div></div>
+    <div class="amaount"><h2 class="name">Payable Amount</h2><div class="price">₹12,999.00</div></div>
+  </section>
+  <section class="order-footer">
+    <div class="pay-privacy-box"><div class="pay-privacy-tip">By placing an order, you agree to the <a href="#">Test Terms</a></div></div>
+    <div class="footer"><div class="total-box"><div class="total-price">Total: ₹12,999.00</div></div>
+      <div class="btn-buy" role="button" tabindex="0" aria-disabled="false" aria-label="Place order, Total: ₹12,999.00"><span>Place order</span></div></div>
+  </section>
+</div>
+<script>
+// REPLICA (made-up behaviour, offline tests only). sessionStorage switches: 'book_full' (Save answered by a toast),
+// 'new_selected' (a saved address becomes the selected one). Records: 'form_opened', 'saved', 'privacy_ticked',
+// 'default_touched', 'cancelled'.
+(function () {
+  const ss = sessionStorage, count = k => ss.setItem(k, String(+(ss.getItem(k) || 0) + 1));
+  const form = document.querySelector('.details');
+  const box = l => form.querySelector('input[aria-label="' + l + '"]');
+  const err = (l, words) => { box(l).closest('.name, .address, .pincode, .phone').querySelector('.err-tip').textContent = words || ''; };
+  const PINS = {'110001': ['Delhi', 'New Delhi'], '110002': ['Delhi', 'New Delhi'], '400001': ['Maharashtra', 'Mumbai']};
+  let consent = false;
+  const save = document.getElementById('save-address');
+  const refresh = () => {
+    const ok = box('Please enter name').value.trim().length >= 2 && box('Please enter address').value.trim().length >= 3
+      && !!box('Please enter state').value && /^[6-9]\d{9}$/.test(box('Please enter phone number').value) && consent;
+    save.setAttribute('aria-disabled', String(!ok)); save.className = ok ? 'btn' : 'btn btn-disable';
+  };
+  document.querySelector('.add-address-box').addEventListener('click', () => {
+    count('form_opened'); form.classList.add('open');
+    form.querySelectorAll('input').forEach(i => { i.value = ''; }); consent = false; refresh(); });
+  form.querySelector('.cancel').addEventListener('click', () => { count('cancelled'); form.classList.remove('open'); });
+  box('Please enter pincode').addEventListener('change', ev => {
+    const p = ev.target.value.trim(), hit = PINS[p];
+    box('Please enter state').value = hit ? hit[0] : ''; box('Please enter city').value = hit ? hit[1] : '';
+    err('Please enter pincode', hit ? '' : 'Test store: no delivery to this pincode'); refresh(); });
+  box('Please enter phone number').addEventListener('change', ev => {
+    err('Please enter phone number', /^[6-9]\d{9}$/.test(ev.target.value) ? '' : 'Test store: check the phone number'); refresh(); });
+  form.addEventListener('input', refresh);
+  form.querySelector('.privacy-box svg').addEventListener('click', () => { consent = !consent; count('privacy_ticked');
+    form.querySelector('.privacy-box circle').setAttribute('fill', consent ? '#c00' : 'none'); refresh(); });
+  form.querySelector('[aria-label="Use as default"]').addEventListener('click', () => count('default_touched'));
+  const list = document.querySelector('.address-list-box');
+  const select = w => { list.querySelectorAll('.address-item-wrapper [role=radio]').forEach(r => r.setAttribute('aria-checked', 'false'));
+    w.querySelector('[role=radio]').setAttribute('aria-checked', 'true'); };
+  list.addEventListener('click', ev => { const r = ev.target.closest('.address-item-wrapper [role=radio]');
+    if (r) select(r.closest('.address-item-wrapper')); });
+  save.addEventListener('click', () => {
+    if (save.getAttribute('aria-disabled') === 'true') { count('grey_save'); return; }
+    if (ss.getItem('book_full')) {
+      const t = document.createElement('div'); t.className = 'el-message'; t.setAttribute('role', 'alert');
+      t.textContent = 'Test store: you can keep at most 5 addresses'; document.body.appendChild(t); return; }
+    count('saved');
+    const first = list.children[1];
+    const row = first.cloneNode(true); row.id = String(2000100 + +(ss.getItem('saved')));
+    row.querySelector('.name').textContent = box('Please enter name').value.trim();
+    row.querySelector('.phone').textContent = '+91 ' + box('Please enter phone number').value;
+    row.querySelector('.content .address').textContent = box('Please enter address').value.trim();
+    const spans = row.querySelectorAll('.info span');
+    spans[0].textContent = box('Please enter pincode').value; spans[1].textContent = box('Please enter state').value;
+    spans[2].textContent = box('Please enter city').value;
+    row.querySelector('[role=radio]').setAttribute('aria-checked', 'false');
+    list.insertBefore(row, list.children[1]);
+    if (ss.getItem('new_selected')) select(row.querySelector('.address-item-wrapper'));
+    setTimeout(() => form.classList.remove('open'), 100);
+  });
+})();
+</script>
+</body></html>

@@ -140,14 +140,23 @@ class ApprovalTests(unittest.TestCase):
 
 class CardSecretTests(unittest.TestCase):
     def test_real_card_secrets_are_never_kept(self):
+        # 27 Dec 2026 (owner, Phase B): a valid number / expiry / CVV is kept (the app types the card at the store);
+        # a password / PIN column is never kept, and no card value is ever logged
         from unified_automation import ENGINES
         e = ENGINES["jiomart"]
         e.import_cards([{"number": "4532000000000009", "expiry": "01/29", "cvv": "999", "password": "pw", "label": "Biz"}])
         card = e.imported_cards[0]
         self.assertEqual(card["last4"], "0009")
-        for secret in ("number", "cvv", "password", "expiry"):
-            self.assertNotIn(secret, card)
-        self.assertNotIn("4532000000000009", str(e.state) + str(card))
+        self.assertEqual((card["number"], card["expiry"], card["cvv"]), ("4532000000000009", "01/29", "999"))
+        self.assertNotIn("password", card)
+        self.assertNotIn("4532000000000009", str(e.state))
+        self.assertNotIn("999", str(e.state["logs"]))
+        e.import_cards([{"number": "4532000000000008", "expiry": "01/29", "cvv": "12", "label": "Bad"}])  # not Luhn-valid
+        card = e.imported_cards[0]
+        self.assertTrue(card["store_saved_only"])
+        self.assertNotIn("number", card)
+        self.assertNotIn("cvv", card)
+        e.imported_cards = []
 
 
 class RateLimitAndErrorTests(unittest.TestCase):

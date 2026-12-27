@@ -250,7 +250,9 @@ class CodGuardReplica(unittest.TestCase):
     def test_jiomart_cod_that_does_not_become_selected_presses_nothing(self):
         with self.assertRaises(RuntimeError) as ctx:
             self.run_pay("jiomart", "silent")
-        self.assertIn("did not offer Cash on Delivery as a selectable option", str(ctx.exception))
+        # v1.1.0 merge: Phase B's JioMart guard (_cod_selection: 'cod' / 'other' / 'unknown') words this stop
+        self.assertIn("did not select Cash on Delivery", str(ctx.exception))
+        self.assertIn("Place Order was not pressed", str(ctx.exception))
         self.assertIsNone(self.flag("pressed"), "Place Order was pressed with method " + str(self.flag("method")))
 
     def test_jiomart_available_cod_is_selected_then_place_order(self):

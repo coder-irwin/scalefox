@@ -1,0 +1,66 @@
+<!doctype html><meta charset=utf-8><title>Cart (synthetic replica)</title>
+<!-- HAND-WRITTEN SYNTHETIC REPLICA (27 Dec 2026): only the wordings / input names that
+     unified_automation._jiomart_apply_chosen_address looks for (header Home/Work chooser, 'Select delivery location',
+     'Saved addresses', 'Add new address', map search, 'Add More Details', towerNumber/area/landmark/receiverName/phNumber,
+     'Save Address'); every name, number and address is made up. ?s=<scenario> picks the saved rows and the store's answer. -->
+<body style="margin:0;font-family:sans-serif">
+<header style="height:60px;overflow:hidden"><div id=hdr onclick="openPanel()" style="cursor:pointer">
+  <div><div id=lbl style="display:inline-block">Home</div> <div id=cur style="display:inline-block;font-size:12px;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom"></div></div></div></header>
+<h2 style="margin-top:20px">Cart</h2>
+<div id=panel style="display:none;padding-top:90px">
+  <h3>Select delivery location</h3><div>Use current location</div>
+  <div id=addnew style="display:inline-block;width:160px" onclick="openMap()">Add new address</div>
+  <h4>Saved addresses</h4><div id=rows></div></div>
+<div id=map style="display:none;padding-top:90px">
+  <h3>Delivery location</h3>
+  <input id=q placeholder="Search for area, street name, building..." style="width:400px" oninput="suggest(this.value)">
+  <div id=sug style="margin-top:80px"></div><div id=pin></div></div>
+<div id=form style="display:none;padding-top:90px">
+  <h3>Confirm Location</h3><p id=formpin></p>
+  <label>House no / Flat* <input name=towerNumber></label><br>
+  <label>Building / Apartment <input name=area></label><br>
+  <label>Nearby Landmark <input name=landmark></label><br>
+  <label>Receiver's name* <input name=receiverName value="Account Holder"></label><br>
+  <label>Receiver's phone number <input name=phNumber></label><br>
+  <div style="margin-top:200px">Save As <span class=chip onclick="kind='Home'" style="display:inline-block;width:50px">Home</span>
+   <span class=chip onclick="kind='Work'" style="display:inline-block;width:50px">Work</span>
+   <span class=chip onclick="kind='Other'" style="display:inline-block;width:50px">Other</span></div>
+  <div id=err style="color:#b00"></div>
+  <button id=save onclick="save()" style="width:140px;height:30px">Save Address</button></div>
+<script>
+const S = new URLSearchParams(location.search).get('s') || 'saved';
+const OTHER = {kind: 'Home', text: 'Flat 7, Demo Residency, Sample Nagar, MUMBAI, MAHARASHTRA, India, 400001'};
+const CHOSEN = {kind: 'Work', text: 'SECOND FLOOR, AB-12C, Samplepur Road, Testapuri, Near Sample Park, NEW DELHI, DELHI, India, 110001'};
+const FORMATTED = {kind: 'Work', text: '2nd flr ab 12-c samplepur rd testapuri new delhi delhi india 110001'};
+const BOOKS = {saved: [OTHER, CHOSEN], missing: [OTHER], formatted: [OTHER, FORMATTED], invalid: [OTHER],
+               unserviceable: [OTHER], full: [OTHER]};
+const ANSWERS = {invalid: 'Please enter a valid 10 digit mobile number',
+                 full: 'You can save up to 10 addresses. Delete an address to add a new one.'};
+window.book = BOOKS[S].slice(); window.added = []; let current = OTHER, kind = '';
+const $ = id => document.getElementById(id);
+function show() { $('lbl').innerText = current.kind; $('cur').innerText = current.text; }
+function openPanel() {
+  $('rows').innerHTML = book.map((a, i) => '<div class=row style="margin:6px 0"><div class=icon>' +
+    (a === current ? 'You’re here' : '12 km') + '</div><div onclick="pick(' + i + ')"><div>' + a.kind + '</div><div>' + a.text +
+    '</div></div></div>').join('');
+  $('panel').style.display = 'block'; }
+function pick(i) { current = book[i]; $('panel').style.display = 'none'; show(); }
+function openMap() { $('panel').style.display = 'none'; $('map').style.display = 'block'; }
+function suggest(v) { $('sug').innerHTML = /samplepur/i.test(v) ?
+  '<li onclick="dropPin()">Samplepur Road, Testapuri, New Delhi, Delhi 110001</li>' : ''; }
+function dropPin() {
+  $('sug').innerHTML = '';
+  if (S === 'unserviceable') { $('pin').innerHTML = '<p>Samplepur Road, Testapuri, New Delhi 110001</p>' +
+      '<p>Sorry, we do not deliver to this location yet.</p>'; return; }
+  $('pin').innerHTML = '<p>Samplepur Road, Testapuri, New Delhi 110001</p>' +
+    '<button onclick="details()" style="width:160px;height:30px">Add More Details</button>'; }
+function details() { $('map').style.display = 'none'; $('form').style.display = 'block'; $('formpin').innerText = 'New Delhi 110001'; }
+const v = n => document.querySelector('[name=' + n + ']').value;
+function save() {
+  if (ANSWERS[S]) { $('err').innerText = ANSWERS[S]; return; }
+  window.added.push({house: v('towerNumber'), area: v('area'), landmark: v('landmark'), name: v('receiverName'),
+                     phone: v('phNumber'), kind: kind});
+  const a = {kind: kind || 'Other', text: [v('towerNumber'), v('area'), v('landmark'), 'New Delhi', 'Delhi', 'India', '110001'].join(', ')};
+  book.push(a); current = a; $('form').style.display = 'none'; show(); }
+show();
+</script></body>

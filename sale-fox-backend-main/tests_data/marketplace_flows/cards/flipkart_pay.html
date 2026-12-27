@@ -1,0 +1,34 @@
+<!doctype html><meta charset=utf-8><title>Complete Payment (synthetic replica)</title>
+<body style="font-family:sans-serif">
+<!-- SYNTHETIC replica of a marketplace payment page with a 'Credit / Debit / ATM Card' option. Only the field
+     attributes the app's Flipkart card code looks for are copied (cc-number, cc-name, cc-exp 'MM / YY', CVV,
+     'Pay <amount>'); all values are made up. -->
+<h3>Complete Payment</h3>
+<div class=opt style="width:300px;height:30px">UPI</div>
+<div id=cardrow class=opt style="width:300px;height:30px">Credit / Debit / ATM Card</div>
+<div id=panel style="display:none;width:560px;padding:8px;border:1px solid #ccc">
+ <label for=cc-input>Card Number</label><br><input id=cc-input autocomplete=cc-number maxlength=19 placeholder="XXXX XXXX XXXX XXXX"
+   style="width:220px;height:26px" oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/(.{4})(?=.)/g,'$1 ')"><br>
+ <label>Name on card</label><br><input autocomplete=cc-name style="width:220px;height:26px"><br>
+ <label>Valid Thru</label><br><input autocomplete=cc-exp maxlength=7 placeholder="MM / YY" style="width:100px;height:26px"
+   oninput="let d=this.value.replace(/[^0-9]/g,'').slice(0,4); this.value=d.length>2?d.slice(0,2)+' / '+d.slice(2):d"><br>
+ <label for=cvv-input>CVV</label><br><input id=cvv-input type=password maxlength=3 placeholder=CVV style="width:70px;height:26px"><br>
+ <div id=savewrap></div>
+ <p id=err style="color:#b00"></p>
+ <button id=pay style="width:200px;height:36px">Pay ₹12,128</button>
+</div>
+<div class=opt style="width:300px;height:30px">Net Banking</div>
+<div class=opt style="width:300px;height:30px">Cash on Delivery</div>
+<script src="cards_replica.js"></script>
+<script>
+drawSaveBox('savewrap');
+let pays = 0;
+document.getElementById('cardrow').onclick = () => { document.getElementById('panel').style.display = 'block'; };
+document.getElementById('pay').onclick = () => {
+  pays += 1;
+  record('pay', {pays: pays, number: val('#cc-input').replace(/\D/g, ''), name: val('[autocomplete=cc-name]'),
+                 expiry: val('[autocomplete=cc-exp]').replace(/\s/g, ''), cvv_len: val('#cvv-input').length, save_card: saveTicked()});
+  if (MODE.after === 'bank') { location.href = bankUrl(); return; }
+  document.getElementById('err').innerText = ERRORS[MODE.after];
+};
+</script>

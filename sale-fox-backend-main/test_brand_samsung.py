@@ -133,6 +133,14 @@ SHIM = r"""
     const e = ev.target.closest('a.actions__edit'); if (!e) return; ev.preventDefault();
     location.href = '/in/checkout/one?step=CHECKOUT_STEP_CONTACT_INFO&gstform=1';
   }, true);
+  // 27 Dec 2026 (fix FA-4): like Samsung, the '1. Contact Details' summary on Delivery / Payment shows the address that
+  // was chosen or typed on step 1 (the pages' own text is only the fallback when no step 1 ran in this tab); the final-
+  // page address check (review_guard) now reads this block
+  if (/CHECKOUT_STEP_(DELIVERY|PAYMENT)/.test(location.search) && sessionStorage.getItem('summary')) {
+    const h = [...document.querySelectorAll('h2')].find(x => /^\s*1\.\s*Contact Details\s*$/i.test(x.textContent || ''));
+    const p = h && h.nextElementSibling;
+    if (p && p.tagName === 'P') p.textContent = sessionStorage.getItem('summary');
+  }
   if (/CHECKOUT_STEP_CONTACT_INFO/.test(location.search) && sessionStorage.getItem('typed')) {
     const typed = JSON.parse(sessionStorage.getItem('typed'));
     Object.entries(typed).forEach(([n, v]) => { const f = [...document.querySelectorAll('[name="' + n + '"]')]
@@ -205,6 +213,9 @@ SHIM = r"""
     if (rec && /^continue to delivery options$/i.test(txt(rec))) {
       const sv = savedChosen();
       if (sv) { sessionStorage.setItem('typed', JSON.stringify({saved: sv}));
+                const chosen = [...document.querySelectorAll('.address-box mat-radio-button input[type=radio]')].find(i => i.checked);
+                const box = chosen && chosen.closest('mat-radio-button').querySelector('.address-content');
+                if (box) sessionStorage.setItem('summary', txt(box));
                 location.href = '/in/checkout/one?step=CHECKOUT_STEP_DELIVERY'; return; }
       const val = n => { const all = [...document.querySelectorAll('[name="' + n + '"]')]
                            .filter(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true');
@@ -216,6 +227,8 @@ SHIM = r"""
       window.__missing = need.filter(n => !typed[n] || /select a floor/i.test(typed[n]));
       if (window.__missing.length) return;
       sessionStorage.setItem('typed', JSON.stringify(typed));
+      sessionStorage.setItem('summary', [typed.firstName + ' ' + typed.lastName, typed.floor, typed.line1, typed.line2,
+                                         typed.town + ' ' + typed.postalCode].filter(Boolean).join(', '));
       const gb = document.querySelector('input[name=businessAddress]');
       if (gb && gb.checked) sessionStorage.setItem('gst', JSON.stringify({gst: val('companyTaxNumber'), name: val('companyName'),
         billing: ['firstName', 'lastName', 'phone', 'email'].map(n => (after(n) || {}).value)}));

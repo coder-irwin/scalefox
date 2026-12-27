@@ -1,12 +1,10 @@
-"""Public app step 11 (27 Dec 2026): guided first-run setup state, CVV removal + migration, field validation.
+"""Public app step 11 (27 Dec 2026): guided first-run setup state and field validation (CVV rule: test_cvv_saved.py).
 
 Everything runs on temporary files (settings.json, accounts.json, cards file, sign-in file); no store or browser is
 opened. Run: python -m unittest test_first_run_setup
 """
 import json
-import logging
 import os
-import stat
 import sys
 import tempfile
 import unittest
@@ -59,108 +57,9 @@ class TempRoot(unittest.TestCase):
         return tests_support.use_authed_client(app).test_client()
 
 
-# ------------------------------------------------------------------------------------------------- CVV never stored
-class CvvRemovalTests(TempRoot):
-    OLD = [{"label": "Biz Visa", "name": "TEST USER", "number": "4000123412341234", "expiry": "12/30", "cvv": "987",  # scan-secrets: allow (fake test value)
-            "brand": "Visa"},
-           {"label": "Old Amex", "last4": "1005", "cvc": "4321"},  # scan-secrets: allow (fake test value)
-           {"label": "Dummy", "number": "4111111111111111", "expiry": "12/30", "cvv": "123", "test": True},
-           {"label": "No CVV", "last4": "5678"}]
-
-    def test_migration_drops_saved_cvvs_on_load_and_logs_no_value(self):
-        self.cards.write_text(json.dumps(self.OLD), encoding="utf-8")
-        self.cards.chmod(0o644)
-        backup = self.cards.with_name(self.cards.name + ".bak-20261216-120000")
-        backup.write_text(json.dumps(self.OLD), encoding="utf-8")
-        with self.assertLogs("account-setup", level=logging.WARNING) as logs:
-            shown = a.list_cards()                                   # load = migration
-        raw = self.cards.read_text()
-        for secret in ("987", "4321", '"cvv"', '"cvc"'):
-            self.assertNotIn(secret, raw)
-            self.assertNotIn(secret, backup.read_text())             # the old backup copy is cleaned too
-        if sys.platform != "win32":  # Windows: icacls instead of mode bits (test_private_files)
-            self.assertEqual(stat.S_IMODE(self.cards.stat().st_mode), 0o600)
-        kept = json.loads(raw)
-        self.assertEqual([c.get("label") for c in kept], ["Biz Visa", "Old Amex", "Dummy", "No CVV"])
-        self.assertEqual(kept[0]["number"], "4000123412341234")      # the number stays: the app can still type the card
-        self.assertEqual(kept[0]["expiry"], "12/30")
-        said = "\n".join(logs.output)
-        self.assertIn("Removed a saved CVV from 3 card(s)", said)
-        for secret in ("987", "4321", "123"):
-            self.assertNotIn(secret, said)                           # counts only, never a value
-        self.assertTrue(all(c["cvv_saved"] is False and "cvv" not in c for c in shown))
-        self.assertEqual(a.migrate_cards_file(), 0)                  # idempotent
-
-    def test_migration_at_app_start(self):
-        self.cards.write_text(json.dumps(self.OLD), encoding="utf-8")
-        with patch.dict(os.environ, {"AUTOMATION_CARDS_FILE": ""}):
-            os.environ.pop("AUTOMATION_CARDS_FILE")
-            with self.assertLogs("account-setup", level=logging.WARNING) as logs:
-                a.load_saved_settings()
-        self.assertIn("Removed a saved CVV from 3 card(s)", "\n".join(logs.output))
-        self.assertNotIn("cvv", self.cards.read_text())
-
-    def test_migration_on_save_and_cvv_in_request_ignored(self):
-        self.cards.write_text(json.dumps(self.OLD[:1]), encoding="utf-8")
-        out = a.save_cards([{"label": "Biz Visa", "last4": "1234", "name": "TEST USER"},
-                            {"label": "New", "name": "TEST USER", "number": "5555555555554444", "expiry": "11/29",
-                             "cvv": "707"}])  # scan-secrets: allow (fake test value)
-        self.assertEqual(out["notice"], a.CVV_NOT_SAVED_NOTICE)
-        raw = self.cards.read_text()
-        self.assertNotIn("707", raw)
-        self.assertNotIn("987", raw)
-        self.assertNotIn("cvv", raw)
-        stored = {c["last4"]: c for c in json.loads(raw)}
-        self.assertEqual(stored["1234"]["number"], "4000123412341234")  # number kept from the old file
-        for b in self.cards.parent.glob(self.cards.name + ".bak-*"):    # the backup taken before the write is clean
-            self.assertNotIn("987", b.read_text())
-            if sys.platform != "win32":  # Windows: icacls instead of mode bits (test_private_files)
-                self.assertEqual(stat.S_IMODE(b.stat().st_mode), 0o600)
-        self.assertNotIn("notice", a.save_cards([{"label": "New", "last4": "4444", "name": "TEST USER"}]))
-
-    def test_repository_dummy_cards_are_never_rewritten(self):
-        dummy = self.root / "dummy_cards.json"
-        dummy.write_text(json.dumps(self.OLD[2:3]), encoding="utf-8")
-        with patch.object(a, "TEST_CARDS", dummy), patch.dict(os.environ, {"AUTOMATION_CARDS_FILE": str(dummy)}):
-            a.migrate_cards_file()
-        self.assertIn('"cvv": "123"', dummy.read_text())
-
-    def test_bad_cards_file_is_left_alone(self):
-        self.cards.write_text("{not json", encoding="utf-8")
-        with self.assertLogs("account-setup", level=logging.WARNING):
-            self.assertEqual(a.migrate_cards_file(), 0)
-        self.assertEqual(self.cards.read_text(), "{not json")
-
-    def test_checkout_gets_the_cvv_from_the_order_request_only(self):
-        """The order window's CVV (run_context card_cvv) reaches the card; with none, the card is not 'full' and the
-        payment code hands the CVV box to the person or says the card cannot be typed (base_payment)."""
-        a.save_cards([{"label": "Biz", "name": "TEST USER", "number": "4000123412341234", "expiry": "12/30", "cvv": "999"}])
-        from payment_systems.base_payment import card_has_full_details, get_configured_card, load_cards
-        cards = load_cards()
-        self.assertEqual([c["cvv"] for c in cards], [""])
-
-        class Typed:
-            run_context = {"card_cvv": "321"}
-            imported_cards = []
-
-        class Nothing:
-            run_context = {}
-            imported_cards = []
-        typed = get_configured_card(Typed(), 0)
-        self.assertEqual((typed["cvv"], typed["number"], card_has_full_details(typed)), ("321", "4000123412341234", True))
-        self.assertFalse(card_has_full_details(get_configured_card(Nothing(), 0)))
-        self.assertNotIn("321", self.cards.read_text())             # the per-order CVV is never written
-
-    def test_request_without_cvv_is_refused_with_a_clear_message_by_the_order_window_rule(self):
-        """The order window's start check (SamsungBulkBotModal handleFillStart) needs the CVV whenever cvv_saved is
-        false; the setup API now always reports cvv_saved false for every card."""
-        a.save_cards([{"label": "Biz", "name": "TEST USER", "number": "4000123412341234", "expiry": "12/30"}])
-        import unified_automation as ua
-        engine = ua.ENGINES["amazon"]
-        with patch.object(engine, "imported_cards", []):
-            cards = engine.get_config()["cards"]                 # what the order window reads
-        self.assertEqual([(c["last4"], c["full_details"], c["cvv_saved"]) for c in cards], [("1234", True, False)])
-        self.assertTrue(all(c["cvv_saved"] is False for c in a.list_cards()))
+# ------------------------------------------------------------------------------------------------- CVV
+# 27 Dec 2026 (owner, Phase B): the CVV is now SAVED with the card; the old "CVV never stored / migration" tests were
+# replaced on purpose by test_cvv_saved.py (saved, loaded, validated, masked in logs, never in bundles or bulk rows).
 
 
 # ------------------------------------------------------------------------------------------------- validation

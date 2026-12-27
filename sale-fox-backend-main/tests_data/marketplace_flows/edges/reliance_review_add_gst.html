@@ -1,0 +1,36 @@
+<!doctype html><meta charset=utf-8><title>Reliance Digital order review (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: order review of a Reliance profile WITHOUT the chosen address: 'Please add delivery address' ->
+     'Add Address' form (the field wording used by test_reliance_review_address) -> Save -> order review delivers to it,
+     then the 'Get GST Invoice' box (.gst-wrapper, tick .checkbox-content, GST Number field, a made-up register answer)
+     the app runs AFTER the address. Names, address and GSTIN are made up. -->
+<body style="font-family:sans-serif"><header>Reliance digital</header>
+<div id=root><p>Please add delivery address</p><button id=add style="width:160px;height:36px" onclick="openForm()">Add Address</button>
+ <button style="width:200px;height:40px" disabled>Pay Now</button></div>
+<div class=gst-wrapper style="width:460px;padding:6px;border:1px solid #ccc"><span class=checkbox-content
+ style="display:inline-block;width:18px;height:18px;border:1px solid #333" onclick="document.getElementById('gstbox').style.display='block'"></span>
+ <span>Get GST Invoice</span><div id=gstbox style="display:none"><input placeholder="Enter 15 digit GST No." maxlength=15
+ style="width:200px;height:30px" oninput="gstCheck(this.value)"><div id=gstsays></div></div></div>
+<script>
+const FORM = `<form id=f onsubmit="return false">
+ <label for=n>Full Name</label><input id=n name=fullName style="width:200px;height:30px">
+ <label>Mobile Number <input name=mobile type=tel style="width:200px;height:30px"></label>
+ <input name=pincode placeholder="Pincode" maxlength=6 style="width:200px;height:30px" oninput="if(this.value.length===6&&!document.querySelector('[name=city]').value)document.querySelector('[name=city]').value='New Delhi'">
+ <input name=house placeholder="House No., Building Name" style="width:200px;height:30px">
+ <input name=area placeholder="Road name, Area, Colony" style="width:200px;height:30px">
+ <input name=landmark placeholder="Landmark (optional)" style="width:200px;height:30px">
+ <input name=city placeholder="City" style="width:200px;height:30px">
+ <select name=state style="width:200px;height:30px"><option value="">State</option><option value=MH>Maharashtra</option><option value=DL>Delhi</option></select>
+ <p>Address type</p><label><input type=radio name=t value=home> Home</label><label><input type=radio name=t value=work> Work</label>
+ <button type=button style="width:160px;height:36px" onclick="save()">Save Address</button></form>`;
+function v(n) { return document.querySelector('[name=' + n + ']').value; }
+function openForm() { document.getElementById('root').innerHTML = FORM; }
+function save() {
+  const s = window.saved = {name: v('fullName'), mobile: v('mobile'), pincode: v('pincode'), house: v('house'), area: v('area'),
+    city: v('city'), state: document.querySelector('[name=state]').selectedOptions[0].text};
+  document.getElementById('root').innerHTML = '<div class=addr><div><span>Delivering to</span> <b>' + s.name + '</b> home <a>Change</a></div><p>' +
+    [s.house, s.area, s.city, s.state, s.pincode].filter(Boolean).join(', ') + '</p><p>Mobile: ' + s.mobile + '</p></div>' +
+    '<button style="width:200px;height:40px">Pay Now</button>';
+}
+function gstCheck(x) { document.getElementById('gstsays').innerText = x.length === 15 ?
+  'GST details found: EXAMPLE TRADENET PRIVATE LIMITED, Delhi, Active. GST invoice will be issued for this order.' : ''; }
+</script></body>

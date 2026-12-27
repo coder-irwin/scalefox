@@ -1,0 +1,60 @@
+<!doctype html><meta charset=utf-8><title>Checkout (synthetic replica)</title>
+<body style="font-family:sans-serif">
+<!-- SYNTHETIC replica of a marketplace 'Payment method' step with an 'Add a new credit or debit card' popup. Only the
+     input names / button wordings the app's Amazon card code looks for are copied (addCreditCardNumber,
+     ppw-accountHolderName, ppw-expirationDate_month/_year, addCreditCardVerificationNumber, 'Continue',
+     'Use this payment method', 'Place your order'); all values are made up. -->
+<h2>Payment method</h2>
+<div id=methods>
+ <label style="display:block;width:320px;height:28px"><input type=radio name=pm value=cc> Credit or debit card</label>
+ <a id=addlink href="#" style="display:inline-block;width:320px;height:22px">Add a new credit or debit card</a>
+ <div id=saved></div>
+ <button id=usepm style="width:240px;height:30px">Use this payment method</button>
+</div>
+<div id=pop role=dialog style="display:none;border:1px solid #999;padding:12px;width:640px">
+ <h4>Add a new credit or debit card</h4>
+ <table>
+  <tr><td><label>Card number</label></td><td><input name=addCreditCardNumber style="width:220px;height:24px"></td></tr>
+  <tr><td><label>Nickname</label></td><td><input name=ppw-accountHolderName style="width:220px;height:24px"></td></tr>
+  <tr><td><label>Expiry date</label></td><td><select name=ppw-expirationDate_month style="width:60px;height:24px"></select>
+      <select name=ppw-expirationDate_year style="width:80px;height:24px"></select></td></tr>
+  <tr><td><label>Enter CVV</label></td><td><input name=addCreditCardVerificationNumber style="width:70px;height:24px"></td></tr>
+ </table>
+ <div id=savewrap></div>
+ <p id=poperr style="color:#b00"></p>
+ <button id=cont style="width:120px;height:30px">Continue</button>
+</div>
+<div id=final style="display:none"><p>Order total: Rs 1,299.00</p>
+ <button id=place style="width:200px;height:32px">Place your order</button></div>
+<div id=answer></div>
+<script src="cards_replica.js"></script>
+<script>
+const m = document.querySelector('[name=ppw-expirationDate_month]'), y = document.querySelector('[name=ppw-expirationDate_year]');
+for (let i = 1; i <= 12; i++) { const v = String(i).padStart(2, '0'); m.add(new Option(v, v)); }
+for (let i = 2026; i <= 2045; i++) y.add(new Option(String(i), String(i)));
+drawSaveBox('savewrap');
+let pays = 0;
+document.getElementById('addlink').onclick = ev => { ev.preventDefault(); document.getElementById('pop').style.display = 'block'; };
+document.getElementById('cont').onclick = () => {
+  const num = val('[name=addCreditCardNumber]').replace(/\D/g, '');
+  record('continue', {number: num, month: m.value, year: y.value, name: val('[name=ppw-accountHolderName]'),
+                      cvv_len: val('[name=addCreditCardVerificationNumber]').length, save_card: saveTicked()});
+  if (MODE.after === 'expired' || MODE.after === 'type') { document.getElementById('poperr').innerText = ERRORS[MODE.after]; return; }
+  document.getElementById('pop').style.display = 'none';
+  document.getElementById('saved').innerHTML = '<label style="display:block;width:320px;height:28px">' +
+    '<input type=radio name=pm value=new> Card ending in ' + num.slice(-4) + '</label>';
+};
+document.getElementById('usepm').onclick = () => {
+  if (!document.querySelector('#saved input')) return;
+  document.getElementById('methods').style.display = 'none';
+  document.getElementById('final').style.display = 'block';
+};
+document.getElementById('place').onclick = () => {
+  pays += 1;
+  record('pay', {pays: pays});
+  if (MODE.after === 'bank') { location.href = bankUrl(); return; }
+  document.getElementById('final').style.display = 'none';
+  document.getElementById('answer').innerHTML = '<h3>Payment method needs attention</h3><p>' + ERRORS[MODE.after] +
+    '</p><a href="#" style="display:inline-block;width:220px;height:24px">Change payment method</a>';
+};
+</script>

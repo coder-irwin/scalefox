@@ -1,0 +1,41 @@
+<!doctype html><meta charset=utf-8><title>Flipkart order summary (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: Flipkart's order summary with BOTH steps the app runs there, in the app's order: the chosen address
+     is not on the account, so it is added ('Change' -> 'Select delivery address' -> '+ Add New' -> 'Away from my
+     location' -> search -> 'Add address Details' -> form -> 'Save address'), then the GST invoice ('Use GST Invoice' ->
+     'Add new GST Details' GSTIN box maxlength 15 / Business Name box maxlength 60 -> 'Confirm and Save'). Wording and
+     structure as in test_flipkart_address / test_flipkart_gst; the saved address, names and GSTIN are made up. -->
+<body style="font-family:sans-serif">
+<div id=summary><div><span>Deliver to:</span><b id=cur>Example Tradenet, Sample Garden, New Delhi, 110002</b>
+ <button id=chg onclick="document.getElementById('panel').style.display='block'">Change</button></div>
+ <div>Order Summary</div><div>Galaxy Example 5G</div>
+ <div id=gstrow style='padding:8px'><div><div style='display:inline-block;width:14px;height:14px;border:1px solid #333'></div>
+  <div style='display:inline-block' onclick="document.getElementById('gstpanel').style.display='block'">Use GST Invoice</div></div></div>
+ <div>Place order</div></div>
+<div id=panel style="display:none"><div>Select delivery address</div><div>Saved addresses <span id=addnew onclick="addNew()">+ Add New</span></div>
+ <div id=list><div onclick="pick(this.innerText)">Example Tradenet <span>Selected</span><br>Sample Garden, New Delhi, 110002</div></div></div>
+<div id=step1 style="display:none"><button onclick="away()">Away from my location</button><button>Use current location</button></div>
+<div id=step2 style="display:none"><input placeholder="Search by area, name, street." oninput="sugg(this.value)"><div id=sug></div><div id=dt></div></div>
+<div id=form style="display:none">
+ <div><label>Flat/House/building name *</label><input id=f_house></div>
+ <div><label>Enter your full name *</label><input id=f_name></div>
+ <div><label>10-digit mobile number *</label><input id=f_mob></div>
+ <button>Home</button><button>Work</button><button onclick="save()">Save address</button></div>
+<div id=gstpanel style='display:none;position:fixed;right:0;top:0;width:400px;height:100%;background:#fff;border-left:1px solid #ccc'>
+ <div>Add new GST Details</div><div>GSTIN</div><input maxlength=15 id=g><div>Business Name</div><input maxlength=60 id=n>
+ <div style='background:#ccc;padding:6px' onclick="gstSave()">Confirm and Save</div></div>
+<script>
+function pick(t) { document.getElementById('cur').innerText = t; document.getElementById('panel').style.display = 'none'; }
+function addNew() { document.getElementById('panel').style.display = 'none'; document.getElementById('step1').style.display = 'block'; }
+function away() { document.getElementById('step1').style.display = 'none'; document.getElementById('step2').style.display = 'block'; }
+function sugg(v) { const s = document.getElementById('sug'); s.innerHTML = '';
+  if (/samplepur/i.test(v)) s.innerHTML = '<li onclick="choose()">Samplepur Road<br>Block A3, Testapuri, Delhi, India</li>'; }
+function choose() { document.getElementById('dt').innerHTML = 'Deliver To<br>Samplepur Road, Testapuri, New Delhi, Delhi, 110001<br>' +
+  '<button onclick="details()">Add address Details</button>'; }
+function details() { document.getElementById('step2').style.display = 'none'; document.getElementById('form').style.display = 'block'; }
+function save() { window.saved = {house: f_house.value, name: f_name.value, mob: f_mob.value};
+  document.getElementById('form').style.display = 'none';
+  pick(f_name.value + ', ' + f_house.value + ', Samplepur Road, Testapuri, New Delhi, Delhi, 110001'); }
+function gstSave() { if (g.value.length !== 15 || !n.value) return;
+  document.getElementById('gstpanel').style.display = 'none';
+  document.getElementById('gstrow').innerHTML = '<div>GST Invoice</div><div>' + g.value + '</div><div>' + n.value.toUpperCase() + '</div>'; }
+</script></body>

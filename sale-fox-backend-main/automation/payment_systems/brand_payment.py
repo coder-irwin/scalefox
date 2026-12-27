@@ -8,9 +8,13 @@ This processor then does the payment step with the SAME machinery the 5 marketpl
   dashboard; a Test-only run stops there, exactly like the marketplaces) - nothing is pressed before it;
 - UPI: Samsung's own adapter.place_order_upi_qr(approved=True) after approval -> finish_flow('awaiting_upi_qr') so
   upi_watch shows the QR; Apple has no UPI end of flow yet (refused with a clear error);
-- cards: the app's saved card (get_configured_card / the CVV typed for this buy) typed into adapter.card_form()'s boxes,
-  CVV typed or handed to the person (wait_for_person_cvv); never ticks 'save card'; then settle_after_pay +
-  finish_flow('awaiting_bank') so the dashboard's bank-OTP box is used (the PERSON types the bank OTP);
+- cards: the app's saved card (get_configured_card: number, expiry, name and, since 27 Dec 2026, the CVV saved with the
+  card; a CVV given for the buy still wins) typed into adapter.card_form()'s boxes, the CVV handed to the person only
+  when none is known (wait_for_person_cvv); never ticks 'save card' and unticks a pre-ticked one inside the store's card
+  form (untick_save_card_in_form); then settle_after_pay + finish_flow('awaiting_bank') so the dashboard's bank-OTP box
+  is used (the PERSON types the bank OTP);
+- vivo / OPPO / Mi create the order at their final button: a payment failure after it sets
+  run_context['unpaid_store_order'] = {'order_id', 'store'} for the Orders row (_mark_unpaid);
 - net banking: the bank chosen in the order window (run_context bank_name, bank_names) picked on the store's panel;
 - vivo / OPPO / Mi (24 Dec 2026): the final button creates the order and opens the store's own payment page, where UPI
   and Net Banking are continued after the same approval (brand_pay_pages; _pay_method_after_order);
@@ -140,6 +144,72 @@ def untick_save_card_boxes(driver, engine=None, store: str = "") -> List[str]:
         engine.log(f"Unticked {store or 'the store'}'s box '{done[0]}' (save card / marketing / plan boxes are never "
                    "left ticked).", "INFO")
     return list(done)
+
+
+# 27 Dec 2026 (Phase B, owner rule 'decline save-card / promos, tick only the purchase T&C'): a 'save this card' box or
+# switch INSIDE a store's card form (OPPO's own boxes, Mi's Juspay frame, vivo's Paytm window) that is pre-ticked is
+# unticked before the card's pay button, in the form's own document (page or frame; tidy() only reaches the main page).
+# Juspay / Paytm draw these as an <input type=checkbox> or a role=checkbox / role=switch with aria-checked. NOT SEEN
+# LIVE on OPPO or Mi (no save box was noticed on 24 Dec 2026); the words are the usual gateway wordings.
+SAVE_CARD_FORM_RE = (r"save (this |your |my )?card|save card details|secure(ly)? save|remember (this |my )?card|"
+                     r"tokeni[sz]e|save (it |this |details )?for (later|future|faster)|faster (checkout|payments?) next time")
+_SAVE_CARD_FORM_JS = r"""const rx = new RegExp(arguments[0], 'i'), terms = new RegExp(arguments[1], 'i');
+const sq = x => (x || '').replace(/\s+/g, ' ').trim();
+const near = c => { const l = (c.id && document.querySelector('label[for="' + CSS.escape(c.id) + '"]')) || c.closest('label') || c.parentElement;
+  return sq(l && (l.innerText || l.textContent)); };
+const on = c => c.matches('input') ? c.checked : c.getAttribute('aria-checked') === 'true';
+const out = [];
+for (const c of document.querySelectorAll('input[type=checkbox], [role=checkbox], [role=switch]')) {
+  if (!on(c) || c.disabled || c.getAttribute('aria-disabled') === 'true') continue;
+  const own = sq(c.getAttribute('aria-label')), w = sq(own + ' ' + near(c));
+  if (w.length < 200 && rx.test(w) && !terms.test(w)) out.push([c, (own || near(c)).slice(0, 80)]);
+}
+return out;"""
+
+
+def untick_save_card_in_form(driver, engine=None, store: str = "") -> List[str]:
+    """Unticks every pre-ticked save-card box / switch in the CURRENT document (the card form's page or frame): a real
+    click on a visible one, a script click on a hidden one; never ticks anything, never touches a terms box. Returns
+    the words of the boxes unticked; raises RuntimeError when one stays ticked (the card is then not paid)."""
+    # 27 Dec 2026 (edge-case review R4 F11): fail CLOSED - when the form cannot be scanned (frame redrawn, stale), the
+    # pay button is not pressed (a pre-ticked save-card box could be left on)
+    try:
+        found = driver.execute_script(_SAVE_CARD_FORM_JS, SAVE_CARD_FORM_RE, TERMS_BOX_RE) or []
+    except Exception as exc:  # noqa: BLE001
+        if type(exc).__name__ == "AutomationCancelled":
+            raise
+        raise RuntimeError(f"{store or 'The store'}'s card form could not be checked for a pre-ticked save-card box "
+                           f"({type(exc).__name__}) and the app never saves a card on a store") from None
+    done: List[str] = []
+    for el, words in found:
+        try:
+            if el.is_displayed():
+                el.click()
+            else:
+                driver.execute_script("arguments[0].click();", el)
+        except Exception:  # noqa: BLE001
+            try:
+                driver.execute_script("arguments[0].click();", el)
+            except Exception:  # noqa: BLE001
+                pass
+        done.append(words)
+    if found:
+        time.sleep(0.2)
+        try:
+            left = driver.execute_script(_SAVE_CARD_FORM_JS, SAVE_CARD_FORM_RE, TERMS_BOX_RE) or []
+        except Exception as exc:  # noqa: BLE001
+            if type(exc).__name__ == "AutomationCancelled":
+                raise
+            raise RuntimeError(f"{store or 'The store'}'s card form could not be read back after unticking "
+                               f"'{done[0] if done else 'save card'}' ({type(exc).__name__}) and the app never saves a "
+                               "card on a store") from None
+        if left:
+            raise RuntimeError(f"{store or 'The store'}'s card form keeps its '{left[0][1]}' box ticked and the app "
+                               "never saves a card on a store")
+        if engine is not None:
+            engine.log(f"Unticked {store or 'the store'}'s pre-ticked '{done[0]}' in its card form (the app never saves "
+                       "a card on a store).", "ACTION")
+    return done
 
 
 def tidy(driver, engine, store: str, after_pay: bool = False) -> List[str]:
@@ -406,10 +476,11 @@ class _AppleHooks(_Hooks):
         'Review Your Order' (owner approved: not the order button) and confirms a matching GSTIN dialog. Card: the
         adapter stops on the payment step (card details), so 'Review Your Order' is pressed here, same rules."""
         if self.a._review_page():
+            self._checked_review(engine, check_payment=True)
             return
         f = self.a.final_review()
         if f.state == "FINAL_STEP" and (f.data or {}).get("page") == "review":
-            return
+            return   # final_review already ran Apple's review-page checks (_review_result)
         if f.state != "FINAL_STEP":
             words = f" Apple says: '{f.store_words}'." if f.store_words else ""
             raise RuntimeError(f"Apple did not open its review page: {f.detail}.{words} Nothing was ordered.")
@@ -431,6 +502,18 @@ class _AppleHooks(_Hooks):
             time.sleep(0.4)
         if not self.a._review_page():
             raise RuntimeError("Apple did not open its review page after 'Review Your Order'. Nothing was ordered.")
+        # 27 Dec 2026 (edge-case review R3 P0-5, fix FA-7): the card path reached the review page here without Apple's
+        # review checks (item, quantity, total vs bag, GSTIN / business name, delivery PIN): run them as the UPI / Net
+        # Banking path does, before anything is ticked or the gated final button is pressed
+        self._checked_review(engine, check_payment=False)
+
+    def _checked_review(self, engine, check_payment: bool) -> None:
+        """Apple's review-page checks (adapter._review_result: compares, then ticks only the T&C of Sale); raises unless
+        the page matches the request (FINAL_STEP)."""
+        r = self.a._review_result("final_review", check_payment=check_payment)
+        if r.state != "FINAL_STEP":
+            words = f" Apple says: '{r.store_words}'." if r.store_words else ""
+            raise RuntimeError(f"Apple's review page does not match this order: {r.detail}.{words} Nothing was ordered.")
 
     def bank_labels(self) -> List[str]:
         return self.d.execute_script(r"""const vis = e => !!(e && (e.offsetParent || (e.labels && [...e.labels].some(l => l.offsetParent))));
@@ -627,7 +710,7 @@ class BrandPaymentSystem(BasePaymentSystem):
     def _press(self, driver, el) -> None:
         driver.execute_script("arguments[0].scrollIntoView({block:'center'}); arguments[0].click();", el)
 
-    def _press_final(self, driver, engine, el) -> None:
+    def _press_final(self, driver, engine, el, label: str = "") -> None:
         """THE one place a brand store's order / pay button is pressed (Samsung 'Confirm order and pay', Apple review page
         'Continue to UPI Payment' / 'Continue to Net Banking Payment'). The adapters refuse these buttons themselves
         (Apple _guard, Samsung NEVER_PRESS_RX); here it goes only after _gate: the person's approval (or the order's
@@ -638,7 +721,27 @@ class BrandPaymentSystem(BasePaymentSystem):
             raise AutomationCancelled("Rehearsal finished at the final step. Nothing was submitted.")
         if review_guard.require_approval() and not getattr(engine, "final_approved", False):
             raise RuntimeError(f"{self.brand_name}: the final button was not approved; nothing was pressed or ordered.")
-        self._press(driver, el)
+        try:
+            self._press(driver, el)
+        finally:
+            self._note_pressed(engine, label)
+
+    @staticmethod
+    def _note_pressed(engine, label: str = "") -> None:
+        """27 Dec 2026 (edge-case review R3 P0-4 / R4 F6): from here on the store's order may exist (no 'Nothing was
+        ordered', no bulk retry): base_payment.note_final_press, else the same run_context key."""
+        try:
+            from .base_payment import note_final_press
+            note_final_press(engine, label)
+        except Exception:  # noqa: BLE001
+            ctx = getattr(engine, "run_context", None)
+            if isinstance(ctx, dict):
+                ctx["final_pressed"] = str(label or "final button")[:80]
+
+    @staticmethod
+    def _was_pressed(engine) -> bool:
+        ctx = getattr(engine, "run_context", None)
+        return isinstance(ctx, dict) and bool(ctx.get("final_pressed"))
 
     PAYMENT_PAGE_WAIT = 120  # seconds for the store's payment page after its final button (35 s was too short live)
 
@@ -694,7 +797,7 @@ class BrandPaymentSystem(BasePaymentSystem):
                                    "entered. Nothing was paid.")
             text = " ".join((btn.text or "").split()) or "Pay"
             self._gate(driver, engine, f"{text} · {label}")
-            self._press_final(driver, engine, btn)
+            self._press_final(driver, engine, btn, text)
             tidy(driver, engine, self.brand_name, after_pay=True)
             return text
         # Apple: 'Review Your Order' is not a payment (owner approved, 19 Dec 2026); the review page's own final button
@@ -714,7 +817,7 @@ class BrandPaymentSystem(BasePaymentSystem):
                                "Nothing was ordered.")
         text = " ".join((final.text or final.get_attribute("value") or "").split()) or "Place order"
         self._gate(driver, engine, f"{text} · {label}")
-        self._press_final(driver, engine, final)
+        self._press_final(driver, engine, final, text)
         tidy(driver, engine, self.brand_name, after_pay=True)
         return text
 
@@ -794,6 +897,18 @@ class BrandPaymentSystem(BasePaymentSystem):
         except Exception as exc:  # noqa: BLE001
             engine.log(f"Could not write the order number {order_id} to the Orders row: {exc}", "WARNING")
 
+    def _mark_unpaid(self, engine, order_id: str = "") -> None:
+        """27 Dec 2026 (Phase B, agreed with the order-window helper): the store's order exists (its final button created
+        it) but was not paid - card declined / wrong CVV / gateway refusal / a stop on its payment page. Set BEFORE the
+        failure is raised so the Orders row can say 'Unpaid on store': run_context['unpaid_store_order'] =
+        {'order_id': <the store's order number, '' when not read>, 'store': 'vivo' | 'oppo' | 'xiaomi'}. A later call with
+        an order number fills in a missing one; a known number is never replaced by ''."""
+        ctx = getattr(engine, "run_context", None)
+        if not isinstance(ctx, dict):
+            return
+        old = ctx.get("unpaid_store_order") if isinstance(ctx.get("unpaid_store_order"), dict) else {}
+        ctx["unpaid_store_order"] = {"order_id": str(order_id or old.get("order_id") or ""), "store": self.store_key}
+
     def _pay_method_after_order(self, driver, engine, adapter, hooks: _Hooks, product_name: str, method: str,
                                 card_index: int = 0, custom_card: Optional[Dict[str, Any]] = None,
                                 upi_id: str = "") -> bool:
@@ -807,9 +922,9 @@ class BrandPaymentSystem(BasePaymentSystem):
           button (real click) -> awaiting_bank (the person logs in at the bank);
         - cards: unchanged hand-off (the person enters the card on the store's page; the app types nothing);
         - a payment page the app does not know (Mi: not seen yet) -> a clear failure with its address and title.
-        After the final press every failure says the order exists unpaid (My Orders) and that nothing was paid."""
-        from .brand_pay_pages import (PaymentPageError, UPI_ID_RE, page_identity, recognise, upi_id_required_message,
-                                      upi_mode)
+        After the final press every failure says the order exists unpaid (My Orders) and that nothing was paid, and sets
+        run_context['unpaid_store_order'] (_mark_unpaid) for the Orders row."""
+        from .brand_pay_pages import UPI_ID_RE, upi_id_required_message, upi_mode
         what = self.METHOD_WORDS.get(method, method)
         brand, key = self.brand_name, self.store_key
         on_checkout = ""
@@ -846,10 +961,29 @@ class BrandPaymentSystem(BasePaymentSystem):
         engine.log(f"{brand}: {(repr(on_checkout) + ' on the checkout page; ') if on_checkout else ''}{what}{extra} is "
                    f"chosen on {brand}'s payment page after its final button. Waiting for approval.", "ACTION")
         before = str(getattr(driver, "current_url", "") or "")
-        pressed = self._submit(driver, engine, hooks, f"then {what}{extra} on {brand}'s payment page"
-                               + (f" · {total}" if total else ""))
-        if hasattr(hooks, "after_final"):
-            hooks.after_final(engine)
+        # 27 Dec 2026 (edge-case review R4 F6): the press, OPPO's after_final click and everything after them sit inside
+        # the try, so ANY failure after the order-creating press (a click error, a lost window) sets the unpaid signal
+        # (no bulk retry); a failure before the press (gate, Test only, a store error) never does
+        try:
+            pressed = self._submit(driver, engine, hooks, f"then {what}{extra} on {brand}'s payment page"
+                                   + (f" · {total}" if total else ""))
+            if hasattr(hooks, "after_final"):
+                hooks.after_final(engine)
+            return self._after_final_press(driver, engine, hooks, product_name, method, what, extra, before, pressed,
+                                           total, upi, bank, card if method in CARD_WORDS else {},
+                                           last4 if method in CARD_WORDS else "")
+        except Exception as exc:  # noqa: BLE001
+            # every failure after the final press (except a store refusal that showed no payment page: no order then)
+            if self._was_pressed(engine) and not getattr(exc, "no_store_order", False):
+                self._mark_unpaid(engine)
+            raise
+
+    def _after_final_press(self, driver, engine, hooks: _Hooks, product_name: str, method: str, what: str, extra: str,
+                           before: str, pressed: str, total: str, upi: str, bank: str, card: Dict[str, Any],
+                           last4: str) -> bool:
+        """_pay_method_after_order after the store's final button was pressed (its order exists from here on)."""
+        from .brand_pay_pages import PaymentPageError, page_identity, recognise
+        brand, key = self.brand_name, self.store_key
         # 24 Dec 2026 12:32 live (Mi, machine under load): the payment page opened (Juspay, reference ...061301) but
         # one current_url call to a slow Chrome blocked ~45 s ('Timed out receiving message from renderer'), so the
         # old 35-s window ran out first and the run failed with 'payment page did not open'. Allow a slow Chrome.
@@ -863,9 +997,12 @@ class BrandPaymentSystem(BasePaymentSystem):
                 # 24 Dec 2026 16:38 live (vivo profile 1): 'Maximum order limit reached on this account. Please use
                 # another account.' after 'Place order': the store refused this ACCOUNT and stayed on its confirm page
                 # (no payment page, no order number). Worded as a store refusal so a bulk run moves to the next profile.
-                raise RuntimeError(f"{brand} refused at 'place_order': this account reached {brand}'s order limit. "
+                err = RuntimeError(f"{brand} refused at 'place_order': this account reached {brand}'s order limit. "
                                    f"{brand} says: '{_mask_cards(limit)}'. {brand} stayed on its order page and showed "
                                    "no payment page or order number. Nothing was paid; use another profile.")
+                err.no_store_order = True      # no order was created: not an unpaid store order
+                err.nothing_ordered = True     # unified_automation keeps these words (the press was refused, no order)
+                raise err
             raise RuntimeError(f"'{pressed}' was pressed on {brand} but its payment page did not open.{said} "
                                f"Check {brand}'s My Orders (To Pay) before trying again: an unpaid order may "
                                "exist. Nothing was paid.")
@@ -890,6 +1027,7 @@ class BrandPaymentSystem(BasePaymentSystem):
                                card_last4=extra.strip()[-4:], product_name=product_name, status="awaiting_bank")
             return True
         if page is None:
+            self._mark_unpaid(engine, order_id)
             raise RuntimeError(f"'{pressed}' was pressed on {brand} and it opened {page_identity(driver)}, which is not a "
                                f"payment page the app knows ({brand}'s payment page has not been seen live), so {what} "
                                f"was not chosen on it. The order may exist unpaid: pay it from {brand}'s My Orders in "
@@ -900,9 +1038,14 @@ class BrandPaymentSystem(BasePaymentSystem):
             self._ctx(engine)["checkout_total_text"] = amount.replace(" ", "")
         unpaid = (f"The {brand} order{(' number ' + order_id) if order_id else ''} exists unpaid: pay it from {brand}'s "
                   "My Orders (To Pay) or in the live view. Nothing was paid.")
+        changed = self._amount_changed(engine, page.amount(), total)
+        if changed:   # stopped before UPI / Net Banking is chosen on the payment page
+            self._mark_unpaid(engine, order_id)
+            raise RuntimeError(f"{changed}. {unpaid}")
         try:
             info = page.pay_upi(upi) if method == "upi" else page.pay_netbanking(bank)
         except PaymentPageError as exc:
+            self._mark_unpaid(engine, order_id)
             raise RuntimeError(f"{brand}'s payment page: {exc}. {unpaid}") from None
         number = f" (order number {order_id})" if order_id else ""
         if method == "upi":
@@ -949,6 +1092,24 @@ class BrandPaymentSystem(BasePaymentSystem):
             engine.raise_if_cancelled()
             time.sleep(0.4)
 
+    @staticmethod
+    def _rupees_whole(text: Any) -> Optional[int]:
+        digits = re.sub(r"[^\d]", "", str(text or "").replace(" ", "").split(".")[0])
+        return int(digits) if digits else None
+
+    def _amount_changed(self, engine, page_amount: str, total: str) -> str:
+        """27 Dec 2026 (edge-case review R4 F13): '' when the store's payment page asks for the approved amount (or
+        either is unknown); else the stop text. Approved = the total approved at the gate (final_total), else the
+        checkout total read before it."""
+        asked = self._rupees_whole(page_amount)
+        approved_value = self._ctx(engine).get("final_total")
+        approved = int(float(approved_value)) if isinstance(approved_value, (int, float)) and approved_value else \
+            self._rupees_whole(total)
+        if asked is None or not approved or abs(asked - approved) <= 1:
+            return ""
+        return (f"{self.brand_name}'s payment page asks for ₹{asked:,} but ₹{approved:,} was approved; the app does not "
+                "pay a different amount")
+
     def _pay_card_on_page(self, driver, engine, hooks: _Hooks, page, card: Dict[str, Any], last4: str,
                           product_name: str, order_id: str, total: str) -> bool:
         """24 Dec 2026 (owner): the app's saved card on the store's own payment page (OPPO's boxes, Mi's Juspay boxes),
@@ -967,6 +1128,10 @@ class BrandPaymentSystem(BasePaymentSystem):
             self._ctx(engine)["checkout_total_text"] = amount.replace(" ", "")
         unpaid = (f"The {brand} order{(' number ' + order_id) if order_id else ''} exists unpaid: pay it from {brand}'s "
                   "My Orders (To Pay) or in the live view. Nothing was paid.")
+        changed = self._amount_changed(engine, page.amount(), total)
+        if changed:   # stopped before the card is typed
+            self._mark_unpaid(engine, order_id)
+            raise RuntimeError(f"{changed}. {unpaid}")
         lock = getattr(engine, "typing_lock", None)
         held = {"on": False}
 
@@ -1002,11 +1167,18 @@ class BrandPaymentSystem(BasePaymentSystem):
                 if errs:
                     raise PaymentPageError(f"{brand} shows an error on its card form: '" + _mask_cards(" | ".join(errs))
                                            + f"' (card ending {last4})")
+                # 27 Dec 2026 (owner rule): a PRE-TICKED 'save card' box inside the card form is unticked before paying
+                if page.form_document():
+                    try:
+                        untick_save_card_in_form(driver, engine, brand)
+                    except RuntimeError as exc:
+                        raise PaymentPageError(f"{exc}; the card ending {last4} was not paid") from None
                 got = page.press_card_pay()
                 if got.get("toast"):
                     raise PaymentPageError(f"{brand} did not take the card ending {last4}: it says "
                                            f"'{_mask_cards(got['toast'])[:200]}'")
             except Exception as exc:  # noqa: BLE001
+                self._mark_unpaid(engine, order_id)
                 if form:
                     try:
                         if page.form_document():
@@ -1028,6 +1200,7 @@ class BrandPaymentSystem(BasePaymentSystem):
                    "bank's page.", "ACTION")
         where = settle_after_pay(driver, engine, hooks.host, seconds=35, store_failed=page.payment_failed)
         if where == "bounced":
+            self._mark_unpaid(engine, order_id)
             said = str(getattr(engine, "_store_refusal", "") or "")
             raise RuntimeError(f"{brand} did not take the payment (card ending {last4})"
                                + (f": it says '{_mask_cards(said)}'" if said else ": its payment page came back with a "
@@ -1052,11 +1225,30 @@ class BrandPaymentSystem(BasePaymentSystem):
         total = self._note_total(engine, adapter)
         engine.log(f"{self.brand_name}: 'Cash On Delivery' chosen on the checkout page; waiting for approval.", "ACTION")
         pressed = self._submit(driver, engine, hooks, f"Cash On Delivery{' · ' + total if total else ''}")
-        confirmed, order_id = self.watch_order_confirmation(driver, timeout=30)
+        # 27 Dec 2026 (edge-case review R4 F12): after the COD press the order may exist: MiWAF's block page and a
+        # missing confirmation both say so and set the unpaid signal (no bulk retry on this profile)
+        blocked = ""
+        try:
+            blocked = hooks.blocked() if hasattr(hooks, "blocked") else ""
+        except Exception:  # noqa: BLE001
+            blocked = ""
+        if blocked:
+            self._mark_unpaid(engine)
+            raise RuntimeError(f"'{pressed}' was pressed on {self.brand_name} with Cash On Delivery (approved), but "
+                               f"{blocked}. Check {self.brand_name}'s My Orders: an order may exist unpaid. Nothing was "
+                               "paid online.")
+        try:
+            confirmed, order_id = self.watch_order_confirmation(driver, timeout=30)
+        except Exception as exc:  # noqa: BLE001
+            if type(exc).__name__ == "AutomationCancelled":
+                self._mark_unpaid(engine)
+                raise
+            confirmed, order_id = False, None
         if not confirmed:
+            self._mark_unpaid(engine, str(order_id or ""))
             raise RuntimeError(f"'{pressed}' was pressed on {self.brand_name} with Cash On Delivery (approved), but no "
                                "order confirmation was seen within 30 s (that page has not been seen before). Check "
-                               f"{self.brand_name}'s My Orders before ordering again.")
+                               f"{self.brand_name}'s My Orders: an order may exist unpaid. Nothing was paid online.")
         engine.finish_flow(success=True, status_title=f"{self.brand_name} Order Confirmed (Cash On Delivery)",
                            reason=f"Order confirmation detected{f' ({order_id})' if order_id else ''}. Cash On Delivery: "
                                   "nothing was paid online.",
@@ -1087,18 +1279,51 @@ class BrandPaymentSystem(BasePaymentSystem):
         engine.log(f"{self.brand_name}: UPI panel open (Scan QR and Pay); total {total or '?'}. Placing the order shows "
                    "the QR: waiting for approval.", "ACTION")
         self._gate(driver, engine, f"Place Order (UPI QR){' · ' + total if total else ''}")
-        placed = adapter.place_order_upi_qr(approved=True)   # the adapter's one final press, after the approval
+        # 27 Dec 2026 (edge-case review R3 P0-4, fix FA-5): once 'Place Order' was pressed Samsung holds an order (IN...,
+        # awaiting payment). From then on nothing may say "Nothing was ordered", the browser stays open (QR / live
+        # view) and the unpaid signal is set when no QR was read, so bulk never retries this profile.
+        try:
+            placed = adapter.place_order_upi_qr(approved=True)   # the adapter's one final press, after the approval
+        except Exception as exc:  # noqa: BLE001
+            if not getattr(adapter, "place_order_pressed", False):
+                raise
+            self._note_pressed(engine, "Place Order (UPI QR)")
+            if type(exc).__name__ == "AutomationCancelled":
+                self._mark_unpaid(engine, getattr(adapter, "order_code", "") or "")
+                raise
+            from brand_checkout.base import StepResult, FAILED
+            placed = StepResult("place_order", FAILED, f"'Place Order' WAS pressed, then the run hit "
+                                f"{type(exc).__name__}", "", {"order_id": getattr(adapter, "order_code", "") or ""})
         data = dict(placed.data or {})
-        pressed = placed.state == "AWAITING_PAYMENT" or "WAS pressed" in str(placed.detail or "")
+        pressed = (placed.state == "AWAITING_PAYMENT" or "WAS pressed" in str(placed.detail or "")
+                   or bool(getattr(adapter, "place_order_pressed", False)))
         if not pressed:
             raise self._refused(placed, "did not place the UPI order")
+        self._note_pressed(engine, "Place Order (UPI QR)")
+        try:
+            return self._samsung_qr_result(engine, placed, data, total, product_name)
+        except Exception as exc:  # noqa: BLE001
+            self._mark_unpaid(engine, str(data.get("order_id") or ""))
+            if type(exc).__name__ == "AutomationCancelled":
+                raise
+            raise RuntimeError(f"'Place Order' was pressed on {self.brand_name}, then recording the QR failed "
+                               f"({type(exc).__name__}). An unpaid order may exist on {self.brand_name}"
+                               f"{' (' + str(data.get('order_id')) + ')' if data.get('order_id') else ''}: pay it in the "
+                               f"live view or from {self.brand_name}'s orders, or let it lapse. Nothing was paid.") from None
+
+    def _samsung_qr_result(self, engine, placed, data: Dict[str, Any], total: str, product_name: str) -> bool:
+        """Samsung UPI after its pressed 'Place Order': the QR (awaiting_upi_qr), or - no QR read - the order kept as
+        unpaid on the store with the browser left open for the person."""
         order_id = str(data.get("order_id") or "")
         amount = str(data.get("amount") or total or "")
         reason = (f"{self.brand_name} order placed with UPI{' (order ' + order_id + ')' if order_id else ''}: scan the "
                   f"QR{' to pay ' + amount if amount else ''} with any UPI app. Nothing is paid until it is scanned.")
         if placed.state != "AWAITING_PAYMENT":
+            self._mark_unpaid(engine, order_id)
             reason = (f"'Place Order' was pressed on {self.brand_name} but the QR was not found yet: look at the live view "
-                      "(the store page is watched). Nothing is paid until the QR is scanned.")
+                      f"(the store page is watched). An unpaid order may exist on {self.brand_name}"
+                      f"{' (' + order_id + ')' if order_id else ''}; it is not ordered again. Nothing is paid until the "
+                      "QR is scanned.")
         engine.finish_flow(success=True, status_title=f"{self.brand_name} UPI QR shown - awaiting payment",
                            reason=reason, card_last4="UPI", product_name=product_name, status="awaiting_upi_qr")
         import upi_watch
@@ -1225,8 +1450,20 @@ class BrandPaymentSystem(BasePaymentSystem):
             form, cvv_spec = {}, None
         else:
             raise card_not_saved_error(self.brand_name, last4, self._ctx(engine).get("account", "?"))
+        if cvv and cvv_spec:
+            # 27 Dec 2026 (edge-case review R3 P2): Apple's CVV box is type="text"; the saved CVV is drawn as dots so it
+            # never shows in the live view / a failure picture (display only: the value and the page's events are not
+            # changed; a password box is untouched)
+            try:
+                driver.execute_script("const e = arguments[0]; if (e && e.type !== 'password') "
+                                      "{ e.style.webkitTextSecurity = 'disc'; e.style.textSecurity = 'disc'; }",
+                                      self._field(driver, cvv_spec))
+            except Exception:  # noqa: BLE001
+                pass
         if cvv and (self._type(driver, cvv_spec, cvv, digits_only=True) if cvv_spec else fill_cvv_anywhere(driver, cvv)):
-            engine.log(f"Entered the CVV for the card ending in {last4} (typed for this buy).", "SUCCESS")
+            given = str(self._ctx(engine).get("card_cvv") or "").strip()
+            engine.log(f"Entered the CVV for the card ending in {last4} ("
+                       + ("typed for this buy" if given and given == cvv else "the card's saved CVV") + ").", "SUCCESS")
         else:
             length = ((lambda d: len(str(d.execute_script("return arguments[0] ? (arguments[0].value || '') : ''",
                                                           self._field(d, cvv_spec)) or "")))
@@ -1279,7 +1516,18 @@ class BrandPaymentSystem(BasePaymentSystem):
             raise RuntimeError(f"{self.brand_name} shows an error on its card form: '"
                                + _mask_cards(" | ".join(errs)) + f"' (card ending {last4}). Nothing was pressed or "
                                "ordered.")
-        pressed = self._submit(driver, engine, hooks, f"card ending {last4}{' · ' + total if total else ''}")
+        try:
+            pressed = self._submit(driver, engine, hooks, f"card ending {last4}{' · ' + total if total else ''}")
+        except Exception as exc:  # noqa: BLE001
+            # 27 Dec 2026 (edge-case review R3 P2): a failure before the press (store error, review-page mismatch,
+            # approval refused) never leaves the card number / CVV typed on the page; a Test-only stop keeps them (the
+            # person checks what was entered)
+            if not self._was_pressed(engine) and type(exc).__name__ != "AutomationCancelled" and form:
+                try:
+                    self._clear_card(driver, form)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         engine.log(f"Pressed '{pressed}' for the card ending in {last4}; waiting for the bank's page.", "ACTION")
         where = self._settled(driver, engine, hooks, f"card ending {last4}")
         confirmed, order_id = (False, None) if where == "bank" else self.watch_order_confirmation(driver, timeout=8)

@@ -146,9 +146,13 @@ Other files on the user's laptop (data folder, see section 4):
 - Updates replace only the code folder. They write to the data folder only in `backups/` and `logs/`, except
   when putting a backup back after a failed update.
 - Uninstall keeps the data folder unless the user types `DELETE`.
-- The cards file never holds a CVV. The card form has no CVV box, a CVV sent to the server is ignored, and a CVV
-  saved by an older build is removed from the cards file and its backups when the app starts or the file is read
-  or saved.
+- The cards file (`cards/cards.local.json`) holds each card's number, expiry, name and CVV in plain text (owner
+  decision, 27 Dec 2026), so the app fills in the whole card at the payment step and the person types only the
+  bank OTP. The file is written atomically and restricted to the user's account (mode 0600 on macOS; Windows ACL
+  for the user only). Its backups (`cards.local.json.bak-*`) are restricted the same way, and only the newest 5
+  are kept. A CVV is checked when saved (3 digits; 4 on Amex). The dashboard and APIs only say `cvv_saved`. Logs
+  and the Send-logs bundle mask it, the bundle never packs the cards file, and bulk jobs in the database never
+  store it.
 
 ### settings.json keys the app uses
 

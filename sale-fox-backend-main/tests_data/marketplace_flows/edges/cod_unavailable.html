@@ -1,0 +1,35 @@
+<!doctype html><meta charset=utf-8><title>Payment options (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: payment pages where the store greys out Cash on Delivery (?store=). Wording copied from the
+     comments in payment_systems (Amazon 'Unavailable for this payment'; Flipkart 'Unavailable' + help bubble) and a
+     made-up JioMart / Reliance wording of the same kind. Another method is pre-selected, as on the real pages, and
+     every press of the order button is counted in sessionStorage 'pressed'. Amounts are made up. -->
+<body style="font-family:sans-serif"><div id=root></div>
+<script>
+const store = new URLSearchParams(location.search).get('store') || 'amazon';
+const row = (label, extra, disabled, checked) => '<div class=row style="padding:8px;border:1px solid #ccc;width:520px">' +
+  '<label><input type=radio name=pm value="' + label.replace(/\W+/g, '').toUpperCase() + '"' + (disabled ? ' disabled' : '') +
+  (checked ? ' checked' : '') + '> <span>' + label + '</span></label> ' + extra + '</div>';
+const pages = {
+  amazon: '<h2>Select a payment method</h2>' + row('UPI', '', false, true) + row('Credit or debit card', '', false) +
+          row('Cash on Delivery/Pay on Delivery', '<div>Unavailable for this payment</div>', true) +
+          '<div>Order Total: ₹9,999</div><button id=go style="width:220px;height:36px">Use this payment method</button>',
+  flipkart: '<h3>Complete Payment</h3><div>Payment options</div>' + row('UPI', '', false, true) + row('Credit / Debit / ATM Card', '', false) +
+            row('Net Banking', '', false) +
+            row('Cash on Delivery', '<span>Unavailable</span> <span class=info title="Cash on Delivery is not available for this order as the item is high value.">?</span>', true) +
+            '<div>Total Amount ₹9,999</div><button id=go style="width:220px;height:36px">Pay ₹9,999</button>',
+  jiomart: '<h3>JioOnePay</h3><div>Amount payable ₹9,999</div>' + row('UPI', '', false, true) + row('Credit / Debit Card', '', false) +
+           '<div class=row style="padding:8px;border:1px solid #ccc;width:520px;color:#999"><div style="width:200px;height:20px">Cash on Delivery</div>' +
+           '<div>Cash on delivery is not available for orders above ₹5,000</div></div>' +
+           '<button id=go style="width:220px;height:36px">Place Order</button>',
+  reliance: '<h3>Order Review</h3><div>Total Amount ₹9,999</div>' + row('UPI', '', false, true) +
+            '<div class=row style="padding:8px;border:1px solid #ccc;width:520px;color:#999"><input type=radio id=cod-option value=COD disabled>' +
+            ' <label for=cod-option style="display:inline-block;width:200px;height:20px">Cash on Delivery</label>' +
+            '<div>COD is not available for this pincode</div></div>' +
+            '<button id=go style="width:220px;height:36px">CONFIRM ORDER</button>',
+};
+document.getElementById('root').innerHTML = pages[store];
+document.getElementById('go').addEventListener('click', () => {
+  sessionStorage.setItem('pressed', String(+(sessionStorage.getItem('pressed') || 0) + 1));
+  sessionStorage.setItem('method', (document.querySelector('input[name=pm]:checked') || {}).value || '');
+});
+</script></body>

@@ -1,7 +1,7 @@
 import { CardImage } from "./SetupPage";
 import React, { useState, useEffect, useRef } from "react";
 import "./SamsungBulkBotModal.css";
-import { DeliverToPicker } from "./AddressBook";
+import { DeliverToPicker, useAddresses } from "./AddressBook";
 import { clearRunActivity, setRunActivity } from "../runActivity";
 import { outcomeRow, pickDefaultPaymentMethod, pickNotes, profileNick, profileState, profileTitle,
   profilesSummary, readLast, runOutcome, writeLast } from "../utils/orderUx";
@@ -168,7 +168,8 @@ export default function SamsungBulkBotModal({ product, onClose }) {
 
   const [selectedAccount, setSelectedAccount] = useState(1);
   const [selectedCardIndex, setSelectedCardIndex] = useState(0);
-  // 16 Dec 2026: CVV of the chosen saved card, for this buy only (never saved; sent once with the Buy request)
+  // 16 Dec 2026: CVV typed for this buy only (sent once with the Buy request). 27 Dec 2026 (owner): a card whose CVV is
+  // saved in Account Setup (config cvv_saved: true) needs nothing here; the box shows only for a card without one.
   const [cardCvv, setCardCvv] = useState("");
   // 16 Dec 2026: complete a last-4-only card right here (number + expiry), saved to Account Setup -> Cards
   const [fixCard, setFixCard] = useState({ number: "", expiry: "", name: "" });
@@ -555,6 +556,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
           rehearsal: bulkRehearsal || undefined,
           address_id: deliverTo || undefined,
           card_index: selectedCardIndex,
+          card_last4: selectedCardLast4 || undefined,  // 27 Dec (review R2): server re-checks it, a shifted card list never charges another card
           // Dummy test card: "card check" only (the bot opens the store's card form and stops; nothing typed)
           card_form_check: CARD_METHODS.includes(paymentMethod) && Boolean(cards[selectedCardIndex]?.test),
           card_cvv: CARD_METHODS.includes(paymentMethod) && !cards[selectedCardIndex]?.test ? cardCvv : "",
@@ -682,6 +684,12 @@ export default function SamsungBulkBotModal({ product, onClose }) {
   // chosen profile first, then every set-up profile (the backend skips signed-out / skip-listed ones itself).
   const [buyProfiles, setBuyProfiles] = useState(null);
   const [profilesOpen, setProfilesOpen] = useState(false);
+  // 27 Dec 2026 (owner, Phase B): optional per-profile plan inside ONE Buy - a ticked profile may use its own delivery
+  // address and its own saved card. Rows left on "same as above" use the choices above (a simple Buy needs no clicks).
+  const [planOpen, setPlanOpen] = useState(false);
+  const [profilePlan, setProfilePlan] = useState({}); // {account: {address_id: "" | id | "own", card_index: "" | n}}
+  const { addresses: planAddresses } = useAddresses();
+  const setPlan = (acc, key, value) => setProfilePlan((prev) => ({ ...prev, [acc]: { ...(prev[acc] || {}), [key]: value } }));
   const defaultBuyOrder = [Number(selectedAccount), ...[...configuredProfiles].filter((a) => a !== Number(selectedAccount)).sort((a, b) => a - b)];
   const buyOrder = buyProfiles && buyProfiles.length ? [...buyProfiles].sort((a, b) => a - b) : defaultBuyOrder;
   const buyOrderKey = buyOrder.join(",");
@@ -709,6 +717,22 @@ export default function SamsungBulkBotModal({ product, onClose }) {
     return [...base, acc];
   });
   const selectedCardLast4 = CARD_METHODS.includes(paymentMethod) && !cards[selectedCardIndex]?.test ? (cards[selectedCardIndex]?.last4 || "") : "";
+  const cardPay = CARD_METHODS.includes(paymentMethod);
+  const selectedCard = cards[selectedCardIndex];
+  // the per-profile plan as the server takes it (only the profiles that differ from the choices above)
+  const profileChoices = buyOrder.map((acc) => {
+    const p = profilePlan[acc] || {};
+    const entry = { account: acc };
+    if (p.address_id && (p.address_id === "own" || planAddresses.some((a) => a.id === p.address_id))) entry.address_id = p.address_id;
+    if (cardPay && p.card_index !== undefined && p.card_index !== "" && cards[Number(p.card_index)]) {
+      entry.card_index = Number(p.card_index);
+      entry.card_last4 = cards[Number(p.card_index)].last4 || "";
+    }
+    return entry;
+  }).filter((e) => e.address_id || e.card_index !== undefined);
+  // a profile's own card needs its CVV saved with the card (the CVV typed above belongs to the card chosen above)
+  const planCvvProblem = cardPay ? profileChoices.find((e) => e.card_index !== undefined && e.card_index !== selectedCardIndex
+    && cards[e.card_index]?.full_details && !cards[e.card_index]?.cvv_saved) : null;
   useEffect(() => {
     if (!apiBase || !(quantity >= 1) || !paymentMethod) {
       setSetsCheck(null);
@@ -859,6 +883,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
           upi_id: paymentMethod === "upi" ? upiId.trim() : "",
           bank_name: paymentMethod === "netbanking" ? bankName.trim() : "",
           card_index: selectedCardIndex,
+          card_last4: selectedCardLast4 || undefined,  // 27 Dec (review R2): server re-checks it, a shifted card list never charges another card
           // Dummy test card: "card check" only (the bot opens the store's card form and stops; nothing typed)
           card_form_check: CARD_METHODS.includes(paymentMethod) && Boolean(cards[selectedCardIndex]?.test),
           card_cvv: CARD_METHODS.includes(paymentMethod) && !cards[selectedCardIndex]?.test ? cardCvv : "",
@@ -903,8 +928,14 @@ export default function SamsungBulkBotModal({ product, onClose }) {
       return;
     }
     if (CARD_METHODS.includes(paymentMethod) && cards[selectedCardIndex] && !cards[selectedCardIndex].test
-        && cardCvv.length < 3) {
-      setBulkError("Type the card's CVV (in 'Pay with card') to buy with it.");
+        && cards[selectedCardIndex].full_details && !cards[selectedCardIndex].cvv_saved && cardCvv.length < 3) {
+      // 27 Dec 2026: only a card WITHOUT a saved CVV needs it typed here
+      setBulkError("No CVV saved for this card: add it in Account Setup → Cards (or type it in 'Pay with card' for this Buy).");
+      return;
+    }
+    if (planCvvProblem) {
+      setBulkError(`Profile ${planCvvProblem.account}: card •••• ${planCvvProblem.card_last4} has no saved CVV. Save its CVV in `
+        + "Account Setup → Cards, or use the card chosen above for that profile.");
       return;
     }
     // 18 Dec 2026 (owner): the ticked profiles (Profiles row in the Buy card); untouched = the order used before
@@ -925,6 +956,9 @@ export default function SamsungBulkBotModal({ product, onClose }) {
           max_orders_per_profile: 1,
           tries_per_profile: 2,
           address_id: deliverTo || undefined,
+          // 27 Dec 2026: "Each profile's own saved address" is an explicit choice (never just an empty field)
+          address_mode: deliverTo === "" ? "own" : undefined,
+          profile_choices: profileChoices.length ? profileChoices : undefined,
           auto_approve_cod: !bulkRehearsal && !approveEach,
           auto_approve_pay: !bulkRehearsal && !approveEach,
           expected_price: unitPriceNum || undefined,
@@ -932,8 +966,9 @@ export default function SamsungBulkBotModal({ product, onClose }) {
           upi_id: paymentMethod === "upi" ? upiId.trim() : "",
           bank_name: paymentMethod === "netbanking" ? bankName.trim() : "",
           card_index: selectedCardIndex,
+          card_last4: selectedCardLast4 || undefined,  // the server re-checks it: a removed card never shifts to another
           card_form_check: CARD_METHODS.includes(paymentMethod) && Boolean(cards[selectedCardIndex]?.test),
-          card_cvv: CARD_METHODS.includes(paymentMethod) && !cards[selectedCardIndex]?.test ? cardCvv : "",
+          card_cvv: CARD_METHODS.includes(paymentMethod) && !cards[selectedCardIndex]?.test && !cards[selectedCardIndex]?.cvv_saved ? cardCvv : "",
           gst_number: gstNumber,
           gst_business_name: gstBusinessName,
           total_units: quantity,
@@ -1470,18 +1505,23 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                         <option key={card.id || idx} value={idx}>{card.label} · {card.brand} •••• {card.last4}</option>
                       ))}
                     </select>
-                    <input aria-label="CVV" type="password" inputMode="numeric" autoComplete="off"
-                      placeholder="CVV"
-                      maxLength={4} value={cardCvv}
-                      style={{ width: 110, padding: "6px 8px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: "#e2e8f0" }}
-                      onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, "").slice(0, 4))} />
+                    {selectedCard?.cvv_saved ? (
+                      <small data-testid="cvv-saved" style={{ color: "#86efac" }}>CVV saved with this card</small>
+                    ) : (
+                      <input aria-label="CVV" type="password" inputMode="numeric" autoComplete="off"
+                        placeholder="CVV"
+                        maxLength={4} value={cardCvv}
+                        style={{ width: 110, padding: "6px 8px", borderRadius: 6, border: "1px solid #334155", background: "#0f172a", color: "#e2e8f0" }}
+                        onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, "").slice(0, 4))} />
+                    )}
                   </div>
                   {cards[selectedCardIndex] && !cards[selectedCardIndex].test && (
                     <div style={{ marginTop: 10 }}><CardImage card={cards[selectedCardIndex]} small /></div>
                   )}
                   <p className="section-hint" style={{ marginTop: 6 }}>
                     The app fills this card into the store's card form (or picks the store's saved card ending {cards[selectedCardIndex]?.last4}),
-                    with this CVV, for every order of this buy, and types the bank OTP you enter at the top of this window.
+                    with {selectedCard?.cvv_saved ? "its saved CVV" : "this CVV"}, for every order of this buy (unless a profile has its own
+                    card under Buy → Address and card per profile), and types the bank OTP you enter at the top of this window.
                     The card details are kept on this computer only, never sent anywhere else.
                   </p>
                   {cards[selectedCardIndex] && !cards[selectedCardIndex].test && !cards[selectedCardIndex].full_details && (
@@ -1525,8 +1565,8 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                       {fixMsg && <p className="section-hint" style={{ marginBottom: 0 }}>{fixMsg}</p>}
                     </div>
                   )}
-                  {cards[selectedCardIndex] && !cards[selectedCardIndex].test && cardCvv.length < 3 && (
-                    <p className="section-hint" style={{ color: "#f59e0b" }}>Type the card's CVV to buy with it (the CVV is never saved).</p>
+                  {selectedCard && !selectedCard.test && selectedCard.full_details && !selectedCard.cvv_saved && cardCvv.length < 3 && (
+                    <p className="section-hint" style={{ color: "#f59e0b" }}>No CVV saved for this card: add it in Account Setup → Cards (or type it above for this Buy only).</p>
                   )}
                 </>
               ) : (
@@ -1580,6 +1620,66 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                         : <small>All set-up profiles are used; the app skips signed-out and skipped ones by itself.</small>}
                     </li>
                   </ul>
+                )}
+              </div>
+              {/* 27 Dec 2026 (owner, Phase B): address and card per profile, inside this one Buy (optional) */}
+              <div className="buy-profiles" data-testid="profile-plan">
+                <button type="button" className="buy-profiles-toggle" aria-expanded={planOpen}
+                  onClick={() => setPlanOpen((o) => !o)} data-testid="profile-plan-toggle">
+                  Address{cardPay ? " and card" : ""} per profile: <strong>{profileChoices.length
+                    ? `${profileChoices.length} profile${profileChoices.length === 1 ? "" : "s"} with their own choice`
+                    : "same for all"}</strong> {planOpen ? "▾" : "▸"}
+                </button>
+                {planOpen && (
+                  <div style={{ marginTop: 6 }}>
+                    <table className="bulk-units" style={{ width: "100%", tableLayout: "fixed" }}>
+                      <thead><tr><th style={{ width: "22%" }}>Profile</th><th>Deliver to</th>{cardPay && <th>Card</th>}</tr></thead>
+                      <tbody>
+                        {buyOrder.map((acc) => {
+                          const p = profilePlan[acc] || {};
+                          const cardNo = p.card_index === undefined || p.card_index === "" ? null : Number(p.card_index);
+                          const ownCard = cardNo !== null ? cards[cardNo] : null;
+                          return (
+                            <tr key={acc} data-testid={`plan-row-${acc}`}>
+                              <td>{profileTitle(profileByAccount(acc), acc)}</td>
+                              <td>
+                                <select aria-label={`Deliver to for profile ${acc}`} value={p.address_id || ""} disabled={bulkRunning}
+                                  style={{ width: "100%", minWidth: 0 }}
+                                  onChange={(e) => setPlan(acc, "address_id", e.target.value)}>
+                                  <option value="">Same as above</option>
+                                  {planAddresses.map((a) => (
+                                    <option key={a.id} value={a.id}>{String(a.label || "").includes(a.pincode) ? a.label : `${a.label} (${a.pincode})`}</option>
+                                  ))}
+                                  <option value="own">This profile's own saved address</option>
+                                </select>
+                              </td>
+                              {cardPay && (
+                                <td>
+                                  <select aria-label={`Card for profile ${acc}`} value={cardNo === null ? "" : String(cardNo)} disabled={bulkRunning}
+                                    style={{ width: "100%", minWidth: 0 }}
+                                    onChange={(e) => setPlan(acc, "card_index", e.target.value)}>
+                                    <option value="">Same as above</option>
+                                    {cards.map((card, idx) => card.test ? null : (
+                                      <option key={card.id || idx} value={String(idx)}>{card.label} •••• {card.last4}</option>
+                                    ))}
+                                  </select>
+                                  {ownCard && ownCard.full_details && !ownCard.cvv_saved && cardNo !== selectedCardIndex && (
+                                    <small style={{ display: "block", color: "#f59e0b" }}>No CVV saved for this card</small>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <p className="section-hint" style={{ marginTop: 6 }}>
+                      An address the store account does not have yet is added on the store at checkout. A card not saved on the
+                      store is typed at its payment step (the store's offer to save the card is declined).
+                      {profileChoices.length ? <> <button type="button" className="bulk-btn small" disabled={bulkRunning}
+                        onClick={() => setProfilePlan({})}>Same for all</button></> : null}
+                    </p>
+                  </div>
                 )}
               </div>
               {outcome && (
@@ -1742,11 +1842,12 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                   )}
                   {(bulkBatch.items || []).length > 0 && (
                     <table className="bulk-units">
-                      <thead><tr><th>#</th><th>Profile</th><th>Qty</th><th>State</th><th>Detail</th><th></th></tr></thead>
+                      <thead><tr><th>#</th><th>Profile</th><th>Qty</th><th>Address · card</th><th>State</th><th>Detail</th><th></th></tr></thead>
                       <tbody>
                         {bulkBatch.items.map((u) => (
                           <tr key={u.idx} className={`unit-${u.status.toLowerCase()}`}>
                             <td>{u.idx}</td><td title={`Profile ${u.account}`}>{profileTitle(profileByAccount(u.account), u.account)}</td><td>{u.quantity}</td>
+                            <td data-testid={`unit-choice-${u.idx}`}>{u.address || "—"}{u.card_last4 ? <><br /><small>card •••• {u.card_last4}</small></> : null}</td>
                             <td><strong>{u.status.replace("_", " ")}</strong>{u.attempts > 1 ? ` (try ${u.attempts})` : ""}</td>
                             <td>{u.order_id || (u.detail || "").slice(0, 70)}</td>
                             <td>
@@ -1770,7 +1871,8 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                     <ol style={{ margin: "6px 0 0 16px", padding: 0 }}>
                       {bulkBatch.results.map((r) => (
                         <li key={r.index}>
-                          Order {r.index}: profile {r.account}, qty {r.quantity}, <strong>{r.status}</strong>
+                          Order {r.index}: profile {r.account}, qty {r.quantity}{r.address ? `, to ${r.address}` : ""}
+                          {r.card_last4 ? `, card •••• ${r.card_last4}` : ""}, <strong>{r.status}</strong>
                           {r.detail ? `: ${r.detail}` : ""}
                         </li>
                       ))}

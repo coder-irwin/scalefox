@@ -51,14 +51,14 @@ class FlipkartProductPageAddressTests(unittest.TestCase):
         self.assertIn("AB-12C", self.d.find_element("id", "row").text)
         self.assertTrue(any("now delivers to the chosen address" in l for l in e.state["logs"]))
 
-    def test_not_saved_on_the_account_stops_with_a_reason(self):
+    def test_not_saved_on_the_account_goes_on_to_add_it_at_checkout(self):
+        # 27 Dec 2026 (owner, Phase B / G1): no stop here any more; checkout adds the address with Flipkart's own form
         import unified_automation as ua
         self.load(NO_TESTAPURI)
-        with self.assertRaises(RuntimeError) as cm:
-            ua._flipkart_pdp_choose_address(self.d, self.engine())
-        self.assertIn("is not saved on this Flipkart account", str(cm.exception))
-        import bulk_fill
-        self.assertTrue(bulk_fill.ADDRESS_STEP.search(str(cm.exception)))  # bulk: next profile, not fewer units
+        e = self.engine()
+        ua._flipkart_pdp_choose_address(self.d, e)   # no exception
+        self.assertTrue(e.run_context.get("address_add_at_checkout"))
+        self.assertTrue(any("adds it at checkout" in l for l in e.state["logs"]))
 
     def test_already_the_chosen_address_does_nothing(self):
         import unified_automation as ua

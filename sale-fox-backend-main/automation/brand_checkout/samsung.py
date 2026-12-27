@@ -176,6 +176,8 @@ class SamsungAdapter(BrandAdapter):
     # The store OFFERS 'Guest checkout' (seen 18 Dec) but it asks for an email + address that a run must not invent;
     # this adapter stops at that page with NEEDS_ACCOUNT. The flag reports what the store offers.
     guest_checkout = True
+    # 27 Dec 2026 (fix FA-8): "each profile's own saved address" = the address the signed-in account has selected
+    own_address_ok = True
     gst_supported: Optional[bool] = None   # buy page advertises "Save 18% with GST Invoice"; the field itself not seen
     # guest payment step, 19 Dec 2026 (read only): read_payment_methods() refreshes this per run
     payment_methods_seen: tuple = ("Credit Card", "Debit Card", "Credit Card EMI", "Wallets", "Net Banking", "UPI",
@@ -938,19 +940,34 @@ class SamsungAdapter(BrandAdapter):
         return self.result(step, OK, "Guest checkout: contact details typed (name, mobile, email).", guest_checkout=True,
                            url=self.d.current_url)
 
+    # 27 Dec 2026 (edge-case review R3-3, P0): a bare number before 'Floor' was read as the floor ("B-12 Floor 3" -> 12th
+    # Floor, house line typed "B- 3"). A floor in the house line is now only an ordinal ('2nd Floor', 'Second Floor') or
+    # 'Floor <n>' ('Floor 3' = 3rd); a bare '<n> Floor' is ambiguous and asks for the floor field instead.
+    _FLOOR_WORD = r"ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth"
+    FLOOR_IN_LINE_RX = re.compile(r"(?<![\w/-])(?:(?P<ord>" + _FLOOR_WORD + r"|\d{1,3}(?:st|nd|rd|th))\s*(?:floor|flr)\b"
+                                  r"|(?:floor|flr)\.?\s*(?:no\.?\s*)?(?P<num>\d{1,3}|ground)(?![\w/-]))", re.I)
+    FLOOR_FIELD_RX = re.compile(r"^\s*(?:(?:floor|flr)\.?\s*(?:no\.?\s*)?)?(?P<n>\d{1,3}|" + _FLOOR_WORD +
+                                r")(?:st|nd|rd|th)?\s*(?:floor|flr)?\.?\s*$", re.I)
+    AMBIGUOUS_FLOOR_RX = re.compile(r"\b\d{1,3}\s*(?:floor|flr)\b", re.I)
+
+    def _floor_label(self, word: str) -> str:
+        w = re.sub(r"(st|nd|rd|th)$", "", word.lower()) if word[:1].isdigit() else word.lower()
+        n = self.FLOOR_WORDS[w] if w in self.FLOOR_WORDS else int(w)
+        return "Ground Floor" if n == 0 else \
+            f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} Floor"
+
     def _floor_from(self, address: Dict[str, Any]):
-        """('2nd Floor', 'Second Floor') from address['floor'] or the house line; (None, '') when no floor is given."""
-        src = str(address.get("floor") or "")
+        """('2nd Floor', 'Second Floor') from address['floor'] or the house line; (None, '') when no floor is given.
+        The second value is the exact floor phrase of the house line (cut out of line 1), '' when it came from 'floor'."""
+        src = str(address.get("floor") or "").strip()
         house = str(address.get("house") or address.get("line1") or "")
-        for text in (src, house):
-            m = re.search(r"\b(ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d{1,3})"
-                          r"(?:st|nd|rd|th)?\s*(?:floor|flr)\b", text, re.I) or (re.match(r"^\s*(\d{1,3}|ground)\s*$", src, re.I)
-                                                                         if text is src else None)
+        if src:
+            m = self.FLOOR_FIELD_RX.match(src)
             if m:
-                w = m.group(1).lower()
-                n = self.FLOOR_WORDS[w] if w in self.FLOOR_WORDS else int(w)
-                label = "Ground Floor" if n == 0 else f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} Floor"
-                return label, (m.group(0) if text is house else "")
+                return self._floor_label(m.group("n")), ""
+        m = self.FLOOR_IN_LINE_RX.search(house)
+        if m:
+            return self._floor_label(m.group("ord") or m.group("num")), m.group(0)
         return None, ""
 
     def _choose_floor(self, label: str) -> Optional[str]:
@@ -989,8 +1006,7 @@ class SamsungAdapter(BrandAdapter):
                  return {value:i.value, text:txt(l), checked:!!i.checked, input:i};});
       return {saved: s ? {enabled: !s.disabled, checked: !!s.checked, el: s} : null,
               fresh: n ? {enabled: !n.disabled, checked: !!n.checked, el: n} : null, items: items};"""
-    FLOOR_TOKEN_RX = re.compile(r"\b(ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d{1,3}"
-                                r"(?:st|nd|rd|th)?)\s*(?:floor|flr)\b", re.I)
+    FLOOR_TOKEN_RX = FLOOR_IN_LINE_RX   # 27 Dec 2026 (R3-3): only real floor phrases are left out of the tokens
 
     def _saved_addresses(self) -> Dict[str, Any]:
         try:
@@ -1022,12 +1038,30 @@ class SamsungAdapter(BrandAdapter):
 
     @classmethod
     def saved_address_matches(cls, text: str, a: Dict[str, Any]) -> bool:
-        """A saved address is the chosen one when it shows the same 6-digit PIN and every word of its house / area."""
+        """A saved address is the chosen one when it shows the same 6-digit PIN and, in its text BEFORE that PIN (so the
+        mobile number and e-mail after it never count), every word of the house / area line.
+        27 Dec 2026 (Phase B, replica finding S1): a house number is punctuation/space-insensitive ('AB 12C' / 'AB12C'
+        is the app's 'AB-12C'), so no duplicate address is added.
+        27 Dec 2026 (edge-case review R3-1, P0): ...but only as a WHOLE token, in the order of the chosen lines
+        (delivery_addresses.house_numbers_in): 'B-12' never matches 'B-125', 'House 12, Sector 21' never matches
+        'House 21, Sector 12', and digits inside the mobile number never count. Words without a digit are compared as
+        whole words (any order; hyphen-free forms accepted)."""
+        import delivery_addresses as da
         pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
-        words = set(re.sub(r"[^a-z0-9-]", " ", _norm(text)).split())
+        text = str(text or "")
+        at = re.search(r"(?<!\d)" + pin + r"(?!\d)", text) if len(pin) == 6 else None
+        if at is None:
+            return False
+        head = text[:at.start()]
+        words = set(re.sub(r"[^a-z0-9-]", " ", _norm(head)).split())
+        bare = {re.sub(r"[^a-z0-9]", "", w) for w in words}
         toks = cls.address_tokens(a)
-        return bool(len(pin) == 6 and re.search(r"(?<!\d)" + pin + r"(?!\d)", text or "") and toks
-                    and all(t in words for t in toks))
+        plain = [t for t in toks if not re.search(r"\d", t)]
+        line = ", ".join(str(a.get(k) or "") for k in ("house", "line1", "area", "line2", "street") if a.get(k))
+        numbers = da.house_number_choices(cls.FLOOR_TOKEN_RX.sub(" ", line))
+        if not toks or not all(t in words or re.sub(r"[^a-z0-9]", "", t) in bare for t in plain):
+            return False
+        return not numbers or da.house_numbers_in(numbers, head)
 
     def _contact_email(self, a: Dict[str, Any]) -> str:
         """Email for the address form (Samsung requires one; the profiles sign in by phone): the address's own email,
@@ -1090,6 +1124,8 @@ class SamsungAdapter(BrandAdapter):
         email when Samsung's box is empty. Samsung's pre-ticked 'Save Shipping Address' is left as Samsung set it."""
         step = "select_address"
         a = dict(address or {})
+        if a.get("own_address") and not (a.get("pincode") or a.get("house")):
+            return self._use_own_saved_address(step, a)
         pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
         house = str(a.get("house") or a.get("line1") or "").strip()
         area = str(a.get("area") or a.get("line2") or a.get("street") or "").strip()
@@ -1123,11 +1159,16 @@ class SamsungAdapter(BrandAdapter):
                 return self.result(step, PAGE_CHANGED if "not found" in err else FAILED, f"Contact details: {err}.")
         floor, floor_words = self._floor_from(a)
         if not floor:
+            if self.AMBIGUOUS_FLOOR_RX.search(house):
+                return self.result(step, FAILED, "Samsung requires a Floor and the house line's floor is unclear "
+                                   f"('{self.AMBIGUOUS_FLOOR_RX.search(house).group(0)}'): write it as '3rd Floor' or "
+                                   "'Floor 3', or fill the address's floor.")
             return self.result(step, FAILED, "Samsung requires a Floor (Ground Floor ... 100th Floor): give "
                                "address['floor'] or put it in the house line (e.g. 'Second Floor, ...').")
         line1 = house
-        if floor_words:   # the floor goes in its own dropdown; the house line keeps the rest
-            line1 = re.sub(r"\s*,\s*,", ",", house.replace(floor_words, "")).strip(" ,") or house
+        if floor_words:   # the floor goes in its own dropdown; the house line keeps the rest (only that one phrase)
+            cut = re.sub(r"\s+,", ",", " ".join(house.replace(floor_words, " ", 1).split()))
+            line1 = re.sub(r",\s*,", ",", cut).strip(" ,") or house
         err = self._type("postalCode", pin)
         if err:
             return self.result(step, PAGE_CHANGED, f"Delivery address: {err}.")
@@ -1167,6 +1208,37 @@ class SamsungAdapter(BrandAdapter):
                                          dict(city=city, region=state, floor=floor, line1=line1, new_address=self._signed_in,
                                               save_in_address_book=self._save_box_state() if self._signed_in else None))
 
+    def _use_own_saved_address(self, step: str, a: Dict[str, Any]) -> StepResult:
+        """27 Dec 2026 (edge-case review R3 P1-1, fix FA-8): "each profile's own saved address". Signed in only: the saved
+        address Samsung has selected (or the only one) is kept, after checking its PIN is one of the profile's own
+        saved PINs read on Account Setup (when known). Never types or adds an address; anything unclear stops."""
+        cur = self._checkout_step()
+        if cur == "PAYMENT":
+            return self.result(step, FAILED, "Samsung opened its payment step straight away, so the saved address could "
+                               "not be checked.", url=self.d.current_url)
+        if cur != "CONTACT_INFO":
+            return self.result(step, PAGE_CHANGED, "Not on Samsung's checkout address step.", url=self.d.current_url)
+        sv = self._address_form_settled()
+        items = sv.get("items") or []
+        if not ((self._signed_in or (sv.get("saved") or {}).get("enabled")) and items
+                and (sv.get("saved") or {}).get("enabled")):
+            return self.result(step, FAILED, "Samsung shows no saved address on this profile to use as its own saved "
+                               "address. Choose a delivery address from the address book.")
+        checked = [i for i in items if i.get("checked")]
+        pick = checked[0] if len(checked) == 1 else (items[0] if len(items) == 1 else None)
+        if pick is None:
+            return self.result(step, FAILED, f"Samsung lists {len(items)} saved addresses on this profile and none is "
+                               "selected, so its own saved address is unclear. Choose a delivery address from the address "
+                               "book.")
+        pins = [re.sub(r"\D", "", str(p)) for p in (a.get("own_address_pins") or self.req.get("own_address_pins") or [])]
+        pins = [p for p in pins if len(p) == 6]
+        shown = re.findall(r"(?<!\d)[1-9]\d{5}(?!\d)", pick.get("text") or "")
+        if pins and not set(shown) & set(pins):
+            return self.result(step, FAILED, f"The saved address Samsung selected ('{(pick.get('text') or '')[:80]}') is "
+                               f"not one of this profile's own saved addresses (PIN {', '.join(pins[:4])}).")
+        self.log(f"[{self.name}] Own saved address: keeping the saved address Samsung has selected.", "INFO")
+        return self._use_saved_address(step, a, pick, sv)
+
     def _save_box_state(self) -> Optional[bool]:
         """'Save Shipping Address' (saveInAddressBook): ticked by Samsung on a signed-in new address; read, never changed."""
         return self._js("const c=[...document.querySelectorAll('input[name=saveInAddressBook]')].find(c=>!c.disabled);"
@@ -1191,6 +1263,34 @@ class SamsungAdapter(BrandAdapter):
         return self._continue_to_payment(step, a, f"Saved address chosen ({pick['text'][:90]})",
                                          dict(saved_address=pick["text"], saved_address_id=value, other_saved=others,
                                               new_address=False))
+
+    # 27 Dec 2026 (Phase B, replica finding S2): Samsung's answer outside a form field (toast / role=alert / alert
+    # banner), read first so the person sees the store's reason instead of the page's first words
+    _ALERT_WORDS_JS = r"""const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+      const vis = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+      const out = [];
+      for (const e of document.querySelectorAll('[role=alert], [role=status][class*=toast i], [class*=toast i], ' +
+                                                '[class*=snack i], [class*=alert i], [class*=notification i]')) {
+        const w = t(e); if (vis(e) && w && w.length < 300 && !out.some(o => o.includes(w))) out.push(w); }
+      return out.slice(0, 4);"""
+
+    def _alert_words(self) -> str:
+        try:
+            return " | ".join(self._js(self._ALERT_WORDS_JS) or [])[:300]
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _signed_out_now(self) -> bool:
+        """27 Dec 2026 (replica finding S3): Samsung's sign-in wall during checkout (what sign_in_check detects)."""
+        url = str(self.d.current_url or "")
+        if "guestlogin" in url or "account.samsung.com" in url:
+            return True
+        return bool(re.search(r"Login via Samsung account", self._words(3000), re.I))
+
+    def _signed_out_result(self, step: str) -> StepResult:
+        """Never continues as a guest here: the profile has to be signed in again (orders.step_error words the row)."""
+        return self.result(step, NEEDS_ACCOUNT, "Samsung signed this profile out during checkout. Sign in again in "
+                           "Account Setup. Nothing was ordered", store_words=self._words(160), url=self.d.current_url)
 
     def _continue_to_payment(self, step: str, a: Dict[str, Any], what: str, extra: Dict[str, Any]) -> StepResult:
         """Shared end of the address step (guest, signed-in new or saved address): GSTIN (or clearing an old one),
@@ -1226,11 +1326,14 @@ class SamsungAdapter(BrandAdapter):
         if self._press_text("Continue to delivery options") is None:
             return self.result(step, PAGE_CHANGED, "'Continue to delivery options' not found.")
         if not self._wait(lambda: self._checkout_step() in ("DELIVERY", "PAYMENT") or self._field_errors()):
+            if self._signed_out_now():
+                return self._signed_out_result(step)
             return self.result(step, FAILED, "Still on the address step after 'Continue to delivery options'.",
-                               store_words=self._stop_words() or self._words(200))
+                               store_words=self._alert_words() or self._stop_words() or self._words(200))
         if self._checkout_step() not in ("DELIVERY", "PAYMENT"):
+            words = [w for w in (self._alert_words(), " | ".join(self._field_errors())) if w]
             return self.result(step, STORE_REFUSED, "Samsung did not accept the address.",
-                               store_words=" | ".join(self._field_errors()))
+                               store_words=" | ".join(dict.fromkeys(words)))
         words = self._stop_words()
         if words:
             return self.result(step, FAILED, "Samsung asked for an OTP / CAPTCHA: stopped.", store_words=words)
@@ -1245,9 +1348,13 @@ class SamsungAdapter(BrandAdapter):
             if self._press_text("Continue to payment") is None:
                 return self.result(step, PAGE_CHANGED, "'Continue to payment' not found on Delivery Options.",
                                    delivery_options=options)
-            if not self._wait(lambda: self._checkout_step() == "PAYMENT"):
+            reached = self._wait(lambda: self._checkout_step() == "PAYMENT" or self._signed_out_now())
+            if self._checkout_step() != "PAYMENT" and self._signed_out_now():
+                return self._signed_out_result(step)        # never continued as a guest here
+            if not reached:
                 return self.result(step, FAILED, "Still on Delivery Options after 'Continue to payment'.",
-                                   store_words=self._stop_words() or self._words(200), delivery_options=options)
+                                   store_words=self._alert_words() or self._stop_words() or self._words(200),
+                                   delivery_options=options)
         # the step summaries are drawn a moment after the payment step opens (23 Dec: read empty at once)
         summary = self._wait(lambda: self._js(r"""const t=(document.body.innerText||'').replace(/\s+/g,' ');
               const m=t.match(/1\.\s*Contact Details\s*(.*?)\s*2\.\s*Delivery Options/i);
@@ -1736,8 +1843,41 @@ class SamsungAdapter(BrandAdapter):
         self.order_code = self.checkout_code() or self.order_code
         self.log(f"[{self.name}] place_order: pressing 'Place Order' (UPI, Scan QR and Pay) - approved by the owner",
                  "WARNING")
-        self._js("arguments[0].scrollIntoView({block:'center'}); arguments[0].click()", btn)   # the one final press
+        self.place_order_pressed = False
+        try:
+            self._js("arguments[0].scrollIntoView({block:'center'}); arguments[0].click()", btn)   # the one final press
+        finally:
+            self.place_order_pressed = True   # from here on the order may exist on Samsung (IN..., awaiting payment)
+        # 27 Dec 2026 (edge-case review R3 P0-4, fix FA-5): everything after the press runs inside a safety net. A lost
+        # pop-up window or a redrawn QR used to escape as NoSuchWindow / StaleElement, which the run reported as
+        # "Nothing was ordered" (and dropped the browser) although Samsung had created the order.
+        try:
+            return self._after_place_order(step, before_url, before_handles, total)
+        except Exception as exc:  # noqa: BLE001
+            if type(exc).__name__ == "AutomationCancelled":
+                raise
+            try:
+                handles = list(self.d.window_handles)
+                if handles and self.d.current_window_handle not in handles:
+                    self.d.switch_to.window(before_handles[0] if before_handles and before_handles[0] in handles
+                                            else handles[0])
+            except Exception:  # noqa: BLE001
+                try:
+                    handles = list(self.d.window_handles)
+                    if handles:
+                        self.d.switch_to.window(handles[0])
+                except Exception:  # noqa: BLE001
+                    pass
+            order_id = self.order_code or ""
+            return self.result(step, FAILED, "'Place Order' WAS pressed, then reading Samsung's page failed "
+                               f"({type(exc).__name__}): the order may exist unpaid on Samsung"
+                               + (f" ({order_id})" if order_id else "") + ". Check the live view / Samsung's orders; "
+                               "nothing else was pressed.", order_id=order_id, order_id_source="checkout code" if order_id
+                               else "", amount=str(total or "").replace(" ", ""), qr_data_url="", url_before=before_url,
+                               error=type(exc).__name__)
 
+    def _after_place_order(self, step: str, before_url: str, before_handles: List[str], total: str) -> StepResult:
+        """place_order_upi_qr after its one press: wait for the QR, read amount / timer / order number."""
         def qr_now():
             new = [h for h in self.d.window_handles if h not in before_handles]
             if new:

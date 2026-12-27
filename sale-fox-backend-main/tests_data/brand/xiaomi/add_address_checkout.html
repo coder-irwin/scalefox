@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout</title>
+<!-- SYNTHETIC test page (27 Dec 2026, Phase B): Mi's checkout with ONE saved address that is not the order's, the
+     'Add new address' card and its modal form (structure as seen signed in on 23 Dec 2026: .user-address__edit-modal
+     role=dialog, form.address-form .mi-form-item with label.mi-form-item__label, .mi-form-item__explain errors hidden by
+     mi-form-item__explain-hide, the PIN combobox suggestion list #zipcode-listbox, the modal's confirm 'Save'). Only the
+     structure brand_checkout.xiaomi reads; all values and every message are made up. The script is a REPLICA. -->
+<style>.mi-form-item__explain-hide{display:none}</style>
+</head><body>
+<main class="site-checkout">
+ <section class="checkout-address checkout-module">
+  <h3 class="checkout-head__title">Delivery address</h3>
+  <div class="show-address-content" role="list">
+   <div class="user-address__card user-address__card--checkout user-address__card--selected" role="listitem">
+    <div class="user-address__card-title" role="radio" tabindex="0" aria-checked="true">Other Person</div>
+    <div class="user-address__card-tel-wrapper"><span class="user-address__card-area">+91</span> <span class="user-address__card-tel">900****099</span></div>
+    <div class="user-address__card-content--wrapper">House 9, Other Lane, Otherpur 110075 OTHERPUR DELHI</div>
+   </div>
+   <div class="user-address__card--add user-address__add--checkout" aria-haspopup="dialog" aria-label="Add new address" tabindex="0" aria-disabled="false"><span>Add new address</span></div>
+  </div>
+ </section>
+ <section class="checkout-module checkout-invoice">
+  <h3 class="checkout-head__title">Billing address / GSTIN</h3>
+  <div class="invoice-choose"><i class="checkbox__icon" role="checkbox" aria-checked="false" aria-labelledby="invoice-text" tabindex="0">[ ]</i>
+   <span id="invoice-text">Use GSTIN for this order (optional)</span></div>
+ </section>
+ <section class="checkout-delivery checkout-module">
+  <h3 class="checkout-head__title">Delivery method</h3>
+  <section class="checkout-delivery-item"><div class="item-title">Standard Delivery</div>
+   <span class="item-date">Estimated delivery 2 Jan 2027</span> <span class="item-price">Free</span></section>
+ </section>
+ <section class="checkout-product-overview checkout-product-overview--main">
+  <ul class="product-params"><li class="product-params__name"><span class="product-params__name-text">Test Phone X Alpha Blue 6 GB + 128 GB</span></li>
+   <li class="product-params__count">Quantity: 1</li><li class="product-params__dealer">Sold by: Test Seller</li></ul>
+ </section>
+ <section class="checkout-pay checkout-module">
+  <h3 class="checkout-head__title">Payment method</h3>
+  <div class="mi-radio__group" role="radiogroup">
+   <div class="checkout-pay__item checkout-pay__item--active">
+    <div class="pay-item">
+     <input id="hybridpay" class="radio__input" type="radio" name="radio-type" value="hybridpay" style="display:none">
+     <aside class="pay-item__left"><i class="radio__icon" role="radio" tabindex="0" aria-disabled="false" aria-checked="true">(o)</i></aside>
+     <article class="pay-item__right"><div class="pay-item__title">Online payment</div><div class="pay-item__tips"></div></article>
+    </div>
+    <div class="juspay-prompt-content"><div class="juspay-prompt-content__title">Select for following options:</div>
+     <ul class="juspay-prompt-content__list">
+      <li class="juspay-prompt-content__list-item">Credit or Debit card</li>
+      <li class="juspay-prompt-content__list-item">UPI</li>
+      <li class="juspay-prompt-content__list-item">Net Banking</li>
+      <li class="juspay-prompt-content__list-item">EMI / BNPL</li>
+      <li class="juspay-prompt-content__list-item">Wallet</li>
+     </ul></div>
+   </div>
+   <div class="mi-radio__item">
+    <input class="radio__input" type="radio" name="radio-type" value="cod" style="display:none">
+    <div class="checkout-pay__item pay-item"><i class="radio__icon" role="radio" tabindex="-1" aria-disabled="false" aria-checked="false">( )</i>
+     <article class="pay-item__right"><div class="pay-item__title">Cash On Delivery</div><div class="pay-item__tips">Pay in cash on delivery.</div></article></div>
+   </div>
+  </div>
+ </section>
+</main>
+<aside class="order-summary">
+ <h2 class="order-summary__title">Order summary</h2>
+ <section class="price-summary">
+  <div class="price-summary__total"><h3>Total</h3><strong>₹14,399</strong></div>
+  <ul class="price-summary__list">
+   <li class="price-summary__item"><span>Subtotal</span> <strong class="price-summary__item-fee">₹14,499</strong></li>
+   <li class="price-summary__item price-summary__points"><span>Points</span> <strong class="price-summary__item-fee">- ₹100</strong></li>
+   <li class="price-summary__item price-summary__shipment"><span>Shipping fee</span> <strong class="price-summary__item-fee">Free</strong></li>
+  </ul>
+ </section>
+ <button class="checkout-footer__submit--pc checkout-footer">Pay now</button>
+ <div class="checkout-footer--terms"><p class="checkout-terms__item">By placing an order, you agree to the Terms of Use.</p></div>
+</aside>
+<div class="mi-modal mi-modal--bottom"><div class="mi-modal__overlay" style="display:none">
+ <div class="mi-modal__content user-address__edit-modal" tabindex="-1" role="dialog" aria-modal="true">
+  <header class="mi-modal__header"><h1 class="mi-modal__title">Create your address</h1><button aria-label="close" class="mi-btn mi-modal__close">x</button></header>
+  <main class="mi-modal__main"><form class="mi-form address-form" onsubmit="return false">
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-name">Name<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="text" maxlength="30" aria-labelledby="lab-name" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: 2-30 letters</div></div></div>
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-tel">Phone number<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="tel" maxlength="10" aria-labelledby="lab-tel" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: enter a 10-digit number</div></div></div>
+    <div class="with-auto-complete-wrapper">
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-pin">Pin-code<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input role="combobox" aria-controls="zipcode-listbox" type="text" maxlength="6" aria-labelledby="lab-pin" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: 6 digits</div></div></div>
+     <ul id="zipcode-listbox" role="listbox" style="display:none"></ul></div>
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-addr">Address<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="text" maxlength="150" placeholder="House number and street name" aria-labelledby="lab-addr" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: 2-150 characters</div></div></div>
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-land">Landmark<span aria-hidden="true"> </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="text" maxlength="60" aria-labelledby="lab-land" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: 2-60 characters</div></div></div>
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-city">Town/City<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="text" maxlength="60" aria-labelledby="lab-city" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: enter the town</div></div></div>
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-state">State<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="text" disabled aria-labelledby="lab-state" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: not empty</div></div></div>
+    <div class="mi-form-item address-form__item mi-form-column"><label class="mi-form-item__label" id="lab-mail">Email Address<span aria-hidden="true"> * </span></label>
+     <div class="mi-form-item__right"><div class="mi-form-item__input"><div class="mi-form-input"><input type="email" maxlength="50" aria-labelledby="lab-mail" value=""></div></div>
+     <div aria-live="assertive" class="mi-form-item__explain mi-form-item__explain-hide" aria-hidden="true" role="alert">Test store: enter an email</div></div></div>
+  </form></main>
+  <footer class="mi-modal__footer"><div class="mi-modal__action"><button class="mi-btn mi-btn--primary mi-modal__button mi-modal__button--confirm" type="button">Save</button></div></footer>
+ </div></div></div>
+<script>
+// REPLICA (made-up behaviour, offline tests only). sessionStorage switches: 'book_full' (Save answered by a toast),
+// 'new_selected' (the new card becomes the selected one). Records: 'modal_opened', 'saved', 'pin_picked', 'closed'.
+(function () {
+  const ss = sessionStorage, count = k => ss.setItem(k, String(+(ss.getItem(k) || 0) + 1));
+  const PINS = {'110001': ['TESTPUR', 'DELHI'], '400001': ['MUMBAI', 'MAHARASHTRA']};
+  const overlay = document.querySelector('.mi-modal__overlay');
+  const inp = k => document.querySelector('input[aria-labelledby="lab-' + k + '"]');
+  const explain = (k, show) => { const e = inp(k).closest('.mi-form-item').querySelector('.mi-form-item__explain');
+    e.className = 'mi-form-item__explain' + (show ? '' : ' mi-form-item__explain-hide'); };
+  const list = document.getElementById('zipcode-listbox');
+  // a saved card's radio selects that card (as checkout_signed_in.html's test shim does)
+  document.addEventListener('click', ev => {
+    const a = ev.target.closest('section.checkout-address .user-address__card--checkout [role=radio]');
+    if (!a) return;
+    document.querySelectorAll('section.checkout-address .user-address__card--checkout').forEach(c => {
+      c.classList.remove('user-address__card--selected'); c.querySelector('[role=radio]').setAttribute('aria-checked', 'false'); });
+    a.closest('.user-address__card--checkout').classList.add('user-address__card--selected'); a.setAttribute('aria-checked', 'true');
+  }, true);
+  document.querySelector('.user-address__card--add').addEventListener('click', () => { count('modal_opened');
+    overlay.style.display = ''; document.querySelectorAll('.address-form input').forEach(i => { i.value = ''; }); });
+  document.querySelector('.mi-modal__close').addEventListener('click', () => { count('closed'); overlay.style.display = 'none'; });
+  inp('pin').addEventListener('input', () => {
+    const p = inp('pin').value.trim(); list.innerHTML = ''; list.style.display = 'none';
+    if (p.length < 6) return;
+    if (!PINS[p]) { explain('pin', true); return; }
+    explain('pin', false);
+    const o = document.createElement('li'); o.setAttribute('role', 'option'); o.textContent = p + ' - ' + PINS[p][0];
+    o.addEventListener('click', () => { count('pin_picked'); inp('city').value = PINS[p][0]; inp('state').value = PINS[p][1];
+      list.style.display = 'none'; });
+    list.appendChild(o); list.style.display = '';
+  });
+  document.querySelector('.mi-modal__button--confirm').addEventListener('click', () => {
+    const bad = {name: !(inp('name').value.trim().length >= 2), tel: !/^[6-9]\d{9}$/.test(inp('tel').value),
+                 addr: inp('addr').value.trim().length < 2, city: !inp('city').value.trim(), state: !inp('state').value,
+                 mail: !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(inp('mail').value)};
+    let any = false;
+    for (const k of Object.keys(bad)) { explain(k, bad[k]); any = any || bad[k]; }
+    if (any) return;
+    if (ss.getItem('book_full')) { const t = document.createElement('div'); t.className = 'mi-toast';
+      t.textContent = 'Test store: an account keeps at most 10 addresses'; document.body.appendChild(t); return; }
+    count('saved');
+    const c = document.querySelector('section.checkout-address .user-address__card--checkout');
+    const n = c.cloneNode(true);
+    n.classList.remove('user-address__card--selected');
+    n.querySelector('[role=radio]').setAttribute('aria-checked', 'false');
+    n.querySelector('.user-address__card-title').textContent = inp('name').value.trim();
+    n.querySelector('.user-address__card-tel').textContent = inp('tel').value.slice(0, 3) + '****' + inp('tel').value.slice(-3);
+    n.querySelector('.user-address__card-content--wrapper').textContent = inp('addr').value.trim() + ' ' + inp('pin').value
+      + ' ' + inp('city').value + ' ' + inp('state').value;
+    c.parentElement.insertBefore(n, document.querySelector('.user-address__card--add'));
+    if (ss.getItem('new_selected')) n.querySelector('[role=radio]').click();
+    overlay.style.display = 'none';
+  });
+})();
+</script>
+</body></html>

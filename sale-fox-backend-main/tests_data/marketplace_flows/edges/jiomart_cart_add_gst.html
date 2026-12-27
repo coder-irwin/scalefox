@@ -1,0 +1,44 @@
+<!doctype html><meta charset=utf-8><title>JioMart cart (SYNTHETIC replica)</title>
+<!-- H4 27 Dec 2026: JioMart cart where the chosen address is NOT saved on the account: header 'Home' -> 'Select delivery
+     location' -> 'Add new address' -> map search -> suggestion -> 'Add More Details' -> form (towerNumber, area,
+     landmark, receiverName, phNumber) -> 'Save Address'; then the cart is opened again (the app reloads it) and the GST
+     step runs: 'Add GSTIN' -> 'gstIn' -> Confirm -> GST Details Confirm -> 'GST invoice is enabled for this order'.
+     The saved address survives the reload (sessionStorage), as it does on the store. All values are made up. -->
+<body style="margin:0;font-family:sans-serif">
+<header style="height:60px"><div id=hdr onclick="openPanel()"><div><div id=lbl>Home</div><div id=cur></div></div></div></header>
+<div style="height:100px"></div><h2>Cart</h2><div>Galaxy Example 5G</div><div>To pay &#8377;9,999</div>
+<div id=gst><div>Get GST Invoice</div><span id=addgst style="display:inline-block;width:100px;height:20px" onclick="gstOpen()">Add GSTIN</span></div>
+<div id=panel style="display:none"></div>
+<script>
+const OLD = '118 B, Demo Chowk Temple Road, GREATER_NOIDA, UTTAR PRADESH, India, 201306';
+const cur = () => sessionStorage.getItem('addr') || OLD;
+document.getElementById('cur').innerText = cur();
+if (sessionStorage.getItem('gst')) gstDone(sessionStorage.getItem('gst'));
+const P = document.getElementById('panel');
+function openPanel() { P.style.display = 'block';
+  P.innerHTML = '<h3>Select delivery location</h3><div style="height:30px" onclick="search()">Add new address</div><h4>Saved addresses</h4>' +
+    '<div class=row><div>You’re here</div><div onclick="P.style.display=\'none\'"><div>Home</div><div>' + OLD + '</div></div></div>'; }
+function search() { P.innerHTML = '<h3>Add new address</h3><input placeholder="Search for area, street name..." style="width:300px;height:30px" oninput="sugg(this.value)">' +
+  '<div style="height:80px">Search results</div><div id=sug></div>'; }
+function sugg(v) { document.getElementById('sug').innerHTML = /samplepur/i.test(v) ?
+  '<div style="height:30px" onclick="pin()">Samplepur Road, Testapuri, New Delhi, Delhi</div>' : ''; }
+function pin() { P.innerHTML = '<div style="height:200px">map</div><div>Samplepur Road, Testapuri, New Delhi, Delhi 110001</div>' +
+  '<div style="height:30px;width:200px" onclick="more()">Add More Details</div>'; }
+function more() { P.innerHTML = '<h3>Confirm Location</h3><div style="height:200px"></div>' +
+  ['towerNumber', 'area', 'landmark', 'receiverName', 'phNumber'].map(n => '<input name=' + n + ' style="width:260px;height:28px"><br>').join('') +
+  '<div style="height:30px;width:100px">Home</div><div style="height:30px;width:100px">Work</div>' +
+  '<div style="height:30px;width:200px" onclick="saveAddr()">Save Address</div>'; }
+function saveAddr() { const f = n => document.querySelector('[name=' + n + ']').value;
+  window.saved = {house: f('towerNumber'), area: f('area'), landmark: f('landmark'), name: f('receiverName'), mobile: f('phNumber')};
+  sessionStorage.setItem('saved', JSON.stringify(window.saved));
+  sessionStorage.setItem('addr', [f('towerNumber'), f('area'), f('landmark'), 'New Delhi, Delhi, India', '110001'].filter(Boolean).join(', '));
+  document.getElementById('cur').innerText = cur(); P.style.display = 'none'; P.innerHTML = ''; }
+function gstOpen() { P.style.display = 'block'; P.innerHTML = '<h3>Add GST Details</h3><input name=gstIn maxlength=15 style="width:260px;height:28px">' +
+  '<button onclick="gstRead()">Confirm</button>'; }
+function gstRead() { const g = document.querySelector('[name=gstIn]').value; sessionStorage.setItem('pending', g);
+  P.innerHTML = '<h3>GST Details</h3><div>' + g + '</div><div>EXAMPLE TRADENET PRIVATE LIMITED</div><div>Active</div>' +
+    '<button onclick="gstOk()">Confirm</button>'; }
+function gstOk() { const g = sessionStorage.getItem('pending'); sessionStorage.setItem('gst', g); P.style.display = 'none'; P.innerHTML = ''; gstDone(g); }
+function gstDone(g) { document.getElementById('gst').innerHTML = '<div>Get GST Invoice</div><input type=checkbox checked><div>' + g +
+  '</div><div>EXAMPLE TRADENET PRIVATE LIMITED</div><div>GST invoice is enabled for this order</div>'; }
+</script></body>

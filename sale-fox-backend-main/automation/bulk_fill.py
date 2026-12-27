@@ -249,6 +249,27 @@ def _all_word(batch: Dict[str, Any]) -> str:
     return "done"
 
 
+# 27 Dec 2026 (Phase B): vivo / OPPO / Mi create the order before payment. A unit whose payment failed after that left an
+# unpaid order on the store account: the SAME profile is never tried again (fewer units / the next card would place a
+# second order there); the run notes it and goes to the next profile.
+UNPAID_LEFT = re.compile(r"unpaid order left on|an unpaid order may exist| exists unpaid|order may exist unpaid", re.I)
+
+
+def _unpaid_note(engine, result: Dict[str, Any], detail: str, index: int, profile: int) -> str:
+    """'' unless this unit left an unpaid order on the store; else the run-log line for it."""
+    got = result.get("unpaid_store_order") if isinstance(result, dict) else None
+    if not isinstance(got, dict) and not UNPAID_LEFT.search(detail or ""):
+        return ""
+    store = (got or {}).get("store") or str(getattr(engine, "brand", "") or "the store")
+    oid = (got or {}).get("order_id") or ""
+    if not isinstance(got, dict) and "may exist" in (detail or "").lower():
+        # (27 Dec 2026) not known for sure: e.g. a marketplace QR / bank wait that expired after the final press
+        return (f"order {index}: profile {profile}: an unpaid order may exist on {store} (check its My Orders). This "
+                "profile is not tried again; next profile.")
+    return (f"order {index}: profile {profile}: unpaid order left on {store}{' (' + oid + ')' if oid else ''}; it closes "
+            "by itself. This profile is not tried again; next profile.")
+
+
 def _with_card(batch: Dict[str, Any], req: Dict[str, Any]) -> Dict[str, Any]:
     """The order request with the batch's current card (after a bank refusal moved it to the next card)."""
     over = batch.get("_card_override") or {}
@@ -369,6 +390,18 @@ def _fill(engine, brand_key, batch, profiles, total_units, start_quantity, make_
             if state == "REQUIRES_REVIEW" or stop.is_set():
                 batch["fill"]["remaining"] = remaining
                 return batch  # run_batch already set the status and message
+            # 27 Dec 2026 (review R4-F1): an unpaid order left on the store ends THIS profile first, before any card
+            # decision (run_batch already recorded a refused card and set the next one; asking again here would mark
+            # the NEW card as refused too)
+            unpaid = _unpaid_note(engine, result, detail, index, profile)
+            if unpaid:
+                note(unpaid)
+                if batch.get("_card_stop"):
+                    batch["fill"]["remaining"] = remaining
+                    batch.update(status="failed", message=f"{batch['_card_stop']} ({_done_text(batch, total_units, remaining)}.)")
+                    return batch
+                batch["status"] = "running"
+                break
             card = _card_decision(engine, batch, req, state, detail)
             if card == "stop":
                 batch["fill"]["remaining"] = remaining
@@ -577,6 +610,13 @@ def _fill_probe(engine, brand_key, batch, profiles, total_units, make_req, run_b
                     batch["fill"]["remaining"] = remaining
                     return batch  # run_batch set the status: a person must check the store
                 if stop.is_set():
+                    break
+                unpaid = _unpaid_note(engine, result, detail, index, profile)  # (R4-F1: before any card decision)
+                if unpaid:
+                    note(unpaid)
+                    if batch.get("_card_stop"):
+                        return end("failed", f"{batch['_card_stop']} ({_done_text(batch, total_units, remaining)}.)")
+                    batch["status"] = "running"
                     break
                 card = _card_decision(engine, batch, req, state, detail)
                 if card == "stop":
