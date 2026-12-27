@@ -187,11 +187,19 @@ class RedactHomeNamesLabels(unittest.TestCase):
         for kept in ("/Users/Shared/Scalefox", "https://example.com/Users/abc", "~/ScalefoxData"):
             self.assertEqual(R(kept), kept)
 
+    @unittest.skipIf(os.name == "nt", "POSIX home lookup (pwd); Windows variant below")
     def test_real_home_is_hidden_even_when_HOME_points_elsewhere(self):
+        # SMOKE module: the updater self-test runs this on Windows too, so `pwd` is imported only on POSIX
         import pwd
         real = pwd.getpwuid(os.getuid()).pw_dir
         with patch.dict(os.environ, {"HOME": "/tmp/fakehome"}):
             self.assertEqual(R(f"{real}/ScalefoxData"), "~/ScalefoxData")
+
+    @unittest.skipUnless(os.name == "nt", "Windows home lookup (USERPROFILE)")
+    def test_windows_profile_is_hidden_even_when_HOME_points_elsewhere(self):
+        real = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+        with patch.dict(os.environ, {"HOME": r"C:\fakehome"}):
+            self.assertEqual(R(real + r"\AppData\Local\ScalefoxData"), r"~\AppData\Local\ScalefoxData")
 
     def test_paths_are_not_redacted_as_secrets(self):
         self.assertEqual(R("automation/analysis/public_release/s15/ScalefoxData"),
