@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import math
+import mimetypes
 import os
 import re
 import sys
@@ -22,6 +23,21 @@ import security
 
 from scraper_registry import SCRAPERS, STATUS_TEXT, classify_error, result_status, run_scraper
 
+
+# 27 Dec 2026 (Windows audit P0-3): Flask/werkzeug take the Content-Type from `mimetypes`, which on Windows reads the
+# registry. Software that sets HKCR\.js "Content Type" to text/plain made the dashboard blank (browsers refuse a
+# <script type="module"> served as text/plain). The types the dashboard needs are fixed here, at import, on every OS.
+WEB_MIME_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
+                  ".svg": "image/svg+xml", ".json": "application/json"}
+
+
+def register_web_mimetypes() -> None:
+    mimetypes.init()  # read the system tables (Windows registry) first, so the lines below win over them
+    for ext, mime in WEB_MIME_TYPES.items():
+        mimetypes.add_type(mime, ext)
+
+
+register_web_mimetypes()
 
 ROOT_DIR = Path(__file__).resolve().parent
 # 16 Dec 2026 (bug #13): the folder is 'sale-fox-frontend-main' here and 'sale-fox-frontend' in older copies

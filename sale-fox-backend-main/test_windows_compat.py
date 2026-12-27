@@ -200,6 +200,41 @@ class WindowsProfileOwnerTests(unittest.TestCase):
         with WIN, mock.patch.object(chrome_session.subprocess, "run", return_value=SimpleNamespace(stdout="garbage")):
             self.assertEqual(chrome_session._win_processes(), [])
 
+    def test_process_list_survives_a_bom_and_asks_for_utf8_without_one(self):
+        """Windows audit P0-4: [Text.Encoding]::UTF8 writes a BOM; a leading U+FEFF used to make every lookup []."""
+        self.assertIn("UTF8Encoding $false", chrome_session._WIN_PS_SCRIPT)
+        self.assertNotIn("[System.Text.Encoding]::UTF8", chrome_session._WIN_PS_SCRIPT)
+        out = '﻿[{"ProcessId":612,"ParentProcessId":500,"Name":"chrome.exe","CommandLine":"chrome.exe --x"}]\r\n'
+        with WIN, mock.patch.object(chrome_session.subprocess, "run",
+                                    return_value=SimpleNamespace(stdout=out, returncode=0, stderr="")):
+            rows = chrome_session._win_processes()
+        self.assertEqual(rows, [{"pid": 612, "ppid": 500, "name": "chrome.exe", "cmd": "chrome.exe --x"}])
+
+    def test_process_list_failures_are_logged_not_silent(self):
+        cases = [
+            SimpleNamespace(stdout="", returncode=1, stderr="running scripts is disabled on this system"),
+            SimpleNamespace(stdout="Get-CimInstance : Access denied", returncode=0, stderr=""),
+        ]
+        for res in cases:
+            with self.subTest(res=res), WIN, mock.patch.object(chrome_session, "_win_ps_failures", 0), \
+                    mock.patch.object(chrome_session.subprocess, "run", return_value=res), \
+                    self.assertLogs(chrome_session._log, "WARNING") as logs:
+                self.assertEqual(chrome_session._win_processes(), [])
+            self.assertIn("PowerShell", logs.output[0])
+        with WIN, mock.patch.object(chrome_session, "_win_ps_failures", 0), \
+                mock.patch.object(chrome_session.subprocess, "run", side_effect=OSError("powershell.exe missing")), \
+                self.assertLogs(chrome_session._log, "DEBUG") as logs:
+            chrome_session._win_processes()
+            chrome_session._win_processes()  # the second failure does not flood the log
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING", "DEBUG"])
+        # no Chrome running: empty output with exit code 0 is a normal answer, nothing is logged
+        with WIN, mock.patch.object(chrome_session, "_win_ps_failures", 0), \
+                mock.patch.object(chrome_session.subprocess, "run",
+                                  return_value=SimpleNamespace(stdout="", returncode=0, stderr="")), \
+                mock.patch.object(chrome_session._log, "log") as log:
+            self.assertEqual(chrome_session._win_processes(), [])
+        log.assert_not_called()
+
     def test_ps_and_running_on_windows(self):
         with WIN, mock.patch.object(chrome_session.subprocess, "run", side_effect=AssertionError("no ps on Windows")), \
                 mock.patch.object(chrome_session.os, "kill", side_effect=_no_os_kill), \
@@ -474,6 +509,35 @@ class DetachedLaunchTests(unittest.TestCase):
         self.assertEqual(kwargs["creationflags"], oscompat.DETACHED_PROCESS | oscompat.CREATE_NEW_PROCESS_GROUP)
         ua_arg = [a for a in popen.call_args.args[0] if a.startswith("--user-agent=")][0]
         self.assertIn("Windows NT 10.0", ua_arg)
+
+
+class DashboardMimeTypeTests(unittest.TestCase):
+    """Windows audit P0-3: a registry .js -> text/plain must not blank the dashboard (module scripts need JS types)."""
+
+    def test_registry_text_plain_is_overridden_for_the_dashboard_assets(self):
+        import mimetypes
+        import app as appmod
+        dist = Path(tempfile.mkdtemp(prefix="salefox_dist_"))
+        self.addCleanup(shutil.rmtree, dist, True)
+        (dist / "assets").mkdir()
+        (dist / "index.html").write_text('<script type="module" src="/assets/index.js"></script>', encoding="utf-8")
+        for name in ("index.js", "chunk.mjs", "index.css", "logo.svg", "manifest.json"):
+            (dist / "assets" / name).write_text("x", encoding="utf-8")
+        # what a bad registry gives (mimetypes.init reads HKCR on Windows); register_web_mimetypes runs at import
+        for ext in appmod.WEB_MIME_TYPES:
+            mimetypes.add_type("text/plain", ext)
+        self.addCleanup(appmod.register_web_mimetypes)
+        appmod.register_web_mimetypes()
+        client = tests_support.use_authed_client(appmod.app).test_client()
+        want = {"index.js": "text/javascript", "chunk.mjs": "text/javascript", "index.css": "text/css",
+                "logo.svg": "image/svg+xml", "manifest.json": "application/json"}
+        with mock.patch.object(appmod, "DIST_DIR", dist):
+            for name, mime in want.items():
+                with self.subTest(name=name):
+                    resp = client.get(f"/assets/{name}")
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertEqual(resp.mimetype, mime)
+                    resp.close()
 
 
 class NoConsoleWindowTests(unittest.TestCase):

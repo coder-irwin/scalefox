@@ -16,6 +16,7 @@ current session") until someone closed it by hand.
 from __future__ import annotations
 
 import json
+import logging
 import ntpath
 import os
 import re
@@ -28,6 +29,8 @@ import urllib.request
 import zlib
 from pathlib import Path
 from typing import List, Optional
+
+_log = logging.getLogger(__name__)
 
 try:
     import oscompat
@@ -279,21 +282,43 @@ def _running(pid: int) -> bool:
 
 
 # ---- Windows (27 Dec 2026, step 8): no SingletonLock symlink (Chrome keeps a plain 'lockfile'), no ps, no SIGTERM.
+# 27 Dec 2026 (Windows audit P0-4): UTF8Encoding($false) = UTF-8 WITHOUT a BOM preamble ([Text.Encoding]::UTF8 carries
+# one, and a leading U+FEFF made json.loads fail, so every lookup silently said "no Chrome of ours").
 _WIN_PS_SCRIPT = (
-    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
     "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='chromedriver.exe'\" | "
     "Select-Object ProcessId, ParentProcessId, Name, CommandLine | ConvertTo-Json -Compress")
+_win_ps_failures = 0  # the first failure is logged as a warning, later ones only at debug level (no log flood)
+
+
+def _win_ps_failed(why: str) -> List[dict]:
+    global _win_ps_failures
+    _win_ps_failures += 1
+    level = logging.WARNING if _win_ps_failures == 1 else logging.DEBUG
+    _log.log(level, "Windows process list (PowerShell Get-CimInstance) failed: %s - Chrome windows of this app "
+                    "cannot be recognised, so re-attaching to an open profile is not possible", why[:300])
+    return []
 
 
 def _win_processes() -> List[dict]:
-    """[{'pid', 'ppid', 'name', 'cmd'}] for every chrome.exe / chromedriver.exe of this machine ([] when unknown)."""
+    """[{'pid', 'ppid', 'name', 'cmd'}] for every chrome.exe / chromedriver.exe of this machine ([] when unknown).
+
+    Empty output with exit code 0 means no such process. A failed PowerShell (blocked by policy, missing, timed out,
+    non-JSON output) is logged (once as a warning) instead of being swallowed silently."""
     try:
-        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                               "-Command", _WIN_PS_SCRIPT], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=30, **oscompat.no_window_kwargs()).stdout.strip()
+                             errors="replace", timeout=30, **oscompat.no_window_kwargs())
+    except Exception as exc:  # noqa: BLE001
+        return _win_ps_failed(f"{type(exc).__name__}: {exc}")
+    out = (res.stdout or "").lstrip("\ufeff").strip()  # a BOM can still come from a profile / host override
+    code = getattr(res, "returncode", 0)
+    if code not in (0, None) and not out:
+        return _win_ps_failed(f"exit code {code}: {(getattr(res, 'stderr', '') or '').strip()}")
+    try:
         data = json.loads(out) if out else []
-    except Exception:  # noqa: BLE001
-        return []
+    except ValueError:
+        return _win_ps_failed(f"output is not JSON: {out[:120]!r}")
     if isinstance(data, dict):  # ConvertTo-Json gives a bare object for a single process
         data = [data]
     rows = []
