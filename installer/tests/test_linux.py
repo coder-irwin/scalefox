@@ -357,7 +357,7 @@ class LinuxInstallerTests(unittest.TestCase):
         inst = self.inst()
         inst.create_shortcut()
         link = Path(self.env["SCALEFOX_APPLICATIONS_DIR"]) / "scalefox.desktop"
-        self.assertEqual(inst.state["shortcut"], str(link))
+        self.assertEqual(Path(inst.state["shortcut"]), link)  # same file; separators differ when run on Windows
         self.assertEqual(desktop_entry(link.read_text())["Exec"], f"xdg-open http://127.0.0.1:{self.port}/")
         with mock.patch.object(I, "find_chrome", return_value=None):
             inst.check_chrome()
@@ -448,7 +448,8 @@ class LinuxKeepAwakeTests(unittest.TestCase):
         (self.root / "AC" / "online").write_text("1\n")
         self.assertTrue(L.on_ac_power_linux(root))
         (self.root / "AC" / "online").write_text("0\n")
-        self.supply("ucsi-source-psy-USBC000:001", type="USB", online="1")
+        # real Linux name has a ":" (not allowed in a Windows folder name when this suite runs on Windows CI)
+        self.supply("ucsi-source-psy-USBC000" + ("-001" if os.name == "nt" else ":001"), type="USB", online="1")
         self.assertTrue(L.on_ac_power_linux(root), "USB-C charger")
         self.assertTrue(L.on_ac_power_linux(str(self.root / "missing")))
 
