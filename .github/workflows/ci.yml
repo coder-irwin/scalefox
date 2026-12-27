@@ -292,9 +292,11 @@ jobs:
       - name: Backend smoke tests
         run: python "$RUN_TESTS" backend --smoke -v
       - name: Installer tests (installer/tests)
-        run: python "$RUN_TESTS" dir installer/tests ${{ inputs.release && '--required' || '' }}
+        # --timeout: a hung test prints every thread's stack and fails (macOS, run 52064406830: 40 min, no output)
+        run: python "$RUN_TESTS" dir installer/tests -v --timeout 900 ${{ inputs.release && '--required' || '' }}
       - name: Updater tests (updater/tests)
-        run: python "$RUN_TESTS" dir updater/tests ${{ inputs.release && '--required' || '' }}
+        # --timeout: a hung test prints every thread's stack and fails (macOS, run 52064406830: 40 min, no output)
+        run: python "$RUN_TESTS" dir updater/tests -v --timeout 900 ${{ inputs.release && '--required' || '' }}
       - name: Upload test scratch on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

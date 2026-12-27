@@ -3,6 +3,7 @@
 
   python .github/workflows/support/run_tests.py backend [--shard 2/4] [--smoke]
   python .github/workflows/support/run_tests.py dir installer/tests [--required]
+  ... [-v] [--timeout SECONDS]   (a hung run prints every thread's stack, then stops with exit 1)
 
 backend   unittest modules test_*.py in sale-fox-backend-main/ (one process per call).
           --module NAME  only this module (repeatable)
@@ -45,6 +46,17 @@ def scratch_root() -> Path:
 
 
 IS_WINDOWS = os.name == "nt"
+# --timeout: unittest under faulthandler.dump_traceback_later, so a hung test prints the stack of every thread and the
+# run ends (exit 1) instead of silently using up the CI job (macOS installer tests, CI run 52064406830: 40 min, no output)
+TIMEOUT_WRAPPER = ("import faulthandler, runpy, sys; t = float(sys.argv[1]); sys.argv = ['python -m unittest', *sys.argv[2:]]; "
+                   "faulthandler.dump_traceback_later(t, exit=True); runpy.run_module('unittest', run_name='__main__', alter_sys=True)")
+
+
+def unittest_cmd(args_list: list, timeout) -> list:
+    """`python -m unittest <args>`, or the same under the faulthandler wrapper when a timeout (seconds) is given."""
+    if timeout:
+        return [sys.executable, "-c", TIMEOUT_WRAPPER, str(float(timeout)), *args_list]
+    return [sys.executable, "-m", "unittest", *args_list]
 WIN_PROFILE_FOLDERS = ("AppData/Local", "AppData/Local/Temp", "AppData/Roaming", "AppData/LocalLow", "Documents",
                        "Desktop", "Downloads")
 
@@ -139,7 +151,7 @@ def run_backend(args) -> int:
         return 0
     scratch = scratch_root()
     try:
-        cmd = [sys.executable, "-m", "unittest", *(["-v"] if args.verbose else []), *modules]
+        cmd = unittest_cmd([*(["-v"] if args.verbose else []), *modules], args.timeout)
         code = subprocess.call(cmd, cwd=BACKEND, env=isolated_env(scratch))
         keep_on_failure(scratch, code, "backend-" + (args.shard or "all").replace("/", "of"))
         return code
@@ -164,8 +176,8 @@ def run_dir(args) -> int:
         env = isolated_env(scratch)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH", "")]))
         # the folder's own convention first (updater/README.md: `python -m unittest discover -s tests`)
-        cmd = [sys.executable, "-m", "unittest", "discover", "-s", folder.name, "-p", "test_*.py",
-               *(["-v"] if args.verbose else [])]
+        cmd = unittest_cmd(["discover", "-s", folder.name, "-p", "test_*.py", *(["-v"] if args.verbose else [])],
+                           args.timeout)
         print("[run_tests] " + " ".join(cmd) + f"   (in {folder.parent})")
         code = subprocess.call(cmd, cwd=folder.parent, env=env)
         if code == 5:  # unittest: no tests ran -> maybe plain pytest functions
@@ -196,11 +208,13 @@ def main() -> int:
     b.add_argument("--module", action="append", help="run only this module (repeatable), e.g. test_frontend_e2e")
     b.add_argument("--list", action="store_true", help="print the selected modules and exit")
     b.add_argument("-v", "--verbose", action="store_true")
+    b.add_argument("--timeout", type=float, help="seconds; then print every thread's stack and stop (exit 1)")
     d = sub.add_parser("dir")
     d.add_argument("path")
     d.add_argument("--required", action="store_true")
     d.add_argument("--list", action="store_true")
     d.add_argument("-v", "--verbose", action="store_true")
+    d.add_argument("--timeout", type=float, help="seconds; then print every thread's stack and stop (exit 1)")
     args = p.parse_args()
     return run_backend(args) if args.what == "backend" else run_dir(args)
 
