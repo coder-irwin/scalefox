@@ -374,12 +374,21 @@ def seed(inst: Install) -> None:
     log(f"seeded {len(SENTINELS) + 1} sentinel files in {inst.data}")
 
 
+LOCKED = "<locked by the running app>"
+
+
 def snapshot(inst: Install) -> dict:
     files = {}
     for p in inst.data.rglob("*"):
         rel = p.relative_to(inst.data).as_posix()
         if p.is_file() and not rel.startswith(("logs/", "backups/")):
-            files[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+            try:
+                files[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+            except PermissionError:
+                # Windows: a file the RUNNING app holds a byte-range lock on (SQLite -shm/-wal, lock files) cannot be
+                # read (Errno 13); POSIX locks are advisory, so macOS reads it. Presence still counts; a protected
+                # file (sentinel / sentinel DB / api_token) that is unreadable fails assert_data_intact.
+                files[rel] = LOCKED
     return files
 
 
@@ -387,7 +396,7 @@ def assert_data_intact(inst: Install, before: dict) -> None:
     after = snapshot(inst)
     must_equal = [k for k in before if k in SENTINELS or k == "db/ci_sentinel.sqlite3" or k == "api_token"]
     missing = sorted(k for k in before if k not in after)
-    changed = sorted(k for k in must_equal if after.get(k) != before[k])
+    changed = sorted(k for k in must_equal if after.get(k) != before[k] or before[k] == LOCKED)
     if missing or changed:
         raise Fail(f"data NOT intact in {inst.data}: missing={missing} changed={changed}")
     with sqlite3.connect(inst.data / "db" / "ci_sentinel.sqlite3") as con:

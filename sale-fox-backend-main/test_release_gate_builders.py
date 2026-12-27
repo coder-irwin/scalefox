@@ -403,6 +403,47 @@ class GateLayoutTests(unittest.TestCase):
             self.assertEqual(inst.current(), "v1.0.1")
 
 
+class LockedFileSnapshotTests(unittest.TestCase):
+    """Release check run 52169130566 (Windows): every scenario failed with '[Errno 13] Permission denied' because the
+    gate hashed files the RUNNING app holds byte-range locks on (SQLite -shm). A locked app file counts as present;
+    an unreadable PROTECTED file (sentinel, sentinel DB, api_token) must still fail the data check."""
+
+    def _inst(self, gate):
+        root = Path(tempfile.mkdtemp(prefix="salefox_gate_lock_"))
+        self.addCleanup(shutil.rmtree, root, True)
+        inst = gate.Install(root, 7743, "lock")
+        (inst.data / "db").mkdir(parents=True)
+        (inst.data / "api_token").write_text("k", encoding="utf-8")
+        (inst.data / "db" / "app.sqlite3-shm").write_bytes(b"shm")
+        return inst
+
+    def _locked(self, gate, names):
+        from unittest import mock
+        real = gate.Path.read_bytes
+        def read_bytes(path):
+            if path.name in names:
+                raise PermissionError(13, "Permission denied")
+            return real(path)
+        return mock.patch.object(gate.Path, "read_bytes", read_bytes)
+
+    def test_app_locked_file_is_present_not_fatal(self):
+        gate, _ = _load_support()
+        inst = self._inst(gate)
+        with self._locked(gate, {"app.sqlite3-shm"}):
+            snap = gate.snapshot(inst)
+        self.assertEqual(snap["db/app.sqlite3-shm"], gate.LOCKED)
+        self.assertNotEqual(snap["api_token"], gate.LOCKED)
+
+    def test_unreadable_protected_file_fails_the_data_check(self):
+        gate, _ = _load_support()
+        inst = self._inst(gate)
+        with self._locked(gate, {"api_token"}):
+            before = gate.snapshot(inst)
+            with self.assertRaises(gate.Fail) as cm:
+                gate.assert_data_intact(inst, before)
+        self.assertIn("api_token", str(cm.exception))
+
+
 class ResourceMeasurementTests(unittest.TestCase):
     """windows_e2e report-only resource step: parsing and process selection (no process is started)."""
 
