@@ -207,6 +207,24 @@ class JioMartAddressProof(_AddressProof, _WindowsKeys, unittest.TestCase):
         self.assertEqual(a, {"house": "Second Floor, AB-12C", "area": "Samplepur Road, Testapuri", "landmark": "Near Sample Park",
                              "name": "Testraj Singh", "phone": "9000000001", "kind": "Work"})
 
+    # 28 Dec 2026 (client report, Windows: "jiomart mein address nhi le raha"): the account had no delivery address
+    # selected, so JioMart's header read 'Location ⌄ MUMBAI, MAHARASHTRA, 400...' (no Home/Work label) and the cart showed
+    # 'Add Address'. The step stopped with "shows no delivery-address chooser in the header" and never reached its own
+    # 'Add new address' map flow.
+    def test_location_header_without_saved_address_adds_the_chosen_one(self):
+        self._ok("location_new")
+        added = page("window.added")
+        self.assertEqual(len(added), 1, added)
+        self.check_added(added[0])
+
+    def test_location_header_selects_the_saved_chosen_address(self):
+        self._ok("location_saved")
+        self.assertEqual(page("window.added"), [])
+
+    def test_location_panel_with_only_its_search_box_adds_the_chosen_one(self):
+        self._ok("location_search")
+        self.assertEqual(len(page("window.added")), 1)
+
 
 @unittest.skipIf(kit.skip_browser(), "browser tests disabled")
 class RelianceAddressProof(_AddressProof, unittest.TestCase):

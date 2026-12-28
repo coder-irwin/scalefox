@@ -66,5 +66,47 @@ class JioMartAddressPanelTests(unittest.TestCase):
         self.assertIn("AB-12C", self.d.find_element("id", "cur").text)
 
 
+class JioMartAddressBeforeProductTests(unittest.TestCase):
+    """28 Dec 2026 (client report, Windows): JioMart's product page judges availability for the HEADER location. The
+    chosen address was applied only at the cart (after Add to Cart), so the product page was read for JioMart's default
+    'MUMBAI, MAHARASHTRA, 400001' and the run stopped with "Currently unavailable ... for MUMBAI" (11:44, 11:47).
+    The chosen address must be on JioMart before the product page is opened. Fake engine / driver; nothing contacted."""
+    URL = "https://www.jiomart.com/product/demo-phone-p1"
+
+    def test_chosen_address_is_applied_before_the_product_page(self):
+        import threading
+        from unittest import mock
+        from unittest.mock import MagicMock
+        import unified_automation as ua
+        engine = MagicMock()
+        engine.brand = "JioMart"
+        engine.lock = threading.Lock()
+        engine.state = {}
+        engine.run_context = {"account": 1, "delivery_address": dict(ADDR)}
+        engine.cancel_event = threading.Event()
+        engine.raise_if_cancelled = lambda: None
+        d = MagicMock()
+        d.title = "Cart | JioMart"
+        d.find_element.return_value.text = "cart"
+        d.find_elements.return_value = []
+        d.execute_script.return_value = ""
+        engine.launch_browser.return_value = d
+        seen = {}
+
+        def apply(driver, eng, addr):
+            seen["pages_before"] = [c.args[0] for c in d.get.call_args_list]
+            seen["addr"] = addr
+            raise RuntimeError("stop here (test)")
+        with mock.patch.object(ua.time, "sleep"), mock.patch.object(ua, "_jiomart_install_service_watch"), \
+                mock.patch.object(ua, "_jiomart_require_cart", return_value={}), \
+                mock.patch.object(ua, "_jiomart_set_location"), \
+                mock.patch.object(ua, "delivery_pin", return_value=ADDR["pincode"]), \
+                mock.patch.object(ua, "_jiomart_apply_chosen_address", side_effect=apply):
+            ua.run_generic_store_pipeline(engine, "JioMart", 1, "Demo Phone", self.URL, payment_method="cards")
+        self.assertIn("pages_before", seen, "the chosen address was never applied before the run ended")
+        self.assertNotIn(self.URL, seen["pages_before"])  # applied BEFORE the product page was opened
+        self.assertEqual(seen["addr"]["pincode"], ADDR["pincode"])
+
+
 if __name__ == "__main__":
     unittest.main()

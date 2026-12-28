@@ -2,13 +2,20 @@
 <!-- HAND-WRITTEN SYNTHETIC REPLICA (27 Dec 2026): only the wordings / input names that
      unified_automation._jiomart_apply_chosen_address looks for (header Home/Work chooser, 'Select delivery location',
      'Saved addresses', 'Add new address', map search, 'Add More Details', towerNumber/area/landmark/receiverName/phNumber,
-     'Save Address'); every name, number and address is made up. ?s=<scenario> picks the saved rows and the store's answer. -->
+     'Save Address'); every name, number and address is made up. ?s=<scenario> picks the saved rows and the store's answer.
+     28 Dec 2026 (client report, Windows): an account with no delivery address selected shows 'Location ⌄ MUMBAI,
+     MAHARASHTRA, 400001, INDIA' in the header (JioMart's default location, no Home/Work label) and 'Add Address' on
+     the cart. Scenarios location_* start there: location_new (no saved address), location_saved (the chosen address is
+     saved but not selected), location_search (the panel shows only its search box, no 'Add new address'). -->
 <body style="margin:0;font-family:sans-serif">
 <header style="height:60px;overflow:hidden"><div id=hdr onclick="openPanel()" style="cursor:pointer">
   <div><div id=lbl style="display:inline-block">Home</div> <div id=cur style="display:inline-block;font-size:12px;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom"></div></div></div></header>
 <h2 style="margin-top:20px">Cart</h2>
 <div id=panel style="display:none;padding-top:90px">
-  <h3>Select delivery location</h3><div>Use current location</div>
+  <h3>Select delivery location</h3>
+  <input id=psearch placeholder="Search for building, area, street name" style="display:none;width:400px" oninput="psuggest(this.value)">
+  <div id=psug style="margin-top:60px"></div>
+  <div>Use current location</div>
   <div id=addnew style="display:inline-block;width:160px" onclick="openMap()">Add new address</div>
   <h4>Saved addresses</h4><div id=rows></div></div>
 <div id=map style="display:none;padding-top:90px">
@@ -32,18 +39,23 @@ const S = new URLSearchParams(location.search).get('s') || 'saved';
 const OTHER = {kind: 'Home', text: 'Flat 7, Demo Residency, Sample Nagar, MUMBAI, MAHARASHTRA, India, 400001'};
 const CHOSEN = {kind: 'Work', text: 'SECOND FLOOR, AB-12C, Samplepur Road, Testapuri, Near Sample Park, NEW DELHI, DELHI, India, 110001'};
 const FORMATTED = {kind: 'Work', text: '2nd flr ab 12-c samplepur rd testapuri new delhi delhi india 110001'};
+const DEFAULT_LOCATION = {kind: 'Location', text: 'MUMBAI, MAHARASHTRA, 400001, INDIA'};
 const BOOKS = {saved: [OTHER, CHOSEN], missing: [OTHER], formatted: [OTHER, FORMATTED], invalid: [OTHER],
-               unserviceable: [OTHER], full: [OTHER]};
+               unserviceable: [OTHER], full: [OTHER], location_new: [], location_saved: [CHOSEN], location_search: []};
 const ANSWERS = {invalid: 'Please enter a valid 10 digit mobile number',
                  full: 'You can save up to 10 addresses. Delete an address to add a new one.'};
-window.book = BOOKS[S].slice(); window.added = []; let current = OTHER, kind = '';
+window.book = BOOKS[S].slice(); window.added = []; let current = /^location_/.test(S) ? DEFAULT_LOCATION : OTHER, kind = '';
+if (/^location_/.test(S)) document.querySelector('h2').insertAdjacentHTML('afterend', '<button id=cartadd>Add Address</button>');
+if (S === 'location_search') document.getElementById('addnew').style.display = 'none';
 const $ = id => document.getElementById(id);
 function show() { $('lbl').innerText = current.kind; $('cur').innerText = current.text; }
 function openPanel() {
   $('rows').innerHTML = book.map((a, i) => '<div class=row style="margin:6px 0"><div class=icon>' +
     (a === current ? 'You’re here' : '12 km') + '</div><div onclick="pick(' + i + ')"><div>' + a.kind + '</div><div>' + a.text +
     '</div></div></div>').join('');
-  $('panel').style.display = 'block'; }
+  $('panel').style.display = 'block'; $('psearch').style.display = S === 'location_search' ? 'inline-block' : 'none'; }
+function psuggest(v) { $('psug').innerHTML = /samplepur/i.test(v) ?
+  '<li onclick="openMap(); dropPin()">Samplepur Road, Testapuri, New Delhi, Delhi 110001</li>' : ''; }
 function pick(i) { current = book[i]; $('panel').style.display = 'none'; show(); }
 function openMap() { $('panel').style.display = 'none'; $('map').style.display = 'block'; }
 function suggest(v) { $('sug').innerHTML = /samplepur/i.test(v) ?
