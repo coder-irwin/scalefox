@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.3
+First published release with the Windows Smart App Control fixes (v1.0.2 was tagged, but its release run found the
+repair problem below, so it was never published). Everything listed under v1.0.2, plus:
+- Running the installer again (repair) after an in-app update keeps the version that is running. It used to go back
+  to the version the installer had installed first (for example v1.0.1 after an update to v1.0.2).
+
 ## v1.0.2
 Windows 11 laptops with **Smart App Control** turned on (the default on many new laptops) can now install and update
 Scalefox. Found on a real Windows 11 laptop:
@@ -13,7 +19,7 @@ Scalefox. Found on a real Windows 11 laptop:
   `WINDOWS_SETUP.md` (requirements, Smart App Control, troubleshooting, logs).
 - `install_windows.bat`: `SCALEFOX_NO_PAUSE=1` skips the final "Press any key" for scripts.
 
-Already installed on a laptop with Smart App Control (v1.0.0 / v1.0.1)? The installed updater there is the old one,
+Already installed on a laptop with Smart App Control (v1.0.0 / v1.0.1)? (applies to v1.0.3, the first published release with this fix) The installed updater there is the old one,
 so run the installer once more (double-click `INSTALL_WINDOWS.bat` from the newest code); it keeps all data. After
 that, the dashboard's Update button works.
 

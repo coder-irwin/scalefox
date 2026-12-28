@@ -1102,6 +1102,17 @@ class Installer:
         p = Path(source)
         return p.as_uri() if p.is_absolute() and p.exists() else source
 
+    def active_tag(self) -> str:
+        """The version that runs NOW: `current` (macOS/Linux) or current.txt (Windows), which the in-app updater also
+        switches. 28 Dec 2026 (v1.0.2 release run, Windows E2E step 7): a repair kept the tag the installer had last
+        written in install-state.json, so after an in-app update v1.0.1 -> v1.0.2 the repair went back to v1.0.1.
+        Falls back to that state tag when no current release is set. '' = nothing installed."""
+        rel = L.current_release(self.install_root)
+        if rel is not None and L.TAG_RE.match(rel.name) and rel.is_dir():
+            return rel.name
+        tag = str(self.state.get("tag") or "")
+        return tag if tag and L.TAG_RE.match(tag) and (self.releases / tag).is_dir() else ""
+
     def choose_tag(self, kind: str, source: str) -> str:
         if self.args.tag and not L.TAG_RE.match(self.args.tag):
             raise InstallError(f"Invalid version tag {self.args.tag!r}: releases are tagged vX.Y.Z "
@@ -1118,9 +1129,8 @@ class Installer:
         elif kind == "dir":
             vf = Path(source) / "VERSION"
             tag = vf.read_text(encoding="utf-8").strip() if vf.is_file() else "v0.0.0"
-        elif (not self.args.latest and self.state.get("tag") and self.state.get("source") == source
-              and (self.releases / self.state["tag"]).is_dir()):
-            tag = self.state["tag"]
+        elif not self.args.latest and self.state.get("source") == source and self.active_tag():
+            tag = self.active_tag()
             self.info("repair: keeping installed version %s (use --latest for the newest)", tag)
         elif kind == "git":
             out = self.run(["git", "ls-remote", "--tags", "--refs", self.git_url(source)], env=self.git_env(),
