@@ -129,6 +129,19 @@ class AmazonPaymentSystem(BasePaymentSystem):
         ))
         return has_method and (on_checkout or "payment method" in body)
 
+    def _confirm_payment_choice(self, driver) -> bool:
+        """Press Amazon's 'Use this payment method' (or 'Continue') once the payment section has settled. It only
+        confirms the CHOICE of method; nothing is paid. 28 Dec 2026 (E2E 23:40): pressed while Amazon still showed
+        'Setting your payment method...' it was greyed out and did nothing, so the final button never appeared."""
+        wait_amazon_sections_loaded(driver)
+        return self._click_label(driver, "use this payment method") or self._click_label(driver, "continue")
+
+    def _choice_still_unconfirmed(self, driver) -> bool:
+        """'Use this payment method' is still on screen (and no spinner): the choice has not been confirmed yet."""
+        if amazon_still_loading(driver):
+            return False
+        return self._click_label(driver, "use this payment method")
+
     def _click_label(self, driver, label: str) -> bool:
         wanted = " ".join(label.split()).lower()
         xpath = (
@@ -387,7 +400,7 @@ return [...document.querySelectorAll('input[type=radio]')].some(i => {
                                "selected. Nothing was ordered.")
         engine.log("Cash on Delivery selected on Amazon.", "SUCCESS")
         time.sleep(1.2)
-        self._click_label(driver, "use this payment method") or self._click_label(driver, "continue")
+        self._confirm_payment_choice(driver)
         clicked = False
         for _ in range(12):  # the button can appear late (9 Dec 2026, profile 2): look for up to ~12 s
             time.sleep(1)
@@ -537,7 +550,7 @@ return [...document.querySelectorAll('input[type=radio]')].some(i => {
                 raise RuntimeError(f"Amazon's Net Banking list has no '{bank}'. Nothing was paid.")
             engine.log(f"Selected {bank} for Net Banking.", "SUCCESS")
         time.sleep(1)
-        self._click_label(driver, "use this payment method") or self._click_label(driver, "continue")
+        self._confirm_payment_choice(driver)
         time.sleep(2)
         # 16 Dec 2026 (QA, Amazon profile 5): ~2 s after the final button was found on /spc (₹17,004.00), Amazon moved to
         # its Prime '/offers' page ("Next step", Order Total ₹17,133.00 with a ₹129 doorstep fee). Wait until the page
@@ -557,6 +570,11 @@ return [...document.querySelectorAll('input[type=radio]')].some(i => {
                 if "/offers" in (driver.current_url or ""):
                     self._settle_and_clear_prime(driver, engine)
                 self._decline_prime_upsell(driver, engine)
+                if self._choice_still_unconfirmed(driver):
+                    engine.log("Amazon still showed 'Use this payment method': pressed it again (this only confirms "
+                               f"the {label} choice; nothing is paid).", "INFO")
+                    time.sleep(2)
+                    continue
                 if (self._click_label(driver, "pay with net banking") or self._click_label(driver, "pay with upi")
                         or self._click_label(driver, "place your order and pay") or self._click_label(driver, "place your order")
                         or self._click_label(driver, "pay now")):
