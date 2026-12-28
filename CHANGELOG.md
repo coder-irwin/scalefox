@@ -9,6 +9,12 @@ repair problem below, so it was never published). Everything listed under v1.0.2
   right, and with the COD handling fee that panel has only the fee text and Flipkart's own COD "Place Order" button.
   The app stopped with "Flipkart did not select Cash on Delivery after it was clicked"; it now recognises that button
   (a Place Order of another method, such as a gift card, is still never pressed for COD).
+- Account Setup sign-in windows (found with Croma): the app keeps watching the window when a store page is slow to
+  load; it used to stop watching silently, so a sign-in could go unnoticed and light mode could close the window as
+  idle. Pressing Sign in again no longer lets the earlier watch stop the new one. When the watch ends without a
+  sign-in (window closed, or 15 minutes up) the app now says so. When Croma answers "Something went wrong please try
+  again after sometime" (its own sign-in error), the app adds what to do: wait a minute and try again in the same
+  window.
 
 ## v1.0.2
 Windows 11 laptops with **Smart App Control** turned on (the default on many new laptops) can now install and update
