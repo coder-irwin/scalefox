@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.4
+Fixes from the first client test on a real Windows 11 laptop (28 Dec):
+- JioMart takes the chosen delivery address: it is applied before the product page (JioMart judges stock for the
+  address in its header; it stayed on its default 'MUMBAI, 400001' and said 'Currently unavailable'), also when the
+  header reads 'Location' (no address chosen yet on the account). 'Use current location' is no longer taken as "this
+  address is already chosen".
+- Light mode: how many store windows may be open at once now follows the computer's memory (4 under 12 GB, 6 under
+  20 GB, 8 under 28 GB, else 10; a number set in Settings still wins). With only 4, the Reliance Digital search could
+  not open its window and a sign-in window could be closed.
+- Account Setup sign-in windows (found with Croma): the app keeps watching the window when a store page is slow to
+  load; it used to stop watching silently, so a sign-in could go unnoticed and light mode could close the window as
+  idle. Pressing Sign in again no longer lets the earlier watch stop the new one. When the watch ends without a
+  sign-in (window closed, or 15 minutes up) the app now says so. When Croma answers "Something went wrong please try
+  again after sometime" (its own sign-in error), the app adds what to do: wait a minute and try again in the same
+  window.
+- Flipkart Net Banking on the new payment page: only 8 banks are listed at first; the others (for example Punjab
+  National Bank) appear after "Show all banks". The app stopped with "Flipkart's Net Banking list has no 'Punjab
+  National Bank'"; it now opens that list. The first bank on that page is already ticked, so the app also checks that
+  the chosen bank is the ticked one before Pay, and stops (nothing paid) when it is not.
+- Flipkart orders of 2+ units: when the cart button had not put the item in the cart, the app first moved the other
+  items of the cart to "Save for later" and then said "0 other item(s) left, 0 of this product". It now leaves the
+  cart alone and says that Flipkart's cart did not take the item (the bulk run tries it once more, as before). It also
+  waits for Flipkart's cart page to draw its rows (it can stay blank for several seconds) and names the moved items by
+  their title instead of the picture label "Zoom".
+- Flipkart order summary without a Continue button: the app now says what Flipkart says there (for example "not
+  deliverable to <PIN>" or "out of stock") and which PIN the summary delivers to. When the summary has switched to
+  another saved address than the chosen one, the app chooses the chosen address again once before it stops.
+
 ## v1.0.3
 First published release with the Windows Smart App Control fixes (v1.0.2 was tagged, but its release run found the
 repair problem below, so it was never published). Everything listed under v1.0.2, plus:
@@ -9,12 +37,6 @@ repair problem below, so it was never published). Everything listed under v1.0.2
   right, and with the COD handling fee that panel has only the fee text and Flipkart's own COD "Place Order" button.
   The app stopped with "Flipkart did not select Cash on Delivery after it was clicked"; it now recognises that button
   (a Place Order of another method, such as a gift card, is still never pressed for COD).
-- Account Setup sign-in windows (found with Croma): the app keeps watching the window when a store page is slow to
-  load; it used to stop watching silently, so a sign-in could go unnoticed and light mode could close the window as
-  idle. Pressing Sign in again no longer lets the earlier watch stop the new one. When the watch ends without a
-  sign-in (window closed, or 15 minutes up) the app now says so. When Croma answers "Something went wrong please try
-  again after sometime" (its own sign-in error), the app adds what to do: wait a minute and try again in the same
-  window.
 
 ## v1.0.2
 Windows 11 laptops with **Smart App Control** turned on (the default on many new laptops) can now install and update

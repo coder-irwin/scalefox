@@ -1789,6 +1789,33 @@ return [...document.querySelectorAll('*')].filter(e => e.offsetParent && e.child
   return {btn, text: row ? (row.innerText || '').slice(0, 300) : ''};
 });
 """
+_FK_CART_URL = "https://www.flipkart.com/viewcart"
+# 28 Dec 2026 (rehearsal on the test install, read-only DOM watch): Flipkart's cart page stays BLANK for 1-11 s after it
+# is opened (14:17:47 -> 14:17:58 measured), then shows its rows; a truly empty cart says "Your cart is empty!". A read
+# during the blank spell found no rows and the run said "0 other item(s) left, 0 of this product".
+_FK_CART_EMPTY_JS = ("return /your cart is empty|missing cart items/i.test("
+                     "(document.body && document.body.innerText) || '');")
+FK_CART_LOAD_SECONDS = 15.0
+
+
+def _flipkart_cart_rows(driver) -> list:
+    """The cart's rows once the page has drawn them (or says it is empty); [] when it never loads in time."""
+    deadline = time.time() + FK_CART_LOAD_SECONDS
+    while True:
+        rows = driver.execute_script(_FLIPKART_ROWS_JS) or []
+        if rows or driver.execute_script(_FK_CART_EMPTY_JS) or time.time() >= deadline:
+            return rows
+        time.sleep(1.0)
+
+
+def _flipkart_row_title(text: str) -> str:
+    """The product title of a Flipkart cart row. The row starts with picture badges ("Zoom" on phones, "GRWM GRWM Deal",
+    "SUPER DEALS"), then "Qty: N", then the title (seen live 28 Dec 2026); the client's log named every phone 'Zoom'."""
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    qty = next((i for i, ln in enumerate(lines) if re.match(r"^qty:?\s*\d+$", ln, re.I)), None)
+    if qty is not None and qty + 1 < len(lines):
+        return _cart_item_title("\n".join(lines[qty + 1:]))
+    return _cart_item_title(text)
 
 
 def _flipkart_cart_only(driver, engine: AutomationEngine, product_name: str) -> None:
@@ -1801,13 +1828,19 @@ def _flipkart_cart_only(driver, engine: AutomationEngine, product_name: str) -> 
         t = re.sub(r"[^a-z0-9]+", " ", (text or "").lower())
         return bool(words) and all(re.search(rf"\b{re.escape(w)}\b", t) for w in words)
 
+    rows = _flipkart_cart_rows(driver)
+    if not any(is_target(r.get("text", "")) for r in rows):
+        # 28 Dec 2026 11:35 (client, Windows, Galaxy M07 x2): the cart button was clicked but the item was not in the
+        # cart; the run still moved the owner's other line to Save for later and then said "0 other item(s) left, 0 of
+        # this product". Nothing of this order is in the cart: touch nothing, say so (bulk retries this once).
+        raise RuntimeError(f"Flipkart's cart did not take '{product_name}' after its cart button was clicked: the cart "
+                           f"holds 0 of this product ({len(rows)} other item(s), left untouched). Nothing was ordered.")
     moved = 0
     for _ in range(30):
-        rows = driver.execute_script(_FLIPKART_ROWS_JS) or []
         others = [r for r in rows if not is_target(r.get("text", ""))]
         if not others:
             break
-        label = _cart_item_title(others[0].get("text") or "")[:70] or "item"  # bug #9: not 'Only few left'
+        label = _flipkart_row_title(others[0].get("text") or "")[:70] or "item"  # bug #9: not 'Only few left' / 'Zoom'
         engine.log(f"Flipkart cart: moving '{label}' to Save for later (not part of this order).", "WARNING")
         btn = others[0]["btn"]
         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
@@ -1817,9 +1850,9 @@ def _flipkart_cart_only(driver, engine: AutomationEngine, product_name: str) -> 
             driver.execute_script("arguments[0].click();", btn)
         moved += 1
         time.sleep(2.5)
-        driver.get("https://www.flipkart.com/viewcart")
-        time.sleep(3)
-    rows = driver.execute_script(_FLIPKART_ROWS_JS) or []
+        driver.get(_FK_CART_URL)
+        time.sleep(1)
+        rows = _flipkart_cart_rows(driver)
     others = [r for r in rows if not is_target(r.get("text", ""))]
     if others or not rows:
         raise RuntimeError("The Flipkart cart must hold only this product before a cart order "
@@ -4220,7 +4253,7 @@ def run_flipkart_pipeline(
                     raise RuntimeError(f"Flipkart says this item is '{words}'. Nothing was ordered; pick a deliverable product/colour.")
                 raise RuntimeError("Could not add the Flipkart item to cart (this listing has no cart or Buy now button); "
                                    "checkout was stopped.")
-            driver.get("https://www.flipkart.com/viewcart")
+            driver.get(_FK_CART_URL)
             time.sleep(2.5)
             _flipkart_cart_only(driver, engine, product_name)
             set_checkout_quantity(driver, "Flipkart", quantity, product_name)
@@ -4317,60 +4350,7 @@ def run_flipkart_pipeline(
                     driver.execute_script("arguments[0].click();", ab)
                 time.sleep(1)
 
-        continue_clicked = False
-        # 11 Dec 2026: with 5 units + GST invoice the summary re-renders for a few seconds; the single look used to
-        # miss a Continue button that was on screen ("showed no Continue button", profile 5). Keep looking ~15 s.
-        continue_deadline = time.time() + 15
-        while not continue_clicked and time.time() < continue_deadline and "/payments" not in (driver.current_url or ""):
-            for cb in driver.find_elements(
-                By.XPATH,
-                "//*[self::button or self::a or self::div or self::span]"
-                "[translate(normalize-space(.), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')='CONTINUE']",
-            ):
-                try:
-                    if not cb.is_displayed():
-                        continue
-                except Exception:
-                    continue
-                if pb and hasattr(pb, "click_element_hard"):
-                    continue_clicked = bool(pb.click_element_hard(driver, cb))
-                else:
-                    try:
-                        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", cb)
-                        driver.execute_script("arguments[0].click();", cb)
-                        continue_clicked = True
-                    except Exception:
-                        continue_clicked = False
-                if continue_clicked:
-                    engine.log("Clicked Continue on the order summary. Opening payment...", "SUCCESS")
-                    break
-            if not continue_clicked:
-                if _visible(driver, "//*[normalize-space()='Set Location']"):
-                    break
-                time.sleep(1.0)
-
-        if not continue_clicked and "/payments" not in (driver.current_url or ""):
-            # Flipkart Minutes ("6 Minutes delivery", seen 6 Dec 2026) replaces Continue with "Set Location":
-            # it needs an exact map pin for the address, which the bot does not set.
-            if _visible(driver, "//*[normalize-space()='Set Location']") and _flipkart_use_other_address(driver, engine):
-                for _ in range(10):
-                    found = [b for b in driver.find_elements(By.XPATH,
-                             "//*[self::button or self::span or self::div][translate(normalize-space(.),"
-                             " 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')='CONTINUE']") if b.is_displayed()]
-                    if found:
-                        driver.execute_script("arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();", found[0])
-                        continue_clicked = True
-                        engine.log("Clicked Continue on the order summary (other saved address). Opening payment...", "SUCCESS")
-                        break
-                    time.sleep(1)
-        if not continue_clicked and "/payments" not in (driver.current_url or ""):
-            if _visible(driver, "//*[normalize-space()='Set Location']"):
-                raise RuntimeError(
-                    "Flipkart switched this item to quick delivery (Flipkart Minutes) and asks for an exact map "
-                    "location ('Set Location') before payment. The bot does not set map pins. Nothing was ordered. "
-                    "Try another product/seller or set the location once on Flipkart for this address."
-                )
-            raise RuntimeError("Flipkart's order summary showed no Continue button. Nothing was ordered.")
+        _flipkart_summary_continue(driver, engine, pb, chosen)
 
         time.sleep(3.0)
 
@@ -4390,6 +4370,117 @@ def run_flipkart_pipeline(
 
     except Exception as e:
         engine.handle_pipeline_error(e)
+
+
+
+_FK_CONTINUE_XPATH = ("//*[self::button or self::a or self::div or self::span]"
+                      "[translate(normalize-space(.), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')='CONTINUE']")
+FK_CONTINUE_SECONDS = 15.0
+
+
+def _flipkart_click_continue(driver, engine, pb, seconds: float = FK_CONTINUE_SECONDS) -> bool:
+    """Press the order summary's Continue. 11 Dec 2026: with 5 units + GST invoice the summary re-renders for a few
+    seconds; the single look used to miss a Continue button that was on screen ("showed no Continue button", profile
+    5). Keep looking ~15 s (not when Flipkart Minutes' 'Set Location' stands in its place)."""
+    deadline = time.time() + seconds
+    while time.time() < deadline and "/payments" not in (driver.current_url or ""):
+        for cb in driver.find_elements(By.XPATH, _FK_CONTINUE_XPATH):
+            try:
+                if not cb.is_displayed():
+                    continue
+            except Exception:
+                continue
+            if pb and hasattr(pb, "click_element_hard"):
+                clicked = bool(pb.click_element_hard(driver, cb))
+            else:
+                try:
+                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", cb)
+                    driver.execute_script("arguments[0].click();", cb)
+                    clicked = True
+                except Exception:
+                    clicked = False
+            if clicked:
+                engine.log("Clicked Continue on the order summary. Opening payment...", "SUCCESS")
+                return True
+        if _visible(driver, "//*[normalize-space()='Set Location']"):
+            return False
+        time.sleep(1.0)
+    return False
+
+
+def _flipkart_summary_says(driver) -> str:
+    """Flipkart's own refusal on its order summary ('not deliverable to <PIN>', 'Out Of Stock', ...), else ''."""
+    try:
+        return get_payment_system("flipkart")._summary_blocker(driver)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _flipkart_summary_continue(driver, engine, pb, chosen) -> None:
+    """Order summary -> payment: press Continue, or stop with what Flipkart's summary says instead."""
+    continue_clicked = _flipkart_click_continue(driver, engine, pb)
+    if not continue_clicked and "/payments" not in (driver.current_url or "") and isinstance(chosen, dict) \
+            and chosen.get("pincode") and not _visible(driver, "//*[normalize-space()='Set Location']"):
+        # 28 Dec 2026 11:33:54 (client, Windows, Galaxy F07): "Flipkart already delivers to the chosen address" was
+        # logged, yet 16 s later the summary showed ANOTHER saved address of the account (another PIN) with "1 item is not
+        # deliverable to <that PIN>", "Currently out of stock for <that PIN>", Total ₹0 and 'Try Another Address' instead
+        # of Continue; the run said only "showed no Continue button". Look at the address once more: when the summary is on
+        # another address, choose the chosen one again (Flipkart's own Change panel) and look for Continue again.
+        import delivery_addresses as da
+        shown = driver.execute_script(_FK_DELIVER_TO_JS) or ""
+        if re.search(r"\b[1-9]\d{5}\b", shown) and not da.matches(chosen, shown):
+            pins = ", ".join(dict.fromkeys(re.findall(r"\b[1-9]\d{5}\b", shown)))
+            engine.log(f"Flipkart's order summary is on another address (PIN {pins}), not the chosen "
+                       f"{chosen.get('label') or chosen.get('pincode')}; choosing it again.", "WARNING")
+            _flipkart_apply_chosen_address(driver, engine, chosen)
+            continue_clicked = _flipkart_click_continue(driver, engine, pb)
+    if not continue_clicked and "/payments" not in (driver.current_url or ""):
+        # Flipkart Minutes ("6 Minutes delivery", seen 6 Dec 2026) replaces Continue with "Set Location":
+        # it needs an exact map pin for the address, which the bot does not set.
+        if _visible(driver, "//*[normalize-space()='Set Location']") and _flipkart_use_other_address(driver, engine):
+            for _ in range(10):
+                found = [b for b in driver.find_elements(By.XPATH,
+                         "//*[self::button or self::span or self::div][translate(normalize-space(.),"
+                         " 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')='CONTINUE']") if b.is_displayed()]
+                if found:
+                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();", found[0])
+                    continue_clicked = True
+                    engine.log("Clicked Continue on the order summary (other saved address). Opening payment...", "SUCCESS")
+                    break
+                time.sleep(1)
+    if not continue_clicked and "/payments" not in (driver.current_url or ""):
+        if _visible(driver, "//*[normalize-space()='Set Location']"):
+            raise RuntimeError(
+                "Flipkart switched this item to quick delivery (Flipkart Minutes) and asks for an exact map "
+                "location ('Set Location') before payment. The bot does not set map pins. Nothing was ordered. "
+                "Try another product/seller or set the location once on Flipkart for this address."
+            )
+        raise RuntimeError(_flipkart_no_continue_message(driver, chosen))
+
+
+def _flipkart_no_continue_message(driver, chosen) -> str:
+    """The stop text when the order summary offers no Continue: Flipkart's own words and the address it is on."""
+    url = driver.current_url or ""
+    if "/address-map/" in url:
+        # 28 Dec 2026 14:25 (Test-only run, test install): Flipkart Minutes' map step ('editOnMap') never drew its confirm
+        # button; the run stood on the map page and blamed a missing Continue
+        return ("Flipkart switched this item to quick delivery (Flipkart Minutes) and its map step for the delivery "
+                "address did not finish (no confirm button). The bot does not set map pins. Nothing was ordered. "
+                "Try another product/seller or set the location once on Flipkart for this address.")
+    said = _flipkart_summary_says(driver).strip().rstrip(".")
+    shown = driver.execute_script(_FK_DELIVER_TO_JS) or ""
+    pins = list(dict.fromkeys(re.findall(r"\b[1-9]\d{5}\b", shown)))
+    where = ""
+    if pins:
+        import delivery_addresses as da
+        where = f" (the summary delivers to PIN {', '.join(pins)}"
+        if isinstance(chosen, dict) and chosen.get("pincode") and not da.matches(chosen, shown):
+            where += f", not the chosen {chosen.get('label') or chosen.get('pincode')}"
+        where += ")"
+    if said or _visible(driver, "//*[normalize-space()='Try Another Address']"):
+        return (f"Flipkart's order summary offers no Continue: Flipkart says '{said or 'Try Another Address'}'{where}. "
+                "Nothing was ordered.")
+    return f"Flipkart's order summary showed no Continue button{where}. Nothing was ordered."
 
 
 # --- Shared-pipeline helpers (Amazon, JioMart, Reliance, ...): every step is verified on the page. ---
