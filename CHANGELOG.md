@@ -1,20 +1,19 @@
 # Changelog
 
-## v1.0.7
-One-click setup on a fresh Windows laptop:
+## v1.0.6
+First published release with the client's Windows fixes (v1.0.4 and v1.0.5 were tagged but not published: v1.0.4's
+release run found a test problem, v1.0.5 was replaced by this release). Everything listed under v1.0.5 and v1.0.4,
+plus a one-click setup on a fresh Windows laptop:
 - New `Scalefox-Setup.bat`, attached to every release: download one file
   (https://github.com/coder-irwin/scalefox/releases/latest/download/Scalefox-Setup.bat), double-click it. It downloads
   the newest published Scalefox and installs it (or repairs / updates an existing install, keeping all data).
 - Google Chrome is installed automatically when it is missing: Google's own per-user installer (no admin rights),
-  run only after Windows confirms it is validly signed by Google LLC. If that does not work, the installer says so
-  with the download link, as before (`--no-chrome-install` turns this off).
+  run only after Windows confirms it is validly signed by Google LLC (WinVerifyTrust + the signer's name). If that
+  does not work, the installer says so with the download link, as before (`--no-chrome-install` turns this off).
 - Port: when port 5077 is used by another program (or reserved by Windows) and no port was chosen by hand, the
   installer takes the next free port, saves it as Scalefox's port and points the desktop link to it.
-
-## v1.0.6
-Same app as v1.0.5 (no change to what the app does). Release process: Windows first - a release is published when the
-Windows and Linux checks pass; the macOS checks still run on every release and show their result, but no longer hold
-up a release while GitHub has no macOS machine free.
+- Release process: Windows first - a release is published when the Windows and Linux checks pass; the macOS checks
+  still run on every release and show their result, but no longer hold up a release.
 
 ## v1.0.5
 First published release with the fixes from the client's Windows test (v1.0.4 was tagged, but a test of its release
