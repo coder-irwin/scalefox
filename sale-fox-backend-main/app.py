@@ -58,6 +58,7 @@ from payment_systems import ORDERING_STORES, PAYMENT_METHODS_BY_PLATFORM
 from unified_automation import ENGINES, attach_flask_automation_routes
 from order_log import export_csv_text, read_orders
 import price_watch
+import smtp_mail
 
 PRICE_WATCH_INTERVAL_MIN = float(os.environ.get("PRICE_WATCH_INTERVAL_MIN", "30"))
 STORE_HEALTH_INTERVAL_HOURS = float(os.environ.get("STORE_HEALTH_INTERVAL_HOURS", "6"))
@@ -881,6 +882,8 @@ def list_price_watches():
         "watches": price_watch.list_watches(_user()),
         "checking": price_watch.is_checking(),
         "interval_minutes": PRICE_WATCH_INTERVAL_MIN,
+        # 28 Dec 2026: the page says whether price drops are also e-mailed (never the password, recipient masked)
+        "email": {"configured": smtp_mail.configured(), "to": smtp_mail.masked_recipient() if smtp_mail.configured() else ""},
     })
 
 

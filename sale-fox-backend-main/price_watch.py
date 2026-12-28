@@ -8,6 +8,20 @@ is recorded as an error and no price is changed.
 Storage (since 7 Dec 2026): SQLite (db.py) - price_watches, products + price_observations (history),
 notifications (alert history; dedupe_key UNIQUE per watch / price / day). Optional thresholds per watch:
 target price, minimum drop in ₹ or % (measured from the last alerted price). Legacy JSON files are imported once.
+
+28 Dec 2026 (owner spec audit, price alerts):
+- conditions: a watch with any condition set alerts only when one of them is met (price at or below the target, or the
+  minimum drop reached); a watch with none alerts on every drop. Before this a target-only watch alerted on every
+  drop, also above the target.
+- e-mail (smtp_mail): sent at most once per alert. The alert row is claimed ('email sending') before sending; a failed
+  e-mail is tried again on the next checks (EMAIL_MAX_ATTEMPTS in all), an alert saved just before a crash is sent at
+  the next check. No settings = 'email not configured' (the dashboard still shows the alert). The SMTP password is
+  never logged or stored with the alert.
+- prices: a price text like '₹18,999₹24,999' (price + MRP) is read as 18999, never glued into one number.
+- background checks (start_scheduler): every SCHEDULER_TICK_S the watches whose last check (or creation) is older than
+  the interval are checked, so an app that runs less than one interval at a time (a laptop) still checks overdue
+  watches SCHEDULER_FIRST_DELAY_S after it starts. One broken watch never stops the others; a watch whose check
+  crashed waits a full interval (no store hammering); errors never stop the loop.
 """
 
 from __future__ import annotations
@@ -16,15 +30,16 @@ import json
 import logging
 import os
 import re
-import smtplib
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
+
+import smtp_mail
 
 logger = logging.getLogger("price-watch")
 
@@ -32,9 +47,15 @@ BACKEND_ROOT = Path(__file__).resolve().parent
 WATCH_STORES = {"amazon", "flipkart", "croma", "jiomart", "reliance"}
 MAX_HISTORY = 200
 MAX_ALERTS = 500
+EMAIL_MAX_ATTEMPTS = 3
+EMAIL_RETRY_HOURS = 48  # a failed e-mail is not retried for alerts older than this
+SCHEDULER_FIRST_DELAY_S = 120.0
+SCHEDULER_TICK_S = 60.0
+TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
 _lock = threading.RLock()
 _check_lock = threading.Lock()
+_attempted: Dict[str, float] = {}  # watch id -> time.monotonic() of its last check attempt (this process)
 
 
 def _now() -> str:
@@ -102,14 +123,17 @@ def search_query_for(title: str) -> str:
 def _price(product: Dict[str, Any]) -> Optional[float]:
     for key in ("price_num", "priceNum"):
         value = product.get(key)
-        if isinstance(value, (int, float)) and value > 0:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             return float(value)
-    digits = re.sub(r"[^\d.]", "", str(product.get("price") or ""))
+    # the FIRST amount in the text: '₹18,999₹24,999' (price + MRP) is 18999, not 1899924999
+    match = re.search(r"\d[\d,]*(?:\.\d+)?", str(product.get("price") or ""))
+    if not match:
+        return None
     try:
-        value = float(digits)
-        return value if value > 0 else None
+        value = float(match.group(0).replace(",", ""))
     except ValueError:
         return None
+    return value if value > 0 else None
 
 
 def _in_stock(product: Dict[str, Any]) -> bool:
@@ -286,28 +310,88 @@ def mark_alerts_read(user: Optional[Dict[str, Any]] = None) -> int:
                             "(SELECT watch_id FROM price_watch_owners WHERE owner = ?)", (_owner_name(user),)).rowcount
 
 
+def _rupees(value: Any) -> str:
+    number = float(value or 0)
+    return f"₹{number:,.0f}" if number == int(number) else f"₹{number:,.2f}"
+
+
+def email_message(alert: Dict[str, Any]) -> MIMEText:
+    """The price-drop e-mail: product name, previous price, current price and the saving in ₹ and %."""
+    store = str(alert.get("store") or "").title()
+    lines = [
+        f"Price drop on {store}", "",
+        f"Product: {alert['title']}",
+        f"Previous price: {_rupees(alert['old_price'])}",
+        f"Current price: {_rupees(alert['new_price'])}",
+        f"You save: {_rupees(alert['drop_amount'])} ({alert['drop_percent']}%)",
+    ]
+    if alert.get("target_reached"):
+        lines.append("Target price reached.")
+    if alert.get("in_stock") is False:
+        lines.append("Note: the store shows it as out of stock right now.")
+    lines += ["", f"Link: {alert['product_url']}", f"Checked: {alert.get('time', '')}", "",
+              "Scalefox price alert. Manage alerts on the Price Alerts page."]
+    msg = MIMEText("\n".join(lines) + "\n", "plain", "utf-8")
+    msg["Subject"] = (f"[Price drop] {store}: {alert['title'][:60]} now {_rupees(alert['new_price'])} "
+                      f"({alert['drop_percent']}% less)")
+    return msg
+
+
 def _send_email(alert: Dict[str, Any]) -> str:
-    recipient = os.environ.get("AUTOMATION_NOTIFICATION_EMAIL", "").strip()
-    host, user, password = os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER"), os.environ.get("SMTP_PASS")
-    if not (recipient and host and user and password):
+    if not smtp_mail.configured():
         return "email not configured"
-    msg = MIMEText(
-        f"{alert['title']}\nStore: {alert['store']}\n"
-        f"Price: ₹{alert['old_price']:,.0f} -> ₹{alert['new_price']:,.0f} "
-        f"(-₹{alert['drop_amount']:,.0f}, -{alert['drop_percent']}%)\n{alert['product_url']}\n",
-        "plain", "utf-8",
-    )
-    msg["Subject"] = f"[Price drop] {alert['store'].title()}: {alert['title'][:60]} now ₹{alert['new_price']:,.0f}"
-    msg["From"], msg["To"] = user, recipient
     try:
-        with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", 587)), timeout=10) as server:
-            server.starttls()
-            server.login(user, password)
-            server.send_message(msg)
+        smtp_mail.send(email_message(alert))
         return "email sent"
-    except Exception:
-        logger.exception("Price-drop email failed.")
+    except smtp_mail.MailError as exc:  # password-free text; no traceback (it could quote the server's reply)
+        logger.warning("Price-drop email failed for %s: %s", alert.get("id"), exc)
         return "email failed"
+
+
+def _deliver(alert_id: str) -> str:
+    """E-mail one stored alert, at most once: the row is claimed ('email sending') in the database before sending, so
+    a second check run (or a second app process) cannot send it too. Returns the delivery state."""
+    with _db().transaction(_dbpath()) as conn:
+        row = conn.execute("SELECT delivery, payload_json FROM notifications WHERE id = ?", (alert_id,)).fetchone()
+        if not row:
+            return ""
+        delivery = row["delivery"] or ""
+        if delivery not in ("", "email failed"):
+            return delivery
+        alert = json.loads(row["payload_json"] or "{}")
+        attempts = int(alert.get("email_attempts") or 0)
+        if not smtp_mail.configured():
+            conn.execute("UPDATE notifications SET delivery = 'email not configured' WHERE id = ? AND delivery = ?",
+                         (alert_id, delivery))
+            return "email not configured"
+        if attempts >= EMAIL_MAX_ATTEMPTS:
+            return delivery
+        claimed = conn.execute("UPDATE notifications SET delivery = 'email sending' WHERE id = ? AND delivery = ?",
+                               (alert_id, delivery)).rowcount
+        if claimed != 1:
+            return "email sending"
+    outcome = _send_email(alert)
+    alert["email_attempts"] = attempts + 1
+    alert["notified"] = outcome
+    with _db().transaction(_dbpath()) as conn:
+        conn.execute("UPDATE notifications SET delivery = ?, payload_json = ? WHERE id = ?",
+                     (outcome, json.dumps(alert, ensure_ascii=False), alert_id))
+    return outcome
+
+
+def _deliver_pending() -> int:
+    """At the start of every check run: e-mails of earlier alerts that failed (or were never sent because the app
+    stopped right after saving them) are tried again. Returns how many were sent now."""
+    cutoff = (datetime.now() - timedelta(hours=EMAIL_RETRY_HOURS)).strftime(TIME_FMT)
+    with _db().connection(_dbpath()) as conn:
+        ids = [r[0] for r in conn.execute(
+            "SELECT id FROM notifications WHERE kind = 'price_drop' AND created_at >= ? AND "
+            "(delivery IS NULL OR delivery IN ('', 'email failed')) ORDER BY created_at", (cutoff,)).fetchall()]
+    sent = 0
+    for alert_id in ids:
+        if _deliver(alert_id) == "email sent":
+            sent += 1
+    return sent
 
 
 # ---------------------------------------------------------------------------
@@ -381,7 +465,8 @@ def check_watch(watch: Dict[str, Any], scrape: ScrapeFn = _default_scrape) -> Op
     reference = watch.get("last_alert_price") or watch.get("first_price") or old_price
     total_drop = reference - new_price
     min_amount, min_percent = watch.get("min_drop_amount"), watch.get("min_drop_percent")
-    if (min_amount or min_percent) and not target_reached:
+    if (target or min_amount or min_percent) and not target_reached:
+        # any condition set: alert only when one is met (28 Dec 2026: a target-only watch alerted above its target)
         if not ((min_amount and total_drop >= min_amount) or (min_percent and total_drop / reference * 100 >= min_percent)):
             return None
     return {
@@ -431,26 +516,35 @@ def _store_check(watch: Dict[str, Any], alert: Optional[Dict[str, Any]], prices_
         return alert
 
 
-def check_all(scrape: ScrapeFn = _default_scrape, only_id: Optional[str] = None) -> Dict[str, Any]:
-    """Check every watch (or one). Only one check run at a time."""
+def check_all(scrape: ScrapeFn = _default_scrape, only_id: Optional[str] = None,
+              only_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Check every watch (or one / only these). Only one check run at a time; one broken watch never stops the rest."""
     if not _check_lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
-        targets = [w for w in list_watches() if not only_id or w["id"] == only_id]
-        new_alerts = []
+        try:
+            _deliver_pending()
+        except Exception:  # noqa: BLE001
+            logger.exception("Retrying price-drop e-mails failed.")
+        wanted = set(only_ids) if only_ids is not None else None
+        targets = [w for w in list_watches() if (not only_id or w["id"] == only_id) and (wanted is None or w["id"] in wanted)]
+        new_alerts, errors = [], 0
         for watch in targets:
-            before = watch.get("last_price")
-            watch["price_seen"] = False
-            alert = check_watch(watch, scrape)  # network call outside any lock
-            prices_seen = bool(watch.get("price_seen"))
-            stored = _store_check(watch, alert, prices_seen)
-            if stored:
-                stored["notified"] = _send_email(stored)
-                with _db().transaction(_dbpath()) as conn:
-                    conn.execute("UPDATE notifications SET delivery = ? WHERE id = ?", (stored["notified"], stored["id"]))
-                new_alerts.append(stored)
-                logger.info("Price drop: %s %s -> %s", watch["title"], before, stored["new_price"])
-        return {"status": "done", "checked": len(targets), "alerts": len(new_alerts)}
+            _attempted[watch["id"]] = time.monotonic()
+            try:
+                before = watch.get("last_price")
+                watch["price_seen"] = False
+                alert = check_watch(watch, scrape)  # network call outside any lock
+                prices_seen = bool(watch.get("price_seen"))
+                stored = _store_check(watch, alert, prices_seen)
+                if stored:
+                    stored["notified"] = _deliver(stored["id"])
+                    new_alerts.append(stored)
+                    logger.info("Price drop: %s %s -> %s (%s)", watch["title"], before, stored["new_price"], stored["notified"])
+            except Exception:  # noqa: BLE001
+                errors += 1
+                logger.exception("Price check of watch %s failed.", watch.get("id"))
+        return {"status": "done", "checked": len(targets), "alerts": len(new_alerts), "errors": errors}
     finally:
         _check_lock.release()
 
@@ -459,22 +553,59 @@ def is_checking() -> bool:
     return _check_lock.locked()
 
 
-def start_scheduler(interval_minutes: float) -> Optional[threading.Thread]:
-    """Background loop. interval_minutes <= 0 disables it."""
+def _parse_time(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.strptime(str(value or "")[:19], TIME_FMT)
+    except ValueError:
+        return None
+
+
+def due_watch_ids(interval_minutes: float, now: Optional[datetime] = None) -> List[str]:
+    """Watches whose last check (or, never checked, their creation) is at least one interval old - read from the
+    database, so the schedule carries over an app restart. A watch this process tried within the interval (e.g. its
+    check crashed before anything was saved) waits too."""
+    now = now or datetime.now()
+    interval = timedelta(minutes=interval_minutes)
+    recent = time.monotonic() - interval_minutes * 60
+    with _db().connection(_dbpath()) as conn:
+        rows = conn.execute("SELECT id, last_checked, created_at FROM price_watches WHERE active = 1 "
+                            "ORDER BY created_at").fetchall()
+    due = []
+    for r in rows:
+        if _attempted.get(r["id"], float("-inf")) > recent:
+            continue
+        since = _parse_time(r["last_checked"]) or _parse_time(r["created_at"])
+        if since is None or now - since >= interval:
+            due.append(r["id"])
+    return due
+
+
+def start_scheduler(interval_minutes: float, first_delay_s: Optional[float] = None, tick_s: Optional[float] = None,
+                    stop: Optional[threading.Event] = None) -> Optional[threading.Thread]:
+    """Background loop: after first_delay_s, every tick_s it checks the watches that are due (see due_watch_ids).
+    interval_minutes <= 0 disables it. Errors are logged and the loop goes on; `stop` (tests) ends it."""
     if interval_minutes <= 0:
         logger.info("Price-watch scheduler disabled.")
         return None
+    first = SCHEDULER_FIRST_DELAY_S if first_delay_s is None else first_delay_s
+    tick = SCHEDULER_TICK_S if tick_s is None else tick_s
+    stop = stop or threading.Event()
 
     def loop():
+        if stop.wait(first):
+            return
         while True:
-            time.sleep(interval_minutes * 60)
             try:
-                result = check_all()
-                logger.info("Scheduled price check: %s", result)
-            except Exception:
+                due = due_watch_ids(interval_minutes)
+                if due:
+                    result = check_all(only_ids=due)
+                    logger.info("Scheduled price check: %s", result)
+            except Exception:  # noqa: BLE001
                 logger.exception("Scheduled price check failed.")
+            if stop.wait(tick):
+                return
 
     thread = threading.Thread(target=loop, name="price-watch", daemon=True)
     thread.start()
-    logger.info("Price-watch scheduler: every %s minute(s).", interval_minutes)
+    logger.info("Price-watch scheduler: each watch every %s minute(s).", interval_minutes)
     return thread

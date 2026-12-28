@@ -209,7 +209,7 @@ class SetupApiTests(ApplyTests):
         self.assertIn("not configured", r.get_json()["message"])
         with patch.dict(os.environ, {"AUTOMATION_NOTIFICATION_EMAIL": "ops@example.com", "SMTP_HOST": "smtp.example.com",
                                      "SMTP_USER": "u", "SMTP_PASS": "p"}), \
-                patch("unified_automation.smtplib.SMTP") as smtp:
+                patch("smtp_mail.smtplib.SMTP") as smtp:  # 28 Dec 2026: order e-mails go through smtp_mail
             r = client.post("/api/notifications/test")
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertTrue(r.get_json()["sent"])

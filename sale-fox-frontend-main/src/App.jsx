@@ -576,7 +576,8 @@ function matchesPlatform(product, selectedPlatform) {
               🔔 <strong>Price drop{priceDropBanner.count > 1 ? `s (${priceDropBanner.count})` : ""}:</strong>{" "}
               {priceDropBanner.latest.title} on {priceDropBanner.latest.store} is now ₹
               {Math.round(priceDropBanner.latest.new_price).toLocaleString("en-IN")} (was ₹
-              {Math.round(priceDropBanner.latest.old_price).toLocaleString("en-IN")})
+              {Math.round(priceDropBanner.latest.old_price).toLocaleString("en-IN")}
+              {typeof priceDropBanner.latest.drop_percent === "number" ? `, ${priceDropBanner.latest.drop_percent}% less` : ""})
             </span>
             <button type="button" className="orders-btn" onClick={() => setActiveTab("Wishlist")}>
               View price alerts

@@ -145,6 +145,7 @@ class UpiModeOrderWindow(unittest.TestCase):
         self.open_order_window("samsung", "Samsung Galaxy S25")
         note = self.js("return document.querySelector('[data-testid=upi-mode-note]').innerText")
         self.assertIn("Samsung shows a UPI QR here", note)
+        self.assertIn("typed only if Samsung asks for one instead of the QR", note)  # 28 Dec 2026: no promise to use it
         self.type_upi("")
         self.assertEqual(self.js("return document.querySelector('[data-testid=upi-id-input]').placeholder"),
                          "name@bank (optional)")

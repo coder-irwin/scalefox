@@ -1471,7 +1471,9 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                     ? <><b>{upiIdRequiredMessage}.</b>{upiIdMissing ? " Buy / Test stay off until a UPI ID (name@bank) is entered." : ""}</>
                     : upiMode === "not_seen"
                       ? `${storeWord}'s UPI payment page has not been seen yet; the UPI ID is optional.`
-                      : `${storeWord} shows a UPI QR here (scan it with any UPI app); the UPI ID is optional.`}
+                      // 28 Dec 2026 (spec audit): on QR stores the app scans nothing and may never type the ID (Croma and
+                      // Reliance Digital always show the QR), so say when a typed UPI ID is used
+                      : `${storeWord} shows a UPI QR here (scan it with any UPI app); the UPI ID is optional and is typed only if ${storeWord} asks for one instead of the QR.`}
                 </p>
               )}
 
