@@ -184,6 +184,7 @@ return [...document.querySelectorAll('a, button, span, div, p')].some(e => vis(e
 LOGIN_LINK_STORES = {"reliance"}
 # 18 Dec 2026 (research D, rec. 1): a profile name may be up to 80 characters (was 60: Flipkart labels were cut).
 LABEL_MAX = 80
+UPI_ID_RE = re.compile(r"[\w.\-]{2,64}@[A-Za-z][\w]{1,32}")
 
 
 class SetupError(ValueError):
@@ -232,6 +233,11 @@ def validate_profiles(store: str, rows: List[Dict[str, Any]]) -> Tuple[List[Dict
                "gst_number": gst, "gst_business_name": business}
         if store == "amazon":
             row["amazon_business"] = amazon_business
+        if "upi_id" in e:  # 28 Dec 2026 (import): the profile's own UPI ID; a row without the key keeps the saved one
+            upi = str(e.get("upi_id") or "").strip()
+            if upi and not UPI_ID_RE.fullmatch(upi):
+                errors.append(f"{name} profile {n}: the UPI ID must look like name@bank.")
+            row["upi_id"] = upi
         clean.append(row)
     return sorted(clean, key=lambda r: r["account"]), errors, warnings
 
@@ -459,6 +465,12 @@ def save_profiles(store: str, rows: List[Dict[str, Any]], user: Dict[str, Any] |
         data = _read_accounts_raw()
         existing = [e for e in (data.get(store) or []) if isinstance(e, dict)]
         owners = {int(e.get("account", 0) or 0): str(e.get("owner") or "admin").lower() for e in existing}
+        upis = {int(e.get("account", 0) or 0): str(e.get("upi_id") or "") for e in existing if e.get("upi_id")}
+        for r in clean:  # 28 Dec 2026: the dashboard does not send the profile's UPI ID (import / data file): keep it
+            if "upi_id" not in r and upis.get(r["account"]):
+                r["upi_id"] = upis[r["account"]]
+            elif "upi_id" in r and not r["upi_id"]:
+                del r["upi_id"]
         if is_admin:
             for r in clean:  # the admin keeps each account's owner (changed on the Admin page)
                 r["owner"] = owners.get(r["account"], "admin")
@@ -593,7 +605,7 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
 def save_defaults(netbanking_bank: str = "", upi_id: str = "") -> Dict[str, str]:
     bank = " ".join(str(netbanking_bank or "").split())[:40]
     upi = str(upi_id or "").strip()
-    if upi and not re.fullmatch(r"[\w.\-]{2,64}@[A-Za-z][\w]{1,32}", upi):
+    if upi and not UPI_ID_RE.fullmatch(upi):
         raise SetupError("The UPI ID must look like name@bank (or leave it empty to pay by QR).")
     with _lock:
         data = _read_accounts_raw()

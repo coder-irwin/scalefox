@@ -51,6 +51,9 @@ SENSITIVE_LIMITS = [  # (path fragment, max requests, per seconds)
     ("/orders/cancel", 10, 60),
     ("/orders/return", 10, 60),
     ("/import-cards", 5, 60),
+    ("/setup/import/preview", 20, 60),  # 28 Dec 2026: spreadsheet import (data_import.py)
+    ("/setup/bundle/preview", 10, 60),  # passphrase tries on a data file (each also costs one PBKDF2)
+    ("/setup/export", 5, 60),
     ("/notifications/test", 3, 60),
     ("/setup/signin", 20, 60),
     ("/offers/gst-check", 10, 60),
@@ -115,7 +118,8 @@ ADMIN = {"username": "admin", "role": "admin"}
 # 16 Dec 2026 (owner): clients save their own cards too (number + expiry; 27 Dec 2026: + CVV, saved with the card) ->
 # /api/setup/cards is open.
 ADMIN_ONLY = ("/api/admin/", "/api/evidence/", "/api/payment-tests", "/api/orders/cancel-today", "/api/setup/keep-signed-in/run", "/api/setup/defaults", "/api/setup/email", "/api/notifications/test",
-              "/import-cards", "/api/orders/update", "/api/orders/export.csv", "/api/orders/tracking/refresh")
+              "/import-cards", "/api/orders/update", "/api/orders/export.csv", "/api/orders/tracking/refresh",
+              "/api/setup/import", "/api/setup/bundle", "/api/setup/export")
 
 
 def user_session_value(username: str, token: str | None = None) -> str:

@@ -1156,6 +1156,111 @@ def setup_defaults_route():
     return _setup_call(account_setup.save_defaults, data.get("netbanking_bank", ""), data.get("upi_id", ""))
 
 
+# 28 Dec 2026: import profiles / cards / addresses / payment defaults from a CSV or Excel file, and move all data to
+# another computer with a passphrase-protected data file (data_import.py, data_bundle.py; docs/USER_GUIDE.md).
+# Admin only (security.ADMIN_ONLY). Files arrive as base64 inside JSON and are parsed in memory: never written to disk.
+# Nothing is saved before /import/confirm; passwords, CVVs and card numbers are never sent back.
+DATA_FILE_MAX_BYTES = 30 * 1024 * 1024
+
+
+def _import_call(fn, *args):
+    import data_bundle
+    import data_import
+    try:
+        return jsonify(fn(*args)), 200
+    except data_bundle.WrongPassphrase as exc:
+        return jsonify({"error": str(exc), "wrong_passphrase": True}), 400
+    except (data_import.ImportError_, data_bundle.BundleError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+def _uploaded_file(data: dict):
+    """(filename, bytes) from {filename, content_base64}; (None, error response) when missing / unreadable."""
+    import base64
+    import binascii
+    content = data.get("content_base64")
+    if not isinstance(content, str) or not content:
+        return None, (jsonify({"error": "Choose a file to upload."}), 400)
+    try:
+        raw = base64.b64decode(content.split(",", 1)[-1], validate=True)
+    except (binascii.Error, ValueError):
+        return None, (jsonify({"error": "The file could not be read; choose it again."}), 400)
+    return (str(data.get("filename") or "")[:200], raw), None
+
+
+@app.get("/api/setup/import/template")
+def setup_import_template_route():
+    import data_import
+    if request.args.get("format", "xlsx") == "csv":
+        return send_file(io.BytesIO(data_import.template_csv()), mimetype="text/csv", as_attachment=True,
+                         download_name="scalefox-import-template.csv")
+    return send_file(io.BytesIO(data_import.template_xlsx()), as_attachment=True,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     download_name="scalefox-import-template.xlsx")
+
+
+@app.post("/api/setup/import/preview")
+def setup_import_preview_route():
+    """{filename, content_base64} (.csv / .xlsx) -> checked rows + token. Nothing is saved."""
+    import data_import
+    request.max_content_length = 3 * 1024 * 1024  # a 1.5 MB file as base64 in JSON
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Send {filename, content_base64}."}), 400
+    upload, error = _uploaded_file(data)
+    if error:
+        return error
+    return _import_call(data_import.preview_file, upload[0], upload[1], _user())
+
+
+@app.post("/api/setup/import/confirm")
+def setup_import_confirm_route():
+    """{token} from a preview -> save the rows that passed; result per row."""
+    import data_import
+    data = request.get_json(silent=True) or {}
+    return _import_call(data_import.confirm, data.get("token"), _user())
+
+
+@app.post("/api/setup/import/cancel")
+def setup_import_cancel_route():
+    import data_import
+    data = request.get_json(silent=True) or {}
+    return _import_call(data_import.cancel, data.get("token"))
+
+
+@app.post("/api/setup/bundle/preview")
+def setup_bundle_preview_route():
+    """{filename, content_base64, passphrase}: open a Scalefox data file -> same preview as a spreadsheet import."""
+    import data_import
+    request.max_content_length = DATA_FILE_MAX_BYTES  # order history can make a data file larger than 2 MB
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Send {filename, content_base64, passphrase}."}), 400
+    upload, error = _uploaded_file(data)
+    if error:
+        return error
+    return _import_call(data_import.preview_bundle, upload[1], str(data.get("passphrase") or ""), _user())
+
+
+@app.post("/api/setup/export")
+def setup_export_route():
+    """{passphrase} -> the data file (download). The passphrase is never stored."""
+    import data_bundle
+    import db
+    data = request.get_json(silent=True) or {}
+    try:
+        out = data_bundle.export_file(str(data.get("passphrase") or ""), _user())
+    except data_bundle.BundleError as exc:
+        return jsonify({"error": str(exc)}), 400
+    db.audit("data_export", "bundle", " ".join(f"{k}={v}" for k, v in sorted(out["counts"].items())),
+             _user().get("username", "dashboard"))
+    resp = send_file(io.BytesIO(out["data"]), mimetype="application/octet-stream", as_attachment=True,
+                     download_name=data_bundle.safe_name(out["filename"]))
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Scalefox-Counts"] = json.dumps(out["counts"], separators=(",", ":"))
+    return resp
+
+
 # 16 Dec 2026 (owner): delivery address book; the person picks the address for each order
 @app.get("/api/setup/addresses")
 def setup_addresses_route():

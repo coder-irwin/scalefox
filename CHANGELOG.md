@@ -17,6 +17,12 @@
 - Order window: on stores that pay UPI by QR, the note now says that a UPI ID is typed only if the store asks for one.
   Tests now show that the chosen profiles, delivery address, card and UPI ID reach the payment step on all 5
   marketplaces, and that orders still wait for Approve unless "Approve each order myself" was unticked for that run.
+- Account Setup -> Import / move data (admin): import store profiles (email / phone, optional store password, UPI ID,
+  GSTIN), cards (with CVV), delivery addresses and payment defaults from an Excel or CSV file (template to download),
+  with a per-row check table before anything is saved; re-importing updates instead of duplicating. "Export my data"
+  writes one passphrase-protected `.scalefox` file (profiles, saved passwords, cards, addresses, people, order history,
+  payment defaults) that "Import a data file" opens on another computer. Store sign-ins do not move; the person signs
+  in again there. See the user guide, 5.9 and 5.10.
 
 ## v1.0.6
 First published release with the client's Windows fixes (v1.0.4 and v1.0.5 were tagged but not published: v1.0.4's

@@ -3,6 +3,7 @@ import { UNIFIED_API_BASE } from "../services/scrapersConfig";
 import "./SetupPage.css";
 import { AddressBookStep } from "./AddressBook";
 import PeopleStep, { KeepAliveBanner } from "./PeopleStep";
+import DataTransferStep from "./DataTransferStep";
 import { InboxPanel, StatusBadge, StoreSigninPanel, profileStatus, useMailboxes } from "./SetupSignin";
 import { cardNetwork, cardNumberProblem, cvvProblem, emailProblem, expiryProblem, gstinProblem, isValidGstin, loginProblem } from "../utils/setupValidation";
 import { CHECK_CEILING_MS, STILL_CHECKING_TEXT, waitForSigninCheck } from "../utils/signinCheck";
@@ -25,6 +26,7 @@ const STEPS = [
   { id: "cards", label: "Cards" },
   { id: "payments", label: "Payment defaults" },
   { id: "email", label: "Email alerts", advanced: true },  // 27 Dec 2026: owner-style SMTP alerts, behind the toggle
+  { id: "transfer", label: "Import / move data" },  // 28 Dec 2026: spreadsheet import + data file (admin only)
   { id: "review", label: "Review" },
 ];
 
@@ -891,6 +893,7 @@ export default function SetupPage({ onDone, onRestartWizard }) {
       {overview && step === "cards" && <CardsStep overview={overview} reload={load} />}
       {overview && step === "payments" && <PaymentsStep overview={overview} reload={load} />}
       {overview && step === "email" && <EmailStep overview={overview} reload={load} />}
+      {overview && step === "transfer" && <DataTransferStep reload={load} />}
       {overview && step === "review" && <ReviewStep overview={overview} goTo={setStep} onDone={onDone} />}
       {overview?.role === "client" && step === "review" && (
         <p className="setup-msg warn">Payment defaults and email alerts are managed by the admin.</p>
