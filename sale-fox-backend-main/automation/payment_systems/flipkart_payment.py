@@ -1065,10 +1065,14 @@ return btns.every(b => {   // the first ancestor naming Cash on Delivery must be
     _NETBANK_FIND_JS = r"""const want = arguments[0].toLowerCase().replace(/\s+/g, ' ').trim();
       const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
         return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; };
+      // 28 Dec 2026 review: the row must START with the bank's name ('Bank of India' never matches 'State Bank of India');
+      // exact name first, then a Retail variant ('Punjab National Bank - Retail Banking' before '- Corporate Banking')
+      const low = e => (e.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const hits = [...document.querySelectorAll('label, li, span, div, p, button, a')].filter(e => {
-        const t = (e.innerText || '').replace(/\s+/g, ' ').trim();
-        return t && t.length <= 90 && t.toLowerCase().includes(want) && !/%|discount|cashback|offer/i.test(t) && vis(e); });
-      hits.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+        const t = low(e);
+        return t && t.length <= 90 && (t === want || t.startsWith(want + ' ')) && !/%|discount|cashback|offer/i.test(t) && vis(e); });
+      const rank = e => [low(e) === want ? 0 : 1, /retail/.test(low(e)) ? 0 : 1, low(e).length];
+      hits.sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
       return hits[0] || null;"""
 
     def _choose_net_banking_bank(self, driver, engine, bank: str) -> None:
@@ -1105,7 +1109,9 @@ return btns.every(b => {   // the first ancestor naming Cash on Delivery must be
             return  # no bank radios on this page (older layouts): the click above is all there is to check
         norm = lambda t: " ".join(re.findall(r"[a-z0-9]+", str(t or "").lower()))
         have = norm(chosen)
-        if not have or not any(norm(n) and (norm(n) in have or have in norm(n)) for n in names):
+        # exact name, or the name followed by more words ('punjab national bank retail banking'); never a name that only
+        # CONTAINS the chosen one ('state bank of india' is not 'bank of india')
+        if not have or not any(norm(n) and (have == norm(n) or have.startswith(norm(n) + " ")) for n in names):
             # the page opens with its first bank already checked: Pay would pay with THAT bank
             raise RuntimeError(f"Flipkart kept '{chosen or 'no bank'}' selected for Net Banking, not '{bank}'. "
                                "Nothing was paid.")

@@ -326,6 +326,14 @@ class FlipkartNetBanking(ReplicaBase):
         self.assertIn("State Bank of India", str(ctx.exception))
         self.assertIn("Nothing was paid", str(ctx.exception))
 
+    def test_bank_only_contained_in_another_name_is_never_paid_with_that_other_bank(self):
+        # 28 Dec 2026 review: 'Bank of India' is inside 'State Bank of India' (the pre-checked first bank) and is not on
+        # this page at all: the run must stop, never pay with State Bank of India
+        with self.assertRaises(RuntimeError) as ctx:
+            self.pay("?all=inline", "Bank of India")
+        self.assertIsNone(self.flag("pay"), f"Pay pressed with {self.flag('pay_method')}")
+        self.assertIn("Nothing was paid", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
