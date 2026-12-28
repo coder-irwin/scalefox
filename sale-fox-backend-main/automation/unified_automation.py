@@ -4964,18 +4964,23 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
             return e.offsetWidth && e.offsetHeight && e.childElementCount <= 2 && re.test((e.innerText || '').trim())
               && (top === null || r.top < top); }).sort((a, b) => a.innerText.length - b.innerText.length)[0] || null;""", pattern, top)
 
+    # 28 Dec 2026 (client report, Windows; JioMart's header read live as a guest the same day): with no delivery address
+    # selected the header reads 'Location ⌄ MUMBAI, MAHARASHTRA, 400001, INDIA' (JioMart's default) instead of
+    # 'Home ⌄ <address>', and the same 'Select delivery location' panel opens from it
+    chooser_words = r"^(Home|Work|Other|Location)$"
+
     def header_address():
         return driver.execute_script(r"""const h = [...document.querySelectorAll('header *, div, span')].find(e => {
-            const r = e.getBoundingClientRect(); return e.offsetWidth && r.top < 70 && /^(Home|Work|Other)$/.test((e.innerText || '').trim()); });
+            const r = e.getBoundingClientRect(); return e.offsetWidth && r.top < 70 && new RegExp(arguments[0]).test((e.innerText || '').trim()); });
           if (!h) return '';
           let n = h; for (let i = 0; i < 3 && n.parentElement; i++) n = n.parentElement;
-          return (n.innerText || '').slice(0, 300);""") or ""
+          return (n.innerText || '').slice(0, 300);""", chooser_words) or ""
 
     def body():
         return driver.find_element(By.TAG_NAME, "body").text
 
     # the header shows only the start of the address; the chooser shows it in full
-    chooser = leaf(r"^(Home|Work|Other)$", 70)
+    chooser = leaf(chooser_words, 70)
     if chooser is None:
         _signin_wall_stop(driver, "JioMart")  # 27 Dec 2026 (H4): a sign-in wall says so (bulk skips the profile)
         raise RuntimeError("JioMart's page shows no delivery-address chooser in the header. Nothing was ordered.")
@@ -5005,7 +5010,10 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
           let n = arguments[0];
           for (let i = 0; i < 3 && n.parentElement && one(n.parentElement.innerText); i++) n = n.parentElement;
           return n.innerText || '';""", match) or ""
-        if re.search(r"current location|you.?re here", here, re.I):
+        # 28 Dec 2026: with ONE saved address the climb above reaches the whole panel, whose 'Use current location' row
+        # (a GPS button, seen live) is not the "this is the current address" mark: it made the step say "already
+        # delivers" while the header still showed JioMart's default location
+        if re.search(r"(?<!use )current location|you.?re here", here, re.I):
             engine.log(f"JioMart already delivers to the chosen address ({addr.get('label')}).", "SUCCESS")
             close = leaf(r"^\s*$", 70)  # the X above the panel
             driver.get(driver.current_url)
@@ -5014,14 +5022,19 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
         click(match)
         how = "chose the saved address"
     else:
-        add = leaf(r"^Add new address$")
-        if add is None:
+        add = leaf(r"^\+?\s*Add new address$")
+        search_js = ("return [...document.querySelectorAll('input')].find(i => i.offsetWidth && "
+                     "/search for (?:area|building)/i.test(i.placeholder || '')) || null")
+        if add is not None:
+            click(add)
+        elif driver.execute_script(search_js) is None:
             raise RuntimeError("JioMart showed no 'Add new address'. Nothing was ordered.")
-        click(add)
+        # else 28 Dec 2026: the panel opened from 'Location' may show only its own 'Search for building, area, street
+        # name' box (seen live as a guest): the same map search below starts there
         box = None
         for _ in range(16):
             time.sleep(0.5)
-            box = driver.execute_script("return [...document.querySelectorAll('input')].find(i => i.offsetWidth && /search for (?:area|building)/i.test(i.placeholder || '')) || null")
+            box = driver.execute_script(search_js)
             if box is not None:
                 break
         if box is None:
@@ -6141,6 +6154,15 @@ def run_generic_store_pipeline(
         if chosen_addr and str(brand_name).lower().startswith("reliance"):
             _cancel_point(engine)
             _reliance_apply_chosen_address(driver, engine, chosen_addr)  # 16 Dec 2026: the header PIN decides availability
+        if chosen_addr and brand_name.lower() == "jiomart":
+            # 28 Dec 2026 (client report, Windows, 11:44 / 11:47): JioMart's product page judges availability for the
+            # HEADER location. The chosen address was applied only at the cart, after Add to Cart, so a signed-in account
+            # with no address selected (header 'Location ⌄ MUMBAI, MAHARASHTRA, 400001', no 'Select your location'
+            # pop-up for _jiomart_set_location) had its phone read as 'Currently unavailable' for Mumbai. Apply it first;
+            # the cart step below checks it again.
+            _cancel_point(engine)
+            _jiomart_set_location(driver, engine, delivery_pin("jiomart", _run_account(engine)))  # a blocking pop-up first
+            _jiomart_apply_chosen_address(driver, engine, chosen_addr)
 
         cart_before = None
         if (engine.run_context or {}).get("rehearsal") and brand_name == "Amazon":
