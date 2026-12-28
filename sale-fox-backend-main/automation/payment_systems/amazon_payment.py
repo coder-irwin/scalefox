@@ -27,7 +27,10 @@ from .base_payment import (_COD_SELECTED_JS, BasePaymentSystem, note_final_press
 # 28 Dec 2026 (end-to-end pass on a slow connection): Amazon's checkout fills its sections in after the page loads
 # ("Loading your payment information..." / "Loading your address information..."). Reading a section while that
 # spinner shows gave "Amazon did not show a Net Banking option" and "address list did not open"; wait it out first.
-AMAZON_LOADING_RE = re.compile(r"Loading your (?:payment|address|delivery|order|shipping) information", re.I)
+# 28 Dec 2026 23:34 (same pass): after "Use this payment method" Amazon shows "Setting your payment method..." while it
+# applies the choice; the final button only appears afterwards.
+AMAZON_LOADING_RE = re.compile(r"Loading your (?:payment|address|delivery|order|shipping) information"
+                               r"|(?:Setting|Saving|Updating) your (?:payment|address|delivery|order|shipping)", re.I)
 _BODY_TEXT_JS = "return (document.body && document.body.innerText) || ''"
 
 
@@ -543,7 +546,13 @@ return [...document.querySelectorAll('input[type=radio]')].some(i => {
         # Held by the approval pause (approval_id); continues only after a person approves this order + total.
         # The button can appear a moment after "Use this payment method" (9 Dec 2026, profile 2): look for up to 12 s.
         clicked = False
-        for _ in range(12):
+        started = time.monotonic()
+        deadline = started + 12
+        while time.monotonic() < deadline:
+            if amazon_still_loading(driver):  # 28 Dec 2026: 'Setting your payment method...': wait, up to 60 s in all
+                deadline = max(deadline, min(started + 60, time.monotonic() + 2))
+                time.sleep(1)
+                continue
             try:
                 if "/offers" in (driver.current_url or ""):
                     self._settle_and_clear_prime(driver, engine)

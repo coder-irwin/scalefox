@@ -63,6 +63,7 @@ class HelperTests(unittest.TestCase):
     def test_other_text_is_not_a_spinner(self):
         self.assertFalse(ap.AMAZON_LOADING_RE.search("Delivering to Test Person ... Order Total ₹134.00"))
         self.assertTrue(ap.AMAZON_LOADING_RE.search("Select a delivery address\\nLoading your address information..."))
+        self.assertTrue(ap.AMAZON_LOADING_RE.search("Payment method\\nSetting your payment method..."))  # 23:34 live
 
 
 class NetBankingWaitsForTheSectionTests(unittest.TestCase):
