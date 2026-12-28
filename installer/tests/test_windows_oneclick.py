@@ -123,15 +123,15 @@ class ChromeInstalledWhenMissingTests(unittest.TestCase):
             inst.check_chrome()
         dl.assert_not_called()
 
-    def test_signature_check_reads_windows_answer(self):
+    def test_signature_check_needs_a_valid_signature_and_google_as_signer(self):
         inst = self.make(7641)
-        cases = [("Valid|CN=Google LLC, O=Google LLC, L=Mountain View, S=California, C=US", True),
-                 ("Valid|CN=Example Corp, O=Example Corp", False),
-                 ("HashMismatch|CN=Google LLC, O=Google LLC", False),
-                 ("NotSigned|", False)]
-        for answer, ok in cases:
-            with mock.patch.object(inst, "run", return_value=subprocess.CompletedProcess([], 0, answer + "\n", "")):
-                self.assertEqual(inst.chrome_signed_by_google(Path("ChromeSetup.exe")), ok, answer)
+        google = "CN=Google LLC, O=Google LLC, L=Mountain View, S=California, C=US"
+        cases = [(True, google, True), (True, "CN=Example Corp, O=Example Corp", False), (False, google, False),
+                 (None, google, False), (True, "", False)]
+        for valid, subject, ok in cases:
+            with mock.patch.object(I, "windows_signature_valid", return_value=valid), \
+                    mock.patch.object(inst, "run", return_value=subprocess.CompletedProcess([], 0, subject, "")):
+                self.assertEqual(inst.chrome_signed_by_google(Path("ChromeSetup.exe")), ok, (valid, subject))
 
 
 class OneFileSetupTests(unittest.TestCase):
@@ -166,8 +166,11 @@ class SignatureCheckOnWindowsTests(unittest.TestCase):
         inst.dry_system = False
         inst.install_root.mkdir(parents=True)
         inst.setup_logging(root / "sig.log")
-        notepad = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "notepad.exe"
-        self.assertFalse(inst.chrome_signed_by_google(notepad))  # real PowerShell check: signed, but not by Google
+        system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        self.assertFalse(inst.chrome_signed_by_google(system32 / "notepad.exe"))  # real checks: not Google
+        unsigned = Path(S.make_tmp("oneclick-unsigned-")) / "x.exe"
+        unsigned.write_bytes(b"MZ" + b"\0" * 64)
+        self.assertFalse(I.windows_signature_valid(unsigned))  # WinVerifyTrust: no valid signature
 
 
 if __name__ == "__main__":

@@ -1316,25 +1316,27 @@ class Installer:
         self.info("settings: %s (port %s)", settings_path, settings["port"])
 
     def chrome_signed_by_google(self, path: Path) -> bool:
-        """Windows' own signature check: a valid Authenticode signature whose signer is Google LLC."""
-        script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:SCALEFOX_SIGNED_FILE; "
-                  "if ($s.SignerCertificate) { $who = $s.SignerCertificate.Subject } else { $who = '' }; "
-                  "Write-Output ([string]$s.Status + '|' + $who)")
+        """Windows' own checks: WinVerifyTrust says the file's Authenticode signature is valid and trusted, and the
+        signing certificate belongs to Google LLC. 28 Dec 2026 (GitHub's Windows runner): Get-AuthenticodeSignature
+        could not load its PowerShell module there, so the validity check uses the Windows API directly and the signer
+        name comes from plain .NET (no PowerShell module)."""
+        valid = windows_signature_valid(path)
+        script = ("[Console]::Out.Write([System.Security.Cryptography.X509Certificates.X509Certificate]::"
+                  "CreateFromSignedFile($env:SCALEFOX_SIGNED_FILE).Subject)")
         env = clean_env()
         env["SCALEFOX_SIGNED_FILE"] = str(path)
-        # Windows PowerShell 5.1 started from a newer PowerShell inherits its module path and then cannot load its own
-        # Microsoft.PowerShell.Security module (seen on GitHub's Windows runner): use its default module path
-        env.pop("PSModulePath", None)
+        env.pop("PSModulePath", None)  # Windows PowerShell 5.1 with its own module path (see Scalefox-Setup.bat)
         ps_exe = str(PureWindowsPath(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell"
                      / "v1.0" / "powershell.exe")
         try:
-            out = self.run([ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-                            script], env=env, check=False, timeout=120)
+            out = self.run([ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                           env=env, check=False, timeout=120)
+            signer = (out.stdout or "").strip() if out.returncode == 0 else ""
         except (InstallError, OSError):
-            return False
-        status, _, signer = (out.stdout or "").strip().partition("|")
-        self.info("Chrome installer signature: %s (%s)", status or "unknown", signer[:120] or "no signer")
-        return out.returncode == 0 and status == "Valid" and bool(CHROME_SIGNER_RE.search(signer))
+            signer = ""
+        self.info("Chrome installer signature: %s, signed by: %s", "valid" if valid else "NOT valid",
+                  signer[:120] or "unknown")
+        return valid is True and bool(CHROME_SIGNER_RE.search(signer))
 
     def install_chrome_windows(self, wait_s: float = 180.0) -> Optional[str]:
         """Download Google's per-user Chrome installer, check Google's signature, run it silently; the chrome.exe path
@@ -1635,6 +1637,52 @@ class Installer:
 # =========================================================================== network / git helpers
 
 _OPENER = urllib.request.build_opener()
+
+
+def windows_signature_valid(path) -> Optional[bool]:
+    """WinVerifyTrust (WINTRUST_ACTION_GENERIC_VERIFY_V2, no UI, whole chain): True = the file carries a valid, trusted
+    Authenticode signature; False = it does not; None = not Windows / the check could not run."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Guid(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                        ("Data4", ctypes.c_ubyte * 8)]
+
+        class _FileInfo(ctypes.Structure):
+            _fields_ = [("cbStruct", wintypes.DWORD), ("pcwszFilePath", wintypes.LPCWSTR), ("hFile", wintypes.HANDLE),
+                        ("pgKnownSubject", ctypes.c_void_p)]
+
+        class _TrustData(ctypes.Structure):
+            _fields_ = [("cbStruct", wintypes.DWORD), ("pPolicyCallbackData", ctypes.c_void_p),
+                        ("pSIPClientData", ctypes.c_void_p), ("dwUIChoice", wintypes.DWORD),
+                        ("fdwRevocationChecks", wintypes.DWORD), ("dwUnionChoice", wintypes.DWORD),
+                        ("pFile", ctypes.POINTER(_FileInfo)), ("dwStateAction", wintypes.DWORD),
+                        ("hWVTStateData", wintypes.HANDLE), ("pwszURLReference", wintypes.LPCWSTR),
+                        ("dwProvFlags", wintypes.DWORD), ("dwUIContext", wintypes.DWORD),
+                        ("pSignatureSettings", ctypes.c_void_p)]
+
+        action = _Guid(0x00AAC56B, 0xCD44, 0x11D0, (ctypes.c_ubyte * 8)(0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE))
+        info = _FileInfo(ctypes.sizeof(_FileInfo), str(path), None, None)
+        data = _TrustData()
+        data.cbStruct = ctypes.sizeof(_TrustData)
+        data.dwUIChoice = 2            # WTD_UI_NONE
+        data.fdwRevocationChecks = 0   # WTD_REVOKE_NONE
+        data.dwUnionChoice = 1         # WTD_CHOICE_FILE
+        data.pFile = ctypes.pointer(info)
+        data.dwStateAction = 1         # WTD_STATEACTION_VERIFY
+        wvt = ctypes.windll.wintrust.WinVerifyTrust
+        wvt.argtypes = [wintypes.HWND, ctypes.POINTER(_Guid), ctypes.c_void_p]
+        wvt.restype = ctypes.c_long
+        result = wvt(None, ctypes.byref(action), ctypes.byref(data))
+        data.dwStateAction = 2         # WTD_STATEACTION_CLOSE
+        wvt(None, ctypes.byref(action), ctypes.byref(data))
+        return result == 0
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def download(url: str, dest: Path, timeout: float = 120) -> None:
