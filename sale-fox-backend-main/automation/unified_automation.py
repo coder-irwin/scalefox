@@ -5371,13 +5371,20 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
         raise RuntimeError("Amazon's checkout shows no 'Change' for the delivery address. Nothing was ordered.")
     click(change, "'Change' (delivery address)")
     radios = []
-    for _ in range(20):
+    # 28 Dec 2026 (end-to-end pass, slow connection): 10 s was not enough while Amazon still showed "Loading your
+    # address information..."; wait 10 s, and as long as that spinner shows, up to 60 s in all (real time).
+    from payment_systems.amazon_payment import amazon_still_loading
+    started = time.monotonic()
+    deadline = started + 10
+    while time.monotonic() < deadline:
         time.sleep(0.5)
         radios = driver.execute_script(r"""return [...document.querySelectorAll('input[type=radio][name=destinationSubmissionUrl]')]
           .map(r => [r, ((r.closest('label') || r.closest('.a-radio') || r.parentElement.parentElement || r).innerText || '')
             + ' ' + ((r.closest('.a-row, .a-box, div') || {}).innerText || '')]);""") or []
         if radios:
             break
+        if amazon_still_loading(driver):
+            deadline = max(deadline, min(started + 60, time.monotonic() + 2))
     if not radios:
         # 16 Dec 2026 19:07 (Flow 5b, 2 units on profile 1): the list rendered late and the step wrongly reported
         # "no 'Add a new delivery address'"; the same profile chose the saved address a minute later.

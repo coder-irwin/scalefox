@@ -24,6 +24,30 @@ from .base_payment import (_COD_SELECTED_JS, BasePaymentSystem, note_final_press
                            click_pay_button, decline_save_card_prompt, save_card_prompt_visible, settle_after_pay,
                            CARD_REFUSAL_RE, CARD_REFUSAL_SENTENCE_JS, select_all_key, split_expiry, untick_save_card_boxes)
 
+# 28 Dec 2026 (end-to-end pass on a slow connection): Amazon's checkout fills its sections in after the page loads
+# ("Loading your payment information..." / "Loading your address information..."). Reading a section while that
+# spinner shows gave "Amazon did not show a Net Banking option" and "address list did not open"; wait it out first.
+AMAZON_LOADING_RE = re.compile(r"Loading your (?:payment|address|delivery|order|shipping) information", re.I)
+_BODY_TEXT_JS = "return (document.body && document.body.innerText) || ''"
+
+
+def amazon_still_loading(driver) -> bool:
+    try:
+        return bool(AMAZON_LOADING_RE.search(driver.execute_script(_BODY_TEXT_JS) or ""))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def wait_amazon_sections_loaded(driver, timeout: float = 45.0) -> bool:
+    """Wait (real time, max `timeout` s) until no Amazon checkout section says 'Loading your ... information'."""
+    end = time.monotonic() + timeout
+    while amazon_still_loading(driver):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.5)
+    return True
+
+
 logger = logging.getLogger("AmazonPaymentSystem")
 
 
@@ -56,6 +80,8 @@ class AmazonPaymentSystem(BasePaymentSystem):
         from order_log import note_store_address
         note_store_address(engine, driver)  # 17 Dec 2026: blank 'Delivery address' rows
         self._advance_to_payment(driver, engine)
+        if not wait_amazon_sections_loaded(driver):
+            engine.log("Amazon's payment section was still loading after 45 s; reading it anyway.", "WARNING")
 
         if "cod" in p_meth:
             return self._pay_cod(driver, engine, product_name)
@@ -476,7 +502,17 @@ return [...document.querySelectorAll('input[type=radio]')].some(i => {
                         time.sleep(2)
                         break
         else:
-            if not self._click_label(driver, "net banking"):
+            clicked, end = False, time.monotonic() + 15
+            while not clicked:  # the option can appear a moment after the section stops loading
+                wait_amazon_sections_loaded(driver)
+                clicked = self._click_label(driver, "net banking")
+                if clicked or time.monotonic() >= end:
+                    break
+                time.sleep(1)
+            if not clicked:
+                if amazon_still_loading(driver):
+                    raise RuntimeError("Amazon's payment section was still loading after a minute, so Net Banking could "
+                                       "not be chosen (slow connection?). Nothing was paid; try again.")
                 raise RuntimeError("Amazon did not show a Net Banking option. Nothing was paid.")
             time.sleep(1)
             bank = str((getattr(engine, "run_context", None) or {}).get("bank_name") or "").strip()
