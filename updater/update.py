@@ -633,6 +633,9 @@ def run_cmd(cmd: List[str], timeout: int = 600, cwd=None, env=None) -> subproces
                           **_no_window_kw())
 
 
+_DEFAULT_RUN_CMD = run_cmd
+
+
 def _tail(text: str, lines: int = 12) -> str:
     return "\n".join((text or "").strip().splitlines()[-lines:])
 
@@ -868,10 +871,27 @@ class UvInstaller:
         env = self.env(layout)
         python = self.interpreter or self.managed_python(uv, layout, env, log)
         log(f"uv venv --python {python} {venv_dir}")
-        _check_run("install", "uv venv", [uv, "venv", "--python", python, str(venv_dir)], 900, env=env)
+        self._create_venv(uv, python, venv_dir, python_path, layout, env, log)
         log(f"uv pip install -r {lock_file.name}")
         _check_run("install", "uv pip install", [uv, "pip", "install", "--python", str(python_path),
                                                  "-r", str(lock_file)], 1800, env=env)
+
+    @staticmethod
+    def _create_venv(uv: str, python: str, venv_dir: Path, python_path: Path, layout: Layout,
+                     env: Dict[str, str], log: Callable) -> None:
+        if not layout.windows:
+            _check_run("install", "uv venv", [uv, "venv", "--python", python, str(venv_dir)], 900, env=env)
+            return
+        try:
+            _check_run("install", "uv venv", [uv, "venv", "--python", python, str(venv_dir)], 900, env=env)
+            _check_run("install", "venv probe", [str(python_path), "-c", "import sys"], 30, env=_clean_env())
+        except UpdateError as exc:
+            # Windows Smart App Control can block uv's venv trampoline (os error 4551); stdlib venv works.
+            log(f"uv venv interpreter blocked or failed ({exc.reason}); falling back to python -m venv", "WARN")
+            shutil.rmtree(venv_dir, ignore_errors=True)
+            _check_run("install", "python -m venv", [python, "-m", "venv", "--without-pip", str(venv_dir)],
+                       900, env=_clean_env())
+            _check_run("install", "venv probe", [str(python_path), "-c", "import sys"], 30, env=_clean_env())
 
 
 # --------------------------------------------------------------------------------- launcher restarting
@@ -1153,8 +1173,22 @@ class DirectLauncherRestarter:
             raise UpdateError("restart", f"port {port} is still in use after stopping Scalefox: another program "
                                          "holds it, or the old app could not be stopped (details in update.log)")
 
-    def start(self) -> None:
+    def _launcher_python_for_start(self) -> Path:
         python = self.python(windowed=True)
+        if self.layout.windows and self.runner is _DEFAULT_RUN_CMD:
+            try:
+                out = run_cmd([str(python), "-c", "import sys"], timeout=30, env=self.env())
+                ok = out.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+            if not ok:
+                fallback = self.python(windowed=False)
+                self.log(f"launcher pythonw.exe blocked or failed; falling back to {fallback.name}", "WARN")
+                return fallback
+        return python
+
+    def start(self) -> None:
+        python = self._launcher_python_for_start()
         self._check_files(python)
         kw = {"cwd": str(self.layout.home), "env": self.env(), "stdin": subprocess.DEVNULL,
               "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}

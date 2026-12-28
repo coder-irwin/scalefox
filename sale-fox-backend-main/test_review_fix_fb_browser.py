@@ -80,6 +80,31 @@ PAGES = {
   document.getElementById('codbody').innerHTML = "<button id=place style='width:200px;height:36px'>Place Order</button>";
   document.getElementById('place').addEventListener('click', () => {{ press('place');
     document.body.innerHTML = '<h2>Thanks for shopping with us</h2>'; }}); }});</script>""",
+    # 28 Dec 2026 (client, Windows): Flipkart's revamped desktop payment page. Left: the method list; right:
+    # section#right-section with the chosen method. With the COD handling fee the panel has NO 'Cash on Delivery' title,
+    # only the fee words and Flipkart's own <button id=cod-place-order>Place Order</button>.
+    "/payments/fk_revamped": f"""<h3>Complete Payment</h3><section style='display:flex'>
+<div data-testid=payment-options-list style='width:600px'><div style='{ROW}'>Recommended for You</div>
+<div style='{ROW}'><div>UPI</div><div>Pay by any UPI app</div></div>
+<div style='{ROW}'><div>Credit / Debit / ATM Card</div><div>Add and secure cards as per RBI guidelines</div></div>
+<div id=codrow style='{ROW}'><div id=codlabel style='width:200px;height:20px'>Cash on Delivery</div></div>
+<div style='{ROW}'>Have a Flipkart Gift Card?</div></div>
+<section id=right-section style='width:420px'></section></section>
+<div>Selling price (Incl. of all taxes) ₹9,999</div><div>Payment Handling Fee ₹82</div><div>Total Amount ₹10,081</div>
+<script>document.getElementById('codlabel').addEventListener('click', () => {{
+  document.getElementById('right-section').innerHTML = "<div><div>Due to handling costs, a nominal fee of ₹82 will be "
+    + "charged for orders placed using this option. Avoid this fee by paying online now.</div>"
+    + "<button data-testid=payButton id=cod-place-order style='width:300px;height:40px'>Place Order</button></div>";
+  document.getElementById('cod-place-order').addEventListener('click', () => {{ press('place');
+    document.body.innerHTML = '<h2>Thanks for shopping with us</h2>'; }}); }});</script>""",
+    # the same page where the right panel holds another method's Place Order (no COD id): never taken for COD
+    "/payments/fk_revamped_other": f"""<h3>Complete Payment</h3><section style='display:flex'>
+<div data-testid=payment-options-list style='width:600px'><div style='{ROW}'><div>UPI</div><div>Pay by any UPI app</div></div>
+<div id=codrow style='{ROW};color:#999'><div id=codlabel style='width:200px;height:20px'>Cash on Delivery</div></div>
+<div style='{ROW}'>Have a Flipkart Gift Card?</div></div>
+<section id=right-section style='width:420px'><div><div>Gift Card balance covers this order</div>
+<button data-testid=payButton id=gc-place-order style='width:300px;height:40px' onclick="press('place')">Place Order</button></div></section></section>
+<div>Total Amount ₹9,999</div>""",
     # 4. JioMart COD row with its own wording that names UPI; the row (not a label) selects the radio
     "/jio/cod_upi_words": f"""<h3>JioOnePay</h3><div>Amount payable ₹9,999</div>
 <div style='{ROW}'><input type=radio name=pm value=UPI checked><span>UPI</span></div>
@@ -328,6 +353,19 @@ class CodReadBack(ReplicaBase):
         eng = self.flipkart_cod("/payments/fk_on")
         self.assertEqual(self.flag("place"), "1")
         self.assertTrue(eng.finished[-1]["success"])
+
+    def test_flipkart_revamped_cod_panel_without_title_is_placed(self):
+        # 28 Dec 2026 client report: "Flipkart did not select Cash on Delivery after it was clicked (the Place Order
+        # button on screen is not in the Cash on Delivery row)" on the revamped page; COD was selected.
+        eng = self.flipkart_cod("/payments/fk_revamped")
+        self.assertEqual(self.flag("place"), "1")
+        self.assertTrue(eng.finished[-1]["success"])
+
+    def test_flipkart_revamped_other_method_place_order_is_never_taken_for_cod(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.flipkart_cod("/payments/fk_revamped_other")
+        self.assertIsNone(self.flag("place"), "Place Order was pressed although COD was not selected")
+        self.assertIn("Cash on Delivery was not selected", str(ctx.exception))
 
     def jiomart_cod(self, path):
         from payment_systems.jiomart_payment import JioMartPaymentSystem

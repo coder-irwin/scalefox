@@ -1,5 +1,32 @@
 # Changelog
 
+## v1.0.3
+First published release with the Windows Smart App Control fixes (v1.0.2 was tagged, but its release run found the
+repair problem below, so it was never published). Everything listed under v1.0.2, plus:
+- Running the installer again (repair) after an in-app update keeps the version that is running. It used to go back
+  to the version the installer had installed first (for example v1.0.1 after an update to v1.0.2).
+- Flipkart Cash on Delivery on Flipkart's new payment page: the chosen method now opens in a separate panel on the
+  right, and with the COD handling fee that panel has only the fee text and Flipkart's own COD "Place Order" button.
+  The app stopped with "Flipkart did not select Cash on Delivery after it was clicked"; it now recognises that button
+  (a Place Order of another method, such as a gift card, is still never pressed for COD).
+
+## v1.0.2
+Windows 11 laptops with **Smart App Control** turned on (the default on many new laptops) can now install and update
+Scalefox. Found on a real Windows 11 laptop:
+- Install and update no longer fail with "An Application Control policy has blocked this file (os error 4551)":
+  when Windows blocks the Python environment made by `uv`, the installer and the updater build it with Python's own
+  `venv` instead. Smart App Control stays on; no security setting needs changing.
+- Start at login works when Windows blocks `pythonw.exe`: the launcher then runs with `python.exe` and hides its own
+  console window.
+- A test install in another folder no longer removes the real install's start-at-login task.
+- New one-click `INSTALL_WINDOWS.bat` (installs the code of its own folder, from a git clone or the GitHub ZIP) and
+  `WINDOWS_SETUP.md` (requirements, Smart App Control, troubleshooting, logs).
+- `install_windows.bat`: `SCALEFOX_NO_PAUSE=1` skips the final "Press any key" for scripts.
+
+Already installed on a laptop with Smart App Control (v1.0.0 / v1.0.1)? (applies to v1.0.3, the first published release with this fix) The installed updater there is the old one,
+so run the installer once more (double-click `INSTALL_WINDOWS.bat` from the newest code); it keeps all data. After
+that, the dashboard's Update button works.
+
 ## v1.0.1
 First published release (v1.0.0 was tagged but its release checks did not pass, so it was never published).
 Everything listed under v1.0.0, plus:

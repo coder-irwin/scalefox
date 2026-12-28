@@ -318,5 +318,51 @@ class EncodingSafeCliTests(unittest.TestCase):
                 self.assertIn("Tëst", text)                       # representable text stays as it is
 
 
+class SmartAppControlFallbackTests(unittest.TestCase):
+    """Updater must also survive Windows Smart App Control blocking uv venv trampolines or pythonw.exe."""
+
+    def test_uv_installer_falls_back_to_stdlib_venv_on_windows(self):
+        from unittest import mock
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = Path(__import__("tempfile").mkdtemp(prefix="sacupd-", dir=str(TMP_ROOT)))
+        self.addCleanup(__import__("shutil").rmtree, str(tmp), True)
+        lay = update.Layout(tmp / "Scalefox", tmp / "Data", 7607, windows=True)
+        venv = lay.home / "venv-v1.0.1"
+        vpy = venv / "Scripts" / "python.exe"
+        lock = tmp / "requirements.lock"
+        lock.write_text("", encoding="utf-8")
+        calls = []
+
+        def fake_run(cmd, **_kw):
+            calls.append([str(c) for c in cmd])
+            if cmd[-2:] == ["-c", "import sys"] and sum(1 for c in calls if c[-2:] == ["-c", "import sys"]) == 1:
+                return subprocess.CompletedProcess(cmd, 101, "", "Application Control policy blocked")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        inst = update.UvInstaller(uv="C:\\fake\\uv.exe", interpreter="C:\\fake\\python.exe")
+        logs = []
+        with mock.patch.object(update, "run_cmd", side_effect=fake_run):
+            inst.install(venv, lock, vpy, lay, lambda msg, level="INFO": logs.append((level, msg)))
+        self.assertTrue(any(c[:4] == ["C:\\fake\\python.exe", "-m", "venv", "--without-pip"] for c in calls), calls)
+        self.assertTrue(any("falling back to python -m venv" in m for _l, m in logs), logs)
+
+    def test_direct_restarter_falls_back_to_python_exe_when_pythonw_blocked(self):
+        from unittest import mock
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = Path(__import__("tempfile").mkdtemp(prefix="sacdir-", dir=str(TMP_ROOT)))
+        self.addCleanup(__import__("shutil").rmtree, str(tmp), True)
+        lay = update.Layout(tmp / "Scalefox", tmp / "Data", 7608, windows=True)
+        for rel in ("launcher.py", "launcher-venv/Scripts/python.exe", "launcher-venv/Scripts/pythonw.exe"):
+            (lay.home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lay.home / rel).write_text("", encoding="utf-8")
+        pops, logs = [], []
+        r = update.DirectLauncherRestarter(lay, popen=lambda cmd, **kw: pops.append((cmd, kw)),
+                                           log=lambda msg, level="INFO": logs.append((level, msg)))
+        with mock.patch.object(update, "run_cmd", return_value=subprocess.CompletedProcess([], 101, "", "")):
+            r.start()
+        self.assertTrue(pops[0][0][0].endswith("python.exe") and not pops[0][0][0].endswith("pythonw.exe"))
+        self.assertTrue(any("falling back to python.exe" in m for _l, m in logs), logs)
+
+
 if __name__ == "__main__":
     unittest.main()

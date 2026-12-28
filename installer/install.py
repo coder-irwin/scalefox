@@ -882,7 +882,7 @@ class Installer:
                 if remove_autostart:
                     plist.unlink()
                     self.info("removed %s", plist)
-        elif self.is_win and self._windows_task_exists():
+        elif self.is_win and self._windows_task_matches_install():
             cmds = schtasks_commands()
             self.run_system(cmds["end"])
             if remove_autostart:
@@ -986,13 +986,27 @@ class Installer:
         self.info("Scalefox will start at every login (autostart entry; the launcher restarts the app if it stops)")
         self.state["autostart"] = "xdg"
 
-    def _windows_task_exists(self) -> bool:
+    def _windows_task_matches_install(self) -> bool:
+        """True only when the existing Scalefox scheduled task points to THIS install root."""
         if self.dry_system:
             return bool(self.state.get("autostart") == "schtasks")
         try:
-            return self.run(schtasks_commands()["query"], check=False, timeout=60).returncode == 0
+            proc = self.run(["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME, "/XML"], check=False, timeout=60)
         except InstallError:
             return False
+        if proc.returncode != 0:
+            return False
+        xml_text = (proc.stdout or "").lower().replace("\\", "/")
+        roots = {
+            str(self.install_root).lower().replace("\\", "/").rstrip("/"),
+            str(self.install_root.resolve()).lower().replace("\\", "/").rstrip("/"),
+            os.path.realpath(str(self.install_root)).lower().replace("\\", "/").rstrip("/"),
+        }
+        for root in roots:
+            if any(tok in xml_text for tok in (root + "/", f">{root}<", f'"{root}"')):
+                return True
+        self.info("scheduled task %s belongs to a different install folder; leaving it alone", WINDOWS_TASK_NAME)
+        return False
 
     def uv_env(self) -> Dict[str, str]:
         """Shared with the updater (launcher.uv_env == update.uv_env): Python + cache inside the install root."""
@@ -1088,6 +1102,17 @@ class Installer:
         p = Path(source)
         return p.as_uri() if p.is_absolute() and p.exists() else source
 
+    def active_tag(self) -> str:
+        """The version that runs NOW: `current` (macOS/Linux) or current.txt (Windows), which the in-app updater also
+        switches. 28 Dec 2026 (v1.0.2 release run, Windows E2E step 7): a repair kept the tag the installer had last
+        written in install-state.json, so after an in-app update v1.0.1 -> v1.0.2 the repair went back to v1.0.1.
+        Falls back to that state tag when no current release is set. '' = nothing installed."""
+        rel = L.current_release(self.install_root)
+        if rel is not None and L.TAG_RE.match(rel.name) and rel.is_dir():
+            return rel.name
+        tag = str(self.state.get("tag") or "")
+        return tag if tag and L.TAG_RE.match(tag) and (self.releases / tag).is_dir() else ""
+
     def choose_tag(self, kind: str, source: str) -> str:
         if self.args.tag and not L.TAG_RE.match(self.args.tag):
             raise InstallError(f"Invalid version tag {self.args.tag!r}: releases are tagged vX.Y.Z "
@@ -1104,9 +1129,8 @@ class Installer:
         elif kind == "dir":
             vf = Path(source) / "VERSION"
             tag = vf.read_text(encoding="utf-8").strip() if vf.is_file() else "v0.0.0"
-        elif (not self.args.latest and self.state.get("tag") and self.state.get("source") == source
-              and (self.releases / self.state["tag"]).is_dir()):
-            tag = self.state["tag"]
+        elif not self.args.latest and self.state.get("source") == source and self.active_tag():
+            tag = self.active_tag()
             self.info("repair: keeping installed version %s (use --latest for the newest)", tag)
         elif kind == "git":
             out = self.run(["git", "ls-remote", "--tags", "--refs", self.git_url(source)], env=self.git_env(),
@@ -1171,15 +1195,30 @@ class Installer:
         self.state.update({"tag": tag, "source": source, "source_kind": kind})
         return tag, final
 
+    def _create_venv(self, python: str, venv: Path) -> Path:
+        rmtree(venv)
+        vpy = L.venv_python(venv, system=self.system)
+        if not self.is_win:
+            self.run([self.uv, "venv", "--python", python, str(venv)], env=self.uv_env())
+            return vpy
+        try:
+            self.run([self.uv, "venv", "--python", python, str(venv)], env=self.uv_env())
+            self.run([str(vpy), "-c", "import sys"], env=clean_env(), timeout=30)
+            return vpy
+        except (InstallError, OSError):
+            # Windows Smart App Control can block uv's venv trampoline (os error 4551); stdlib venv works.
+            rmtree(venv)
+            self.info("uv venv interpreter blocked or failed; falling back to python -m venv")
+            self.run([python, "-m", "venv", "--without-pip", str(venv)], env=clean_env())
+            return vpy
+
     def build_venv(self, python: str, release: Path, tag: str) -> None:
         lock = L.find_lock_file(release)  # same search order as the updater
         if lock is None:
             raise InstallError(f"requirements.lock not found in {release.name}.",
                                "Every release must ship a pinned requirements.lock.")
         venv = self.app_venv(tag)
-        rmtree(venv)
-        self.run([self.uv, "venv", "--python", python, str(venv)], env=self.uv_env())
-        vpy = L.venv_python(venv, system=self.system)
+        vpy = self._create_venv(python, venv)
         if lock_has_requirements(lock.read_text(encoding="utf-8")):
             self.info("installing pinned packages from %s (this can take a few minutes)",
                       lock.relative_to(release))
@@ -1189,8 +1228,7 @@ class Installer:
         self.run([str(vpy), "-c", "import sys; print(sys.version)"], env=clean_env())
         self.info("app environment ready: %s", venv)
         # The launcher gets its own small venv so the autostart entry survives updates that prune venv-<tag>.
-        rmtree(self.launcher_venv)
-        self.run([self.uv, "venv", "--python", python, str(self.launcher_venv)], env=self.uv_env())
+        self._create_venv(python, self.launcher_venv)
         self.run([str(L.venv_python(self.launcher_venv, system=self.system)), "-c", "import sys"], env=clean_env())
         self.info("launcher environment ready: %s", self.launcher_venv)
 
@@ -1310,7 +1348,7 @@ class Installer:
             self.state["autostart"] = "launchd"
         elif self.is_win:
             xml_path = self.install_root / "scalefox-task.xml"
-            xml = windows_task_xml(str(L.venv_python(self.launcher_venv, system=self.system, windowed=True)),
+            xml = windows_task_xml(str(self.launcher_python()),
                                    str(self.install_root / "launcher.py"), str(self.install_root), windows_user(),
                                    data_root=str(self.data_root))
             xml_path.write_text(xml, encoding="utf-16")
@@ -1387,6 +1425,19 @@ class Installer:
             raise InstallError(f"Port {port} cannot be used{where}, so Scalefox cannot start.", again)
         self.warn(f"Port {port} still looks in use although nothing answers on it; trying anyway. {again}")
 
+    def launcher_python(self) -> Path:
+        py = L.venv_python(self.launcher_venv, system=self.system, windowed=self.is_win)
+        if self.is_win and not self.dry_system:
+            try:
+                proc = self.run([str(py), "-c", "import sys"], env=clean_env(), check=False, timeout=30)
+            except (InstallError, OSError):
+                proc = None
+            if proc is None or proc.returncode != 0:
+                fallback = L.venv_python(self.launcher_venv, system=self.system, windowed=False)
+                self.info("launcher pythonw.exe blocked or failed; falling back to %s", fallback.name)
+                return fallback
+        return py
+
     def launcher_env(self) -> Dict[str, str]:
         env = clean_env()
         env["SCALEFOX_HOME"] = str(self.install_root)
@@ -1399,7 +1450,7 @@ class Installer:
             if self.port_busy(port):
                 raise InstallError(f"Port {port} is already used by another program, so Scalefox cannot start.",
                                    "Close that program (or restart the computer) and run the installer again.")
-            py = L.venv_python(self.launcher_venv, system=self.system, windowed=self.is_win)
+            py = self.launcher_python()
             cmd = [str(py), str(self.install_root / "launcher.py")]
             kwargs = {}
             if self.is_win:

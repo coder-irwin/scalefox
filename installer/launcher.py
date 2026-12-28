@@ -1028,6 +1028,64 @@ class Supervisor:
 
 # --------------------------------------------------------------------------- entry points
 
+def console_is_ours(image_names: List[str]) -> bool:
+    """True when every process attached to this console is a Python interpreter (the venv's python.exe redirector and
+    the real python.exe): Windows made the console just for this launcher (a scheduled task or a double-click), not a
+    terminal the person opened (cmd.exe / powershell.exe / WindowsTerminal would be in the list)."""
+    names = [str(n or "").lower() for n in image_names]
+    return bool(names) and all(n in ("python.exe", "pythonw.exe") for n in names)
+
+
+def hide_own_console() -> bool:
+    """28 Dec 2026 (client's Windows 11 laptop, Smart App Control ON): pythonw.exe is blocked, so the start-at-login
+    task runs the launcher with python.exe, which opens a black console window at every login (closing it stopped the
+    launcher). Hide that window when it belongs to this launcher only (console_is_ours). Never raises; False = left as
+    it was (not Windows, no console, a person's terminal, or any API failure)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32.GetConsoleWindow.restype = wintypes.HWND
+        k32.GetConsoleProcessList.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
+        k32.GetConsoleProcessList.restype = wintypes.DWORD
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                   ctypes.POINTER(wintypes.DWORD)]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        hwnd = k32.GetConsoleWindow()
+        if not hwnd:
+            return False
+        pids = (wintypes.DWORD * 32)()
+        count = k32.GetConsoleProcessList(pids, 32)
+        if not 0 < count <= 32:
+            return False
+        names = []
+        for i in range(count):
+            handle = k32.OpenProcess(0x1000, False, pids[i])  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                size = wintypes.DWORD(32768)
+                if not k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    return False
+                names.append(buf.value.replace("/", "\\").rsplit("\\", 1)[-1])
+            finally:
+                k32.CloseHandle(handle)
+        if not console_is_ours(names):
+            return False
+        u32.ShowWindow(hwnd, 0)  # SW_HIDE
+        return True
+    except Exception:  # noqa: BLE001 - cosmetic; the launcher must start anyway
+        return False
+
+
 def safe_stdio() -> None:
     """Never crash on printing: a Windows console / pipe without UTF-8 uses the ANSI code page (cp1252), which cannot
     encode text such as uv's '╰─▶' or a non-Latin folder name. Keep the stream's encoding, escape what it cannot
@@ -1116,6 +1174,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.data_dir:
         os.environ["SCALEFOX_DATA_DIR"] = args.data_dir
 
+    if not (args.stop or args.status):
+        hide_own_console()  # Windows: python.exe fallback (Smart App Control) opens a console; hide it if it is ours
     install_root, data_root = resolve_roots()
     port = resolve_port(data_root)
     rd = run_dir(data_root)

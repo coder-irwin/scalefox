@@ -742,6 +742,11 @@ const btns = [...document.querySelectorAll('button, a, div, span')].filter(e => 
   && /^(place order|confirm order)$/i.test(norm(e.innerText)) && ![...e.children].some(c => /^(place order|confirm order)$/i.test(norm(c.innerText))));
 if (!btns.length) return false;
 return btns.every(b => {   // the first ancestor naming Cash on Delivery must be the COD row alone (no other method in it)
+  // 28 Dec 2026 (client, Windows, revamped desktop payment page '?isRevampedDesktopView=true'): the chosen method opens
+  // in a separate right-hand panel (section#right-section); with the COD handling fee ("a nominal fee of ₹82 ...") that
+  // panel has no 'Cash on Delivery' title, only Flipkart's own COD button <button id="cod-place-order">. That id is
+  // Flipkart naming the button as the Cash on Delivery Place Order, so it counts as chosen COD.
+  if (b.closest('#cod-place-order')) return true;
   for (let n = b.parentElement, k = 0; n && k < 8; n = n.parentElement, k++) {
     const t = norm(n.innerText);
     if (pat.test(t)) return !others.test(t.replace(/cash on delivery/gi, ' '));
@@ -798,7 +803,7 @@ return btns.every(b => {   // the first ancestor naming Cash on Delivery must be
     def _cod_chosen(self, driver) -> bool:
         """Cash on Delivery reads back as the chosen method: a checked, enabled COD radio (base_payment.cod_is_selected),
         or every visible Place Order button sits inside the Cash on Delivery row (Flipkart opens the chosen option's row
-        with its own Place Order)."""
+        with its own Place Order) or is Flipkart's own COD button (id cod-place-order, revamped payment page)."""
         try:
             driver.switch_to.default_content()
         except Exception:  # noqa: BLE001
