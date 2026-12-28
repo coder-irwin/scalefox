@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- Account Setup -> Import / move data (admin): import store profiles (email / phone, optional store password, UPI ID,
+  GSTIN), cards (with CVV), delivery addresses and payment defaults from an Excel or CSV file (template to download),
+  with a per-row check table before anything is saved; re-importing updates instead of duplicating. "Export my data"
+  writes one passphrase-protected `.scalefox` file (profiles, saved passwords, cards, addresses, people, order history,
+  payment defaults) that "Import a data file" opens on another computer. Store sign-ins do not move; the person signs
+  in again there. See the user guide, 5.9 and 5.10.
+
 ## v1.0.6
 Same app as v1.0.5 (no change to what the app does). Release process: Windows first - a release is published when the
 Windows and Linux checks pass; the macOS checks still run on every release and show their result, but no longer hold

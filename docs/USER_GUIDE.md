@@ -118,7 +118,8 @@ If you close the dashboard in the middle of the setup, it opens again at the sam
 ### 5.2 Account Setup, for later changes
 
 After the guided setup, use **Account Setup** in the menu on the left to change anything. It has these steps:
-**Store accounts**, **People**, **Delivery addresses**, **Cards**, **Payment defaults** and **Review**.
+**Store accounts**, **People**, **Delivery addresses**, **Cards**, **Payment defaults**, **Import / move data**
+(admin only, see 5.9 and 5.10) and **Review**.
 
 - To run the guided setup again, press **Run the guided setup again** at the top of Account Setup. This does not
   delete anything you saved.
@@ -186,6 +187,84 @@ This is in Account Setup only (not in the guided setup).
 
 The **Review** step in Account Setup shows green for each part that is ready. Anything not ready has a **Fix**
 button. Press **Start ordering** when you are done.
+
+### 5.9 Import from a spreadsheet
+
+Use this to add many store profiles, cards, delivery addresses and payment defaults at once.
+
+1. Open **Account Setup** -> **Import / move data**.
+2. Press **Download template (Excel)** (or **(CSV)**). Fill it in. Examples are on the **Examples** sheet (in the CSV:
+   the rows whose type starts with `#`); the import skips them.
+3. Press **Choose file to import...** and pick your `.csv` or `.xlsx` file.
+4. A table shows every row: **New**, **Update** (with what changes), **No change** or **Error** (with the reason).
+   Nothing is saved yet.
+5. Press **Confirm import**. Rows with errors are left out; the result is shown per row. Fix those rows in your file
+   and import it again (rows already imported show **No change**).
+
+Rules:
+
+- Importing the same profile (same platform and profile number), card (same last 4 digits) or address (same PIN code,
+  house line and receiver name) again **updates** it. It is never added twice.
+- An empty cell keeps what is already saved. The import never deletes anything.
+- Never put OTPs or PINs in the file. Columns named `otp`, `pin`, `upi_pin`, `mpin` and similar are skipped unread.
+- Passwords, CVVs and card numbers are never shown back: the table says "password given (hidden)", "**** 1111" and
+  "CVV given (hidden)". The uploaded file is read in memory and not kept.
+- Store sign-ins are not part of the import. After it, sign in to each new profile (5.3).
+- In Excel, keep `card_number`, `cvv`, `expiry`, `phone`, `mobile` and `pincode` formatted as **Text** (the template
+  already is). Excel keeps only 15 digits of a number and drops leading zeros; the import says so when it sees this.
+
+The file (schema version 1). An `.xlsx` file has one sheet per kind, named **Profiles**, **Cards**, **Addresses** and
+**Payment defaults** (sheets named Read me / Examples are ignored). A `.csv` file has all columns in one table plus a
+`type` column (`profile`, `card`, `address` or `payment`); a row only uses the columns of its type. Column names are
+not case sensitive. Required columns are marked *.
+
+| Kind | Column | What to put |
+| --- | --- | --- |
+| profile | `platform` * | Amazon, Flipkart, JioMart, Croma, Reliance Digital, Samsung, vivo, OPPO, Mi (or Xiaomi), Apple |
+| profile | `profile` * | Profile number 1-40 |
+| profile | `label` | Nickname of the profile |
+| profile | `email` | Email address |
+| profile | `phone` | 10-digit mobile number (+91 allowed) |
+| profile | `password` | Store password (optional; saved encrypted where this app version supports it, else skipped with a note) |
+| profile | `upi_id` | The profile's UPI ID, `name@bank` |
+| profile | `gstin`, `business_name` | GSTIN (checked) and the registered business name |
+| profile | `amazon_business` | `yes` / `no` (Amazon only) |
+| card | `card_number` * | 12-19 digits (checked), or leave empty and fill `card_last4` for a card saved on the store only |
+| card | `expiry` * | MM/YY, not passed |
+| card | `card_name` * | Name as printed on the card |
+| card | `cvv` | 3 digits (4 on Amex); optional, saved encrypted where this app version supports it |
+| card | `card_label`, `bank`, `card_last4` | Short name, bank, last 4 digits |
+| address | `name` *, `mobile` *, `house` *, `area` *, `city` *, `state` *, `pincode` * | As on the Delivery addresses form; `pincode` has 6 digits, not starting with 0; `state` is the full state name |
+| address | `address_label`, `landmark`, `floor`, `address_type` | Optional; `address_type` is Home or Work |
+| payment | `upi_id`, `netbanking_bank` | The defaults filled in every order window |
+
+Which login a profile gets: the **phone** when one is given, else the **email**. An email next to a phone is saved as
+the profile's **contact email**. JioMart, Croma and Reliance Digital sign in with a mobile number only, so an email on
+those rows is always the contact email. Cards are shared by all profiles (as on the Cards step). A profile's UPI ID is
+saved with the profile; the order window still fills in the UPI ID from **Payment defaults**.
+
+### 5.10 Move to another computer
+
+Store sign-ins can **not** move to another computer: they are tied to the Chrome profiles on the computer where you
+signed in. Everything else moves in one file:
+
+1. On the old computer: **Account Setup** -> **Import / move data** -> **Move to another computer**. Type a
+   passphrase (at least 8 characters, twice) and press **Export my data**. A `.scalefox` file is downloaded. It holds
+   the store profiles (with contact emails, UPI IDs and saved store passwords), cards (with CVV), delivery addresses,
+   people, order history and payment defaults, all locked with the passphrase.
+2. Copy the file to the new computer (USB stick or your own cloud drive).
+3. On the new computer: **Import / move data** -> choose the file under **Data file (.scalefox)**, type the passphrase
+   and press **Import a data file**. The same check table as in 5.9 appears; press **Confirm import**.
+4. Sign in to each store profile on the new computer (5.3). You type the OTPs yourself.
+5. Delete the `.scalefox` file from the USB stick / downloads once the import is done.
+
+A wrong passphrase says so. A file that was changed or damaged after the export is refused as a whole. Importing the
+same file twice adds nothing twice (orders already there are skipped). Without the passphrase the file cannot be
+opened, also not by Scalefox: keep it somewhere safe.
+
+How the file is protected: the passphrase goes through PBKDF2-HMAC-SHA256 (600,000 rounds, random salt); the content
+is compressed and encrypted with HMAC-SHA256 in counter mode, and the whole file (settings and content) is sealed with
+HMAC-SHA256 (encrypt-then-MAC), checked before anything is decrypted. Only Python's standard library is used.
 
 ## 6. Place an order and pay
 
