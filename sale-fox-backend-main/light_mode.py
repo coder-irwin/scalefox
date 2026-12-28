@@ -3,7 +3,8 @@
 Stored in <data root>/settings.json (the installer writes that file; account_setup keeps its other keys):
     "light_mode": true | false          missing = ON for an installed app (SCALEFOX_HOME set by the launcher),
                                         OFF for a developer checkout
-    "max_chrome_windows": 4             store Chrome windows open at the same time (1-10)
+    "max_chrome_windows": 4             store Chrome windows open at the same time (1-10); missing = by memory
+                                        (default_max_windows: 4 under 12 GB, 6 under 20 GB, 8 under 28 GB, else 10)
     "live_view_interval_s": 2.0         seconds between live-view pictures of a store window (0.5-10)
     "idle_close_minutes": 10            close a store window nobody used for this long (0 = never, max 240)
 The three numbers apply only while light mode is on; off = no window cap, a picture every 0.35 s, no idle closing.
@@ -133,9 +134,56 @@ def _number(name: str, raw: Any) -> Optional[float]:
     return value if low <= value <= high else None
 
 
+_ram_cache: Dict[str, float] = {}
+
+
+def total_ram_gb() -> float:
+    """Physical memory of this computer in GB (0.0 when it cannot be read). Read once per process."""
+    if "gb" in _ram_cache:
+        return _ram_cache["gb"]
+    gb = 0.0
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MemoryStatus(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            status = _MemoryStatus()
+            status.dwLength = ctypes.sizeof(_MemoryStatus)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                gb = status.ullTotalPhys / 1024 ** 3
+        else:
+            gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3
+    except (AttributeError, ValueError, OSError):
+        gb = 0.0
+    _ram_cache["gb"] = float(gb)
+    return _ram_cache["gb"]
+
+
+def default_max_windows(ram_gb: Optional[float] = None) -> int:
+    """28 Dec 2026 (client's Windows laptop, 31 GB RAM): the fixed default of 4 store windows closed the Croma sign-in
+    window and stopped the Reliance browser search ("all 4 store windows stayed in use") on a laptop with plenty of
+    memory. The default now follows the memory (a store window measured ~0.33 GB): under 12 GB 4 (unchanged for weak
+    laptops), under 20 GB 6, under 28 GB 8, else 10. Unknown memory = 4. A value saved in settings.json still wins."""
+    ram = total_ram_gb() if ram_gb is None else float(ram_gb)
+    if ram <= 0 or ram < 12:
+        return 4
+    if ram < 20:
+        return 6
+    if ram < 28:
+        return 8
+    return 10
+
+
 def _value(name: str) -> float:
     saved = _number(name, _settings().get(name))
-    return LIGHT_DEFAULTS[name] if saved is None else saved
+    if saved is not None:
+        return saved
+    return float(default_max_windows()) if name == "max_chrome_windows" else LIGHT_DEFAULTS[name]
 
 
 def max_windows() -> int:
