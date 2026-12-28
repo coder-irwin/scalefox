@@ -894,6 +894,32 @@ class UvInstaller:
             _check_run("install", "venv probe", [str(python_path), "-c", "import sys"], 30, env=_clean_env())
 
 
+
+def _smart_app_control_on() -> bool:
+    """Same as installer/launcher.py smart_app_control_on (update.py runs on its own, standard library only)."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy") as key:
+            value, _kind = winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")
+        return int(value) == 1
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _venv_base_pythonw(venv_dir) -> Optional[Path]:
+    """Same as installer/launcher.py venv_base_pythonw: the base pythonw.exe named by pyvenv.cfg 'home', or None."""
+    try:
+        for line in (Path(str(venv_dir)) / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace").splitlines():
+            name, sep, value = line.partition("=")
+            if sep and name.strip().lower() == "home" and value.strip():
+                cand = Path(value.strip()) / "pythonw.exe"
+                return cand if cand.is_file() else None
+    except OSError:
+        return None
+    return None
+
 # --------------------------------------------------------------------------------- launcher restarting
 class LaunchAgentRestarter:
     """macOS: the launcher runs as LaunchAgent in.scalefox.user (KeepAlive {SuccessfulExit: false}).
@@ -1176,15 +1202,19 @@ class DirectLauncherRestarter:
     def _launcher_python_for_start(self) -> Path:
         python = self.python(windowed=True)
         if self.layout.windows and self.runner is _DEFAULT_RUN_CMD:
-            try:
-                out = run_cmd([str(python), "-c", "import sys"], timeout=30, env=self.env())
-                ok = out.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                ok = False
-            if not ok:
-                fallback = self.python(windowed=False)
-                self.log(f"launcher pythonw.exe blocked or failed; falling back to {fallback.name}", "WARN")
+            fallback = self.python(windowed=False)
+            if _smart_app_control_on():  # 28 Dec 2026: never try pythonw.exe there (it showed a blocking error box)
+                self.log(f"Windows Smart App Control is on: the launcher runs with {fallback.name}")
                 return fallback
+            for probe in [p for p in (_venv_base_pythonw(python.parent.parent), python) if p is not None]:
+                try:
+                    out = run_cmd([str(probe), "-c", "import sys"], timeout=30, env=self.env())
+                    ok = out.returncode == 0
+                except (OSError, subprocess.SubprocessError):
+                    ok = False
+                if not ok:
+                    self.log(f"launcher pythonw.exe blocked or failed; falling back to {fallback.name}", "WARN")
+                    return fallback
         return python
 
     def start(self) -> None:

@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.5
+First published release with the fixes from the client's Windows test (v1.0.4 was tagged, but a test of its release
+run failed - a test-isolation problem, not an app bug - so it was never published). Everything listed under v1.0.4,
+plus:
+- Windows with Smart App Control on: installing no longer shows the "Python Launcher is sorry to say ... Unable to
+  create process using ...pythonw.exe" box and the Windows Security "Part of this app has been blocked" message. With
+  Smart App Control on, Scalefox uses python.exe directly; otherwise it checks the base pythonw.exe first, which just
+  fails quietly when it is blocked.
+- User guide and README: Windows install from the ZIP with INSTALL_WINDOWS.bat, Smart App Control, store-side Cash on
+  Delivery refusals and sign-in help.
+
 ## v1.0.4
 Fixes from the first client test on a real Windows 11 laptop (28 Dec):
 - JioMart takes the chosen delivery address: it is applied before the product page (JioMart judges stock for the

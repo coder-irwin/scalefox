@@ -12,6 +12,11 @@ os.environ.setdefault("SALEFOX_DATA_DIR", tempfile.mkdtemp(prefix="salefox_data_
 os.environ.setdefault("SALEFOX_PROFILE_BLOCKS_OFF", "1")  # bulk tests start clean; test_profile_blocks turns it on
 os.environ.setdefault("SALEFOX_PROFILE_BLOCKS", os.path.join(tempfile.mkdtemp(prefix="salefox_blocks_"), "blocks.json"))
 os.environ.setdefault("SALEFOX_DAILY_REPORT_AT", "off")  # tests never start the nightly report
+# 28 Dec 2026 (v1.0.4 release run, Linux unit shard 1): every Flask app a test builds started one background queue
+# runner per store; with SALEFOX_MULTI_USER=1 (test_multi_user_queue) those threads popped the test's queued Buy
+# between its enqueue and its GET. Tests get no background queue / maintenance threads unless they ask for one
+# (test_h18_background_loops_mocked_sleep removes this to start a real runner).
+os.environ.setdefault("SALEFOX_NO_QUEUE_THREAD", "1")
 os.environ.setdefault("SALEFOX_JOURNAL_DIR", tempfile.mkdtemp(prefix="salefox_journal_"))  # 18 Dec 2026: tests never write data/journal
 os.environ.setdefault("SALEFOX_EVIDENCE_DIR", tempfile.mkdtemp(prefix="salefox_evidence_"))
 os.environ.setdefault("SALEFOX_STORE_ANSWERS", os.path.join(tempfile.mkdtemp(prefix="salefox_answers_"), "answers.json"))

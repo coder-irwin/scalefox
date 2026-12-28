@@ -1428,14 +1428,21 @@ class Installer:
     def launcher_python(self) -> Path:
         py = L.venv_python(self.launcher_venv, system=self.system, windowed=self.is_win)
         if self.is_win and not self.dry_system:
-            try:
-                proc = self.run([str(py), "-c", "import sys"], env=clean_env(), check=False, timeout=30)
-            except (InstallError, OSError):
-                proc = None
-            if proc is None or proc.returncode != 0:
-                fallback = L.venv_python(self.launcher_venv, system=self.system, windowed=False)
-                self.info("launcher pythonw.exe blocked or failed; falling back to %s", fallback.name)
+            fallback = L.venv_python(self.launcher_venv, system=self.system, windowed=False)
+            if L.smart_app_control_on():
+                # 28 Dec 2026 (client laptop): Smart App Control blocks pythonw.exe; trying it showed the venv
+                # redirector's "Python Launcher is sorry to say" box and a Windows Security warning. Do not try it.
+                self.info("Windows Smart App Control is on: the launcher runs with %s", fallback.name)
                 return fallback
+            # probe the base interpreter's pythonw.exe first: a blocked file then fails to start without any box
+            for probe in [p for p in (L.venv_base_pythonw(self.launcher_venv), py) if p is not None]:
+                try:
+                    proc = self.run([str(probe), "-c", "import sys"], env=clean_env(), check=False, timeout=30)
+                except (InstallError, OSError):
+                    proc = None
+                if proc is None or proc.returncode != 0:
+                    self.info("launcher pythonw.exe blocked or failed; falling back to %s", fallback.name)
+                    return fallback
         return py
 
     def launcher_env(self) -> Dict[str, str]:
