@@ -1322,8 +1322,13 @@ class Installer:
                   "Write-Output ([string]$s.Status + '|' + $who)")
         env = clean_env()
         env["SCALEFOX_SIGNED_FILE"] = str(path)
+        # Windows PowerShell 5.1 started from a newer PowerShell inherits its module path and then cannot load its own
+        # Microsoft.PowerShell.Security module (seen on GitHub's Windows runner): use its default module path
+        env.pop("PSModulePath", None)
+        ps_exe = str(PureWindowsPath(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell"
+                     / "v1.0" / "powershell.exe")
         try:
-            out = self.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+            out = self.run([ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                             script], env=env, check=False, timeout=120)
         except (InstallError, OSError):
             return False
