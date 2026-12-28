@@ -371,6 +371,40 @@ class DashboardE2E(unittest.TestCase):
             time.sleep(1.5)  # the order window fades in; capture it fully opened
             self.d.save_screenshot(os.path.join(shots, "deliver_to_picker.png"))
 
+    def test_06f_store_password_saved_never_shown(self):
+        """28 Dec 2026 (owner): Account Setup saves a profile's store password (encrypted); the page only ever says
+        'Password saved', the box is type=password and the value is never echoed back."""
+        import credentials
+        secret = "E2e-made-up-Pw-5521"  # scan-secrets: allow (fake test value)
+        shots = os.environ.get("SALEFOX_E2E_SHOTS", "")
+        self.home()
+        self.nav("Account Setup")
+        self.wait("return !!document.querySelector('[data-testid=setup-page]')")
+        self.js("[...document.querySelectorAll('.setup-step')].find(b => b.innerText.includes('Store accounts')).click()")
+        self.wait("return [...document.querySelectorAll('.store-tab')].some(b => b.innerText.includes('Flipkart'))")
+        self.js("[...document.querySelectorAll('.store-tab')].find(b => b.innerText.includes('Flipkart')).click()")
+        self.wait("return !!document.querySelector('[data-testid=password-flipkart-1]')")
+        self.assertIn("No password saved", self.js("return document.querySelector('[data-testid=password-flipkart-1]').innerText"))
+        self.js("[...document.querySelectorAll('[data-testid=password-flipkart-1] button')].find(b => b.innerText === 'Save password').click()")
+        self.wait("return !!document.querySelector('[data-testid=password-flipkart-1] input')")
+        self.assertEqual(self.js("return document.querySelector('[data-testid=password-flipkart-1] input').type"), "password")
+        from selenium.webdriver.common.by import By
+        self.d.find_element(By.CSS_SELECTOR, "[data-testid=password-flipkart-1] input").send_keys(secret)
+        if shots:
+            self.d.save_screenshot(os.path.join(shots, "store_password_typing.png"))
+        self.js("[...document.querySelectorAll('[data-testid=password-flipkart-1] button')].find(b => b.innerText === 'Save').click()")
+        self.wait("return document.querySelector('[data-testid=password-flipkart-1]').innerText.includes('Password saved')")
+        self.assertTrue(credentials.has_password("flipkart", 1))
+        self.assertEqual(credentials.get_password("flipkart", 1), secret)
+        self.assertNotIn(secret, self.d.page_source)
+        self.assertFalse(self.js("return [...document.querySelectorAll('input')].some(i => i.value === arguments[0])", secret))
+        if shots:
+            self.d.save_screenshot(os.path.join(shots, "store_password_saved.png"))
+        self.js("window.confirm = () => true;"
+                "[...document.querySelectorAll('[data-testid=password-flipkart-1] button')].find(b => b.innerText === 'Remove').click()")
+        self.wait("return document.querySelector('[data-testid=password-flipkart-1]').innerText.includes('No password saved')")
+        self.assertFalse(credentials.has_password("flipkart", 1))
+
     def test_07_orders_filter_sort_paginate_mask_detail(self):
         self.home()
         self.nav("Orders")

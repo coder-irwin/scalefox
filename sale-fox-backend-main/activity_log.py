@@ -12,7 +12,8 @@ Events ("event" field):
 
 Every record goes through `redact_obj` (the single redaction function `redact` for every string) BEFORE it is written:
 no passwords, OTPs, full card numbers (Luhn 12-19 digits -> ****1234), CVV, UPI / ATM PIN, API tokens, cookies or
-Authorization headers; phones become 98******11, emails ab***@domain, street lines "[street hidden]" (the 6-digit PIN
+Authorization headers, and any saved store sign-in password written anywhere in the line (credentials.py, 28 Dec
+2026); phones become 98******11, emails ab***@domain, street lines "[street hidden]" (the 6-digit PIN
 code is kept: it is needed to diagnose delivery problems), GSTINs 07********1Z5. Amounts (₹ / Rs / INR) and store
 order IDs (also a number labelled as an order number / order id / orderNo, even when it passes Luhn) are never masked.
 
@@ -21,7 +22,8 @@ and once a day). A single day stops growing at 50 MB.
 
 Nothing here may block or crash the app: every public function swallows its own errors, and after a failed write
 (e.g. a read-only folder) writes are skipped for a minute instead of retrying on every line.
-Standard library only (+ app_paths).
+Standard library only (+ app_paths; card_vault / credentials / secret_store, also standard library only, to mask the
+saved CVVs and saved store passwords: 28 Dec 2026).
 """
 from __future__ import annotations
 
@@ -303,23 +305,68 @@ def saved_cvvs() -> frozenset:
     key_t = tuple(key)
     if _saved_cvv_cache["key"] == key_t:
         return _saved_cvv_cache["values"]
+    if getattr(_reentry, "busy", False):  # a log line written while the cards are being read: use what we have
+        return _saved_cvv_cache["values"]
     values = set()
-    for f, mtime, _size in key_t:
-        if mtime is None:
-            continue
-        try:
-            cards = json.loads(Path(f).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for c in cards if isinstance(cards, list) else []:
-            if not isinstance(c, dict) or c.get("test"):
+    _reentry.busy = True
+    try:
+        for f, mtime, _size in key_t:
+            if mtime is None:
                 continue
-            for k in _CVV_FILE_KEYS:
-                v = str(c.get(k) or "").strip()
-                if re.fullmatch(r"\d{3,4}", v):
-                    values.add(v)
+            values.update(_cvvs_in(Path(f)))
+    finally:
+        _reentry.busy = False
     _saved_cvv_cache.update(key=key_t, values=frozenset(values))
     return _saved_cvv_cache["values"]
+
+
+def _cvvs_in(path: Path) -> set:
+    """28 Dec 2026: the cards file is encrypted at rest; card_vault (its one reader) decrypts it in memory (no
+    migration from here: this runs inside log filters)."""
+    values: set = set()
+    try:
+        import card_vault
+        cards = card_vault.read_cards(path, migrate=False)
+    except Exception:  # noqa: BLE001 - unreadable / damaged: nothing to mask from it
+        return values
+    for c in cards if isinstance(cards, list) else []:
+        if not isinstance(c, dict) or c.get("test"):
+            continue
+        for k in _CVV_FILE_KEYS:
+            v = str(c.get(k) or "").strip()
+            if re.fullmatch(r"\d{3,4}", v):
+                values.add(v)
+    return values
+
+
+# ---- 28 Dec 2026 (owner): store sign-in passwords are saved (encrypted, credentials.py). A saved password that shows
+# up anywhere in a log line is replaced by [redacted] (besides the password key / prose rules above), in every log and
+# in the Send-logs bundle. Passwords shorter than 4 characters are not searched for (they would mask ordinary words).
+_reentry = threading.local()
+MIN_MASKED_PASSWORD = 4
+
+
+def saved_passwords() -> frozenset:
+    if getattr(_reentry, "busy", False):
+        return frozenset()
+    _reentry.busy = True
+    try:
+        import credentials
+        return frozenset(p for p in credentials.saved_values_for_redaction() if len(p) >= MIN_MASKED_PASSWORD)
+    except Exception:  # noqa: BLE001
+        return frozenset()
+    finally:
+        _reentry.busy = False
+
+
+def _mask_saved_passwords(s: str) -> str:
+    """A saved password as written, inside a JSON string or URL-encoded -> [redacted]."""
+    from urllib.parse import quote, quote_plus
+    for pw in sorted(saved_passwords(), key=len, reverse=True):
+        for form in dict.fromkeys((pw, json.dumps(pw)[1:-1], quote(pw, safe=""), quote_plus(pw, safe=""))):
+            if form in s:
+                s = s.replace(form, REDACTED)
+    return s
 
 
 def _mask_saved_cvvs(s: str) -> str:
@@ -338,6 +385,7 @@ def redact_card_text(text: Any) -> Any:
     if not isinstance(text, str) or not text:
         return text
     try:
+        text = _mask_saved_passwords(text)  # 28 Dec 2026: a saved store password, wherever it appears
         out, pos = [], 0
         for m in _KV_RE.finditer(text):
             words = _key_words(m.group(2))
@@ -415,6 +463,7 @@ def redact_home(text: str) -> str:
 
 def _redact(s: str) -> str:
     s = s.replace("\x00", "")
+    s = _mask_saved_passwords(s)  # 28 Dec 2026: a saved store password, wherever it appears (before other rules)
     s = redact_home(s)
     # secrets first (they can contain digits / @ that other rules would half-mask)
     s = _redact_headers(s)

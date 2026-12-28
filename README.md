@@ -16,9 +16,10 @@ Scalefox is a local shopping assistant for Indian online stores. It runs on your
 
 Everything stays on your computer: your store accounts, cards, addresses and orders are saved only in your data
 folder, and the app is reachable only from the computer itself. A saved card keeps its number, expiry, name and CVV
-in the cards file on this computer (readable only by your user account), so Scalefox fills in the whole card at the
-store's payment step; you only type the bank's OTP. The dashboard shows the last 4 digits and "CVV saved", never the
-CVV, and logs never contain it.
+in the cards file on this computer, encrypted (Windows: for your Windows user only), so Scalefox fills in the whole
+card at the store's payment step; you only type the bank's OTP. The dashboard shows the last 4 digits and "CVV saved",
+never the CVV, and logs never contain it. A store sign-in password you choose to save is encrypted the same way and is
+never shown again.
 
 A new data folder opens a guided first-run setup (stores, accounts, sign-in, addresses, cards, GST). See
 [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and, for the person who installs and supports the app,

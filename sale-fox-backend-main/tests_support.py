@@ -9,6 +9,9 @@ os.environ.setdefault("PORT", "5077")
 import tempfile  # noqa: E402
 # 27 Dec 2026 (public app): every default data path (app_paths) lands in a throwaway data root, never the real one
 os.environ.setdefault("SALEFOX_DATA_DIR", tempfile.mkdtemp(prefix="salefox_data_"))
+# 28 Dec 2026 (secret_store): tests never use the real macOS login Keychain or ~/.config key: a throwaway key file
+# (Windows keeps DPAPI for this user, which writes nothing to disk)
+os.environ.setdefault("SALEFOX_SECRET_KEY_FILE", os.path.join(tempfile.mkdtemp(prefix="salefox_key_"), "secret.key"))
 os.environ.setdefault("SALEFOX_PROFILE_BLOCKS_OFF", "1")  # bulk tests start clean; test_profile_blocks turns it on
 os.environ.setdefault("SALEFOX_PROFILE_BLOCKS", os.path.join(tempfile.mkdtemp(prefix="salefox_blocks_"), "blocks.json"))
 os.environ.setdefault("SALEFOX_DAILY_REPORT_AT", "off")  # tests never start the nightly report

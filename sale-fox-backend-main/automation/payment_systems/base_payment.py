@@ -883,13 +883,16 @@ def _saved_cvv(card: Dict[str, Any]) -> str:
 
 
 def load_cards() -> List[Dict[str, Any]]:
-    """Load payment cards from an explicitly configured local JSON file."""
-    cards_path = os.environ.get("AUTOMATION_CARDS_FILE")
+    """Load payment cards from the configured cards file (AUTOMATION_CARDS_FILE). 28 Dec 2026: the file is encrypted
+    at rest; card_vault (the one reader of that file) decrypts it into memory only, and encrypts an older plain file on
+    the way. A card that cannot be decrypted on this computer / Windows user comes back with its last 4 digits only
+    (it then pays like a card saved on the store account, or asks the person to re-enter it)."""
+    import card_vault  # backend root (on sys.path whenever the app / the automation runs)
+    cards_path = card_vault.configured_path()
     if not cards_path:
         return []
 
-    with open(cards_path, "r", encoding="utf-8") as file:
-        cards = json.load(file)
+    cards = card_vault.read_cards(cards_path)
     if not isinstance(cards, list):
         raise ValueError("AUTOMATION_CARDS_FILE must contain a JSON list.")
 
@@ -909,7 +912,8 @@ def load_cards() -> List[Dict[str, Any]]:
         if len(last4) != 4:
             raise ValueError(f"Card entry {index + 1} needs the card's last 4 digits (card saved on the store) "
                              "or its full number and expiry.")
-        normalized.append({
+        card = {k: v for k, v in card.items() if k not in (card_vault.LOCKED_KEY,)}
+        normalized.append(card_vault.MaskedCard({
             **card,
             "number": number,
             "expiry": expiry,
@@ -923,7 +927,7 @@ def load_cards() -> List[Dict[str, Any]]:
                 else "Mastercard" if number.startswith("5")
                 else "Card"
             ),
-        })
+        }))
     return normalized
 
 
@@ -944,7 +948,16 @@ def get_configured_card(engine, card_index: int, custom_card: Optional[Dict[str,
     cvv = str((getattr(engine, "run_context", None) or {}).get("card_cvv") or "")
     if cvv and not card.get("test"):
         card = {**card, "cvv": cvv}
-    return card
+    return _masked(card)
+
+
+def _masked(card: Dict[str, Any]) -> Dict[str, Any]:
+    """The card as a dict whose repr / str show the last 4 only (a stray log line or traceback never prints it)."""
+    try:
+        import card_vault
+        return card if isinstance(card, card_vault.MaskedCard) else card_vault.MaskedCard(card)
+    except ImportError:  # pragma: no cover - card_vault ships with the backend
+        return card
 
 
 class BasePaymentSystem:

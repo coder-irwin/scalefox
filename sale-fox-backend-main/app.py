@@ -1146,6 +1146,70 @@ def setup_cards_route():
     return _setup_call(account_setup.save_cards, data["cards"])
 
 
+# 28 Dec 2026 (owner): a store profile's sign-in password can be saved (encrypted, credentials.py) for a later sign-in
+# filler. The API only ever says saved yes / no: the password is never returned, logged or echoed in an error.
+def _password_target(store, account):
+    import account_setup
+    store = str(store or "").lower()
+    store = "reliance" if store.startswith("reliance") else store
+    if store not in account_setup.STORES:
+        raise account_setup.SetupError("Unknown store.")
+    try:
+        account = int(account)
+    except (TypeError, ValueError):
+        raise account_setup.SetupError("The profile must be a number.") from None
+    account_setup.require_owner(store, account, _user())
+    return store, account
+
+
+@app.get("/api/setup/passwords")
+def setup_passwords_route():
+    """[{store, account, saved: true}] for the profiles this user may see (never a password)."""
+    import account_setup
+    import credentials
+    user = _user()
+    rows = credentials.list_saved()
+    if user.get("role") != "admin":
+        rows = [r for r in rows if account_setup.owner_of(r["store"], r["account"]) == user.get("username")]
+    return jsonify({"passwords": rows})
+
+
+@app.put("/api/setup/passwords/<store>/<int:account>")
+def setup_password_save_route(store, account):
+    import account_setup
+    import credentials
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("password"), str):
+        return jsonify({"error": "Send {password: \"...\"}."}), 400
+
+    def save():
+        target = _password_target(store, account)
+        if not account_setup.owner_of(*target):
+            raise account_setup.SetupError("Save this profile first, then save its password.")
+        try:
+            return credentials.set_password(*target, data["password"])
+        except credentials.CredentialError as exc:
+            raise account_setup.SetupError(str(exc)) from None
+        except credentials.secret_store.SecretStoreError as exc:
+            raise RuntimeError(f"The password could not be saved securely on this computer: {exc}") from None
+    return _setup_call(save)
+
+
+@app.delete("/api/setup/passwords/<store>/<int:account>")
+def setup_password_delete_route(store, account):
+    import account_setup
+    import credentials
+
+    def remove():
+        target = _password_target(store, account)
+        try:
+            removed = credentials.delete_password(*target)
+        except credentials.CredentialError as exc:
+            raise account_setup.SetupError(str(exc)) from None
+        return {"store": target[0], "account": target[1], "saved": False, "removed": removed}
+    return _setup_call(remove)
+
+
 @app.put("/api/setup/defaults")
 def setup_defaults_route():
     import account_setup
@@ -1810,6 +1874,8 @@ _ACTIVITY_SETUP_ROUTES = [  # (method, path, action) - the request body is read 
     ("POST", re.compile(r"^/api/setup/mailbox$"), "mailbox_opened"),
     ("PUT", re.compile(r"^/api/setup/first-run$"), "first_run_progress"),
     ("POST", re.compile(r"^/api/setup/people$"), "person_saved"),
+    ("PUT", re.compile(r"^/api/setup/passwords/(?P<store>[\w-]+)/(?P<account>\d+)$"), "password_saved"),
+    ("DELETE", re.compile(r"^/api/setup/passwords/(?P<store>[\w-]+)/(?P<account>\d+)$"), "password_removed"),
 ]
 
 
@@ -1854,6 +1920,8 @@ def _activity_setup_event(action, match, resp) -> None:
     out = out if isinstance(out, dict) else {}
     names = {"store": str(body.get("store") or match.groupdict().get("store") or "").lower() or None,
              "profile": body.get("account") if isinstance(body.get("account"), int) else None}
+    if str(match.groupdict().get("account") or "").isdigit():  # /api/setup/passwords/<store>/<account>
+        names["profile"] = int(match.group("account"))
     if resp.status_code >= 400:
         _activity_log.setup_event(action, ok=False, status=resp.status_code, error=str(out.get("error") or "")[:300], **names)
         return

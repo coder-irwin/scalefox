@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- Saved cards are now encrypted on disk (number, expiry, name on card and CVV), and a store profile's sign-in password
+  can be saved, also encrypted, from Account Setup (Store password: Save / Change / Remove). Windows: DPAPI, readable
+  only by the same Windows user on the same computer; macOS: a key in the login Keychain; Linux: a key file outside the
+  data folder. An existing cards file (and its backups) is encrypted the first time the new version reads it. The
+  dashboard still shows only the last 4 digits, "CVV saved" and "Password saved"; passwords are never returned,
+  logged or put in the Send-logs bundle. A data folder copied to another computer or Windows user cannot decrypt
+  them: the app says "re-enter the card / password" instead of failing.
+
 ## v1.0.6
 Same app as v1.0.5 (no change to what the app does). Release process: Windows first - a release is published when the
 Windows and Linux checks pass; the macOS checks still run on every release and show their result, but no longer hold
