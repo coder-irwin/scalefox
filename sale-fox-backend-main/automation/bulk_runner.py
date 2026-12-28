@@ -44,6 +44,8 @@ RECOVERABLE = re.compile(r"page changed while the bot|window was closed|lost|tim
                          # 16 Dec 2026 (QA, Flipkart profile 2): the cart button did not add the item ("0 of this product");
                          # the same 10-unit order worked on the next attempt
                          r", 0 of this product\)|"
+                         # 28 Dec 2026: the same case, now said before anything in the cart is touched
+                         r"cart did not take .{0,200}holds 0 of this product|"
                          # 14 Dec 2026, measured on 105 failed bulk rows: a store button / page that did not show up in time
                          # (11 rows: 'Place your order' not found, payment page did not open, checkout button not found).
                          # Retried only when the message itself says nothing was ordered or paid.

@@ -953,6 +953,38 @@ def login_error(text: str) -> str:
     return " ".join(m.group(0).split())[:160] if m else ""
 
 
+# 28 Dec 2026 (client, Croma): Croma answered "Something went wrong please try again after sometime" twice - its own
+# LOGIN_SERVER_ERROR text, which its sign-in panel shows only when a sign-in request (send OTP / verify / token) fails.
+# The person then pressed Sign in again (a new window), which does not help: say what to do instead.
+_LOGIN_SERVER_ERROR = re.compile(r"something went wrong", re.I)
+
+
+def login_error_hint(store: str, said: str) -> str:
+    """A next step after the store's own sign-in error ('' when the store's words say enough)."""
+    if _LOGIN_SERVER_ERROR.search(said or ""):
+        return (f" - {STORE_NAMES[store]}'s sign-in request did not go through. Wait a minute, then try again in the same "
+                "window (the app keeps watching it); if it keeps failing, try again later.")
+    return ""
+
+
+# 28 Dec 2026 (client, Croma): the sign-in watcher stopped for good, silently, on the first error reading the window.
+# A slow store page makes chromedriver time out (Croma's signed-out orders page took 33 s to load in a probe; the
+# page-load limit is 45 s), so one slow load (e.g. right after the sign-in) could end the watch: the sign-in is then
+# never seen, and light mode treats the still-open window as idle (client: Croma window closed 13 min into its
+# 15-min watch). Only a window that is really gone ends the watch now.
+_WINDOW_GONE_TEXT = ("no such window", "target window already closed", "invalid session id", "chrome not reachable",
+                     "disconnected", "web view not found", "session deleted", "connection refused", "actively refused",
+                     "failed to establish a new connection", "max retries exceeded")
+
+
+def window_gone(exc: BaseException) -> bool:
+    """True when the window / Chrome / chromedriver is gone; False for a slow page or a hung command (it may recover)."""
+    text = f"{type(exc).__name__} {exc}".lower()
+    if "read timed out" in text:  # a hung command (60 s command timeout): the window is still there
+        return False
+    return "nosuchwindow" in text or "invalidsessionid" in text or any(k in text for k in _WINDOW_GONE_TEXT)
+
+
 def _engine_free(store: str):
     from unified_automation import ACTIVE_RUN_STATUSES, bulk_batch_active, get_engine
     engine = get_engine(store)
@@ -1023,6 +1055,28 @@ def _check_signin(store: str, account: int, driver) -> Dict[str, Any]:
     return {"store": store, "account": account, "signed_in": signed, **({"address": addresses} if addresses else {})}
 
 
+def _say_watch_ended(engine, store: str, account: int, driver, ended: str, watch_minutes: int) -> None:
+    """The sign-in watch stopped without a sign-in: tell the person (it used to stop silently) and let go of a window
+    that is gone, so light mode neither counts it nor 'closes' it later."""
+    name = f"{STORE_NAMES[store]} profile {account}"
+    if ended == "gone":
+        with engine.lock:
+            if engine.driver is driver:
+                engine.driver, engine.driver_account = None, None
+        try:
+            driver.quit()
+        except Exception:  # noqa: BLE001
+            pass
+        engine.log(f"Setup: {name}: the sign-in window closed before the sign-in was seen, so it was not saved. "
+                   "Press Sign in to open it again.", "WARNING")
+    elif ended == "time":
+        engine.log(f"Setup: {name}: the app stopped watching the sign-in window after {watch_minutes} minutes; the sign-in "
+                   "was not seen. If you did sign in, press Check; otherwise press Sign in again.", "WARNING")
+    else:
+        engine.log(f"Setup: {name}: the app stopped watching the sign-in window (unexpected error); the sign-in was not "
+                   "seen. Press Check, or Sign in again.", "WARNING")
+
+
 def open_signin(store: str, account: int, url: str = "", watch_minutes: int = 15) -> Dict[str, Any]:
     """Open the profile's Chrome window on this computer (where AUTOMATION_WINDOW_POSITION puts store windows, else the
     main screen) for the person to sign in; watch until signed in."""
@@ -1048,14 +1102,22 @@ def open_signin(store: str, account: int, url: str = "", watch_minutes: int = 15
     def watch():
         end = time.time() + watch_minutes * 60
         last_said = ""
+        ended = ""  # why the watch stopped without a sign-in: time | gone | replaced ('' = unexpected error)
         try:
             prefill_signin(engine, store, int(account), driver)
             while time.time() < end:
                 time.sleep(3)
+                if _watchers.get(key) is not threading.current_thread():
+                    ended = "replaced"  # the person pressed Sign in again: a new window and watcher took over
+                    break
                 try:
                     url_now, text, form, link = _read_page(driver)
-                except Exception:  # noqa: BLE001  (window closed)
-                    break
+                except Exception as exc:  # noqa: BLE001
+                    if window_gone(exc):
+                        ended = "gone"
+                        break
+                    logger.info("sign-in watch %s: window not readable yet (%s); still watching", key, type(exc).__name__)
+                    continue
                 if page_signed_in(store, url_now, text, form, link):
                     addresses = read_addresses(store, driver)
                     _set_signin(store, int(account), signed_in=True, watching=False, address=addresses,
@@ -1078,18 +1140,29 @@ def open_signin(store: str, account: int, url: str = "", watch_minutes: int = 15
                 said = login_error(text)
                 if said and said != last_said:  # tell the person what the store answered (wrong / expired OTP, limits)
                     last_said = said
-                    engine.log(f"Setup: {STORE_NAMES[store]} profile {account}: {STORE_NAMES[store]} says: '{said}'", "WARNING")
+                    engine.log(f"Setup: {STORE_NAMES[store]} profile {account}: {STORE_NAMES[store]} says: '{said}'"
+                               f"{login_error_hint(store, said)}", "WARNING")
                 if mid_login(store, url_now, text, form):  # never navigate away while the person is signing in
                     continue
                 if "order" not in url_now.lower():
                     try:  # after the sign-in the store may land on its home page: look at the account page again
                         driver.get(ACCOUNT_PAGES[store])
-                    except Exception:  # noqa: BLE001
-                        break
+                    except Exception as exc:  # noqa: BLE001  (a slow page is read again on the next round)
+                        if window_gone(exc):
+                            ended = "gone"
+                            break
+            else:
+                ended = "time"
         finally:
-            if signin_state(store, int(account)).get("watching"):
-                _set_signin(store, int(account), watching=False)
-            _watchers.pop(key, None)
+            # 28 Dec 2026: only the CURRENT watcher of this profile cleans up. A replaced watcher (Sign in pressed again)
+            # could unregister the new watch and clear its 'signing in' flag, and light mode then sees the window as idle.
+            if _watchers.get(key) is threading.current_thread():
+                try:
+                    if signin_state(store, int(account)).get("watching"):
+                        _set_signin(store, int(account), watching=False)
+                        _say_watch_ended(engine, store, int(account), driver, ended, watch_minutes)
+                finally:
+                    _watchers.pop(key, None)  # last: the window counts as busy until the watch has cleaned up
 
     if not (url and url != ACCOUNT_PAGES[store]):  # a cards page is opened only to look; no sign-in watch
         t = threading.Thread(target=watch, daemon=True)

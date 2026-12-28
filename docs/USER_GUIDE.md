@@ -21,7 +21,7 @@
 - Your phone, for store OTPs and UPI payments.
 - You do not need admin rights. Everything goes into your own user folder.
 
-Windows note: the Windows parts are tested on a real Windows laptop before the first release.
+Windows note: tested on a real Windows 11 laptop (28 Dec 2026), also with Windows **Smart App Control** turned on.
 
 ## 3. Install
 
@@ -41,13 +41,21 @@ Usually the owner installs Scalefox for you once. If you install it yourself, fo
 
 ### Windows
 
-1. Install Google Chrome if it is not already there.
-2. Download the Scalefox installer folder you were given and unzip it.
-3. Double-click `install_windows.bat`.
-4. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
-5. A black window opens and prints each step. This can take several minutes the first time.
-6. When the window says **Scalefox ... is installed and running**, your browser opens the dashboard.
-7. Press any key to close the black window.
+1. In Chrome (or Edge) open https://github.com/coder-irwin/scalefox/releases/latest/download/Scalefox-Setup.bat .
+   It downloads one file, `Scalefox-Setup.bat`. If the browser asks whether to keep it, choose **Keep**.
+2. Open **Downloads** and double-click **`Scalefox-Setup.bat`**.
+3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
+4. A black window opens and prints each step. It downloads the newest Scalefox, installs Google Chrome if it is not
+   there yet, and sets everything up. The first time this takes 1 to 10 minutes. It is not stuck; do not close it.
+5. When the window says **Scalefox ... is installed and running**, your browser opens the dashboard.
+6. Press any key to close the black window.
+
+If another program already uses Scalefox's address (port 5077), the setup takes the next free one by itself and the
+desktop shortcut opens it.
+
+You do not need Python, admin rights or any command. Windows **Smart App Control** can stay on: Scalefox works around
+it by itself (the log then says "falling back", which is fine). More detail and a troubleshooting table:
+`WINDOWS_SETUP.md` in the same folder.
 
 ### Linux
 
@@ -238,8 +246,10 @@ What an update does:
 At the bottom of the menu on the left:
 
 - **Light mode on / off.** Light mode keeps Scalefox lighter on a laptop. It is on by default.
-  - At most 4 store Chrome windows are open at the same time. If a run needs another window, Scalefox closes a store
-    window that is not in use. If all are busy, the run waits until one finishes. Nothing is ordered while it waits.
+  - Only a few store Chrome windows are open at the same time: 4 on a laptop with less than 12 GB of memory, 6 below
+    20 GB, 8 below 28 GB, otherwise 10 (from v1.0.4; before it was always 4). If a run needs another window,
+    Scalefox closes a store window that is not in use. If all are busy, the run waits until one finishes. Nothing is
+    ordered while it waits.
   - The live picture of a store window updates every 2 seconds. It goes fast again while you type in that window
     (sign-in, OTP, bank or UPI).
   - A store window nobody used for 10 minutes is closed, but only when no store is busy.
@@ -336,8 +346,25 @@ Stores sometimes log you out after a while or after many orders. This is normal.
 
 ### An order waits and says the store windows are busy
 
-Light mode allows 4 store windows at a time. The order starts when another run finishes. Nothing is ordered while
+Light mode allows a few store windows at a time (section 8). The order starts when another run finishes. Nothing is ordered while
 it waits. You can press **Stop Automation** in the order window.
+
+### A store says "Cash on Delivery not available" or "Unavailable for this payment"
+
+That is the store's own decision for this order, not a Scalefox problem. Amazon, for example, often refuses Cash on
+Delivery for expensive orders (₹15,000 and more) or for some items and PIN codes. Flipkart sometimes asks for a small
+online advance before Cash on Delivery. Nothing was ordered. Try UPI, a card, fewer units per order or another
+profile.
+
+### A store sign-in does not work
+
+- **Croma says "Something went wrong please try again after sometime":** that is Croma's own server. Wait a minute
+  and try again in the same Croma window (Scalefox keeps watching it). If it keeps happening, try again later.
+- **Samsung, OPPO and Mi:** the window opens with your number already filled in. Paste or type your password there
+  yourself, once. Scalefox never types passwords.
+- **OPPO says "Device environment not secure":** OPPO blocks sign-ins in an automated window. Tell the owner.
+- **The window closed before you finished:** the app says so. Press **Sign in** again.
+- If you did sign in but the profile still shows as signed out, press **Check** in Account Setup.
 
 ### "Port 5077 is already used by another program"
 

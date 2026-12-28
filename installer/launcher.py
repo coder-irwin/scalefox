@@ -115,6 +115,36 @@ def venv_python(venv_dir, system: Optional[str] = None, windowed: bool = False):
     return Path(venv_dir) / "bin" / "python"
 
 
+def smart_app_control_on() -> bool:
+    """Windows 11 Smart App Control is ON (registry VerifiedAndReputablePolicyState == 1; 0 off, 2 evaluation). It
+    blocks the unsigned pythonw.exe. False on other systems and when the value cannot be read."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy") as key:
+            value, _kind = winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")
+        return int(value) == 1
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def venv_base_pythonw(venv_dir) -> Optional[Path]:
+    """The base interpreter's pythonw.exe behind a Windows venv ('home' in pyvenv.cfg), or None. 28 Dec 2026 (client
+    laptop, Smart App Control ON): probing the VENV's pythonw.exe starts Python's venv redirector, which shows a modal
+    'Python Launcher is sorry to say ... Unable to create process' box when Windows blocks the base pythonw.exe; probing
+    the base file directly just fails to start, with no box."""
+    try:
+        for line in (Path(str(venv_dir)) / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace").splitlines():
+            name, sep, value = line.partition("=")
+            if sep and name.strip().lower() == "home" and value.strip():
+                cand = Path(value.strip()) / "pythonw.exe"
+                return cand if cand.is_file() else None
+    except OSError:
+        return None
+    return None
+
+
 def run_dir(data_root: Path) -> Path:
     return data_root / "run"
 

@@ -364,5 +364,49 @@ class SmartAppControlFallbackTests(unittest.TestCase):
         self.assertTrue(any("falling back to python.exe" in m for _l, m in logs), logs)
 
 
+class NoPythonwPopupUpdaterTests(unittest.TestCase):
+    """28 Dec 2026: with Smart App Control ON the updater never tries pythonw.exe (that showed a blocking error box)."""
+
+    def make(self, port):
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = Path(__import__("tempfile").mkdtemp(prefix="sacpop-", dir=str(TMP_ROOT)))
+        self.addCleanup(__import__("shutil").rmtree, str(tmp), True)
+        lay = update.Layout(tmp / "Scalefox", tmp / "Data", port, windows=True)
+        for rel in ("launcher.py", "launcher-venv/Scripts/python.exe", "launcher-venv/Scripts/pythonw.exe"):
+            (lay.home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lay.home / rel).write_text("", encoding="utf-8")
+        return tmp, lay
+
+    def test_smart_app_control_on_starts_python_exe_without_probing(self):
+        from unittest import mock
+        _tmp, lay = self.make(7624)
+        pops = []
+        r = update.DirectLauncherRestarter(lay, popen=lambda cmd, **kw: pops.append(cmd), log=lambda *a, **k: None)
+        with mock.patch.object(update, "_smart_app_control_on", return_value=True), \
+                mock.patch.object(update, "run_cmd") as run:
+            r.start()
+        run.assert_not_called()
+        self.assertTrue(pops[0][0].endswith("python.exe") and not pops[0][0].endswith("pythonw.exe"))
+
+    def test_base_pythonw_is_probed_before_the_venv_redirector(self):
+        from unittest import mock
+        tmp, lay = self.make(7625)
+        base = tmp / "cpython"
+        base.mkdir()
+        (base / "pythonw.exe").write_text("", encoding="utf-8")
+        (lay.home / "launcher-venv" / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
+        seen, pops = [], []
+        r = update.DirectLauncherRestarter(lay, popen=lambda cmd, **kw: pops.append(cmd), log=lambda *a, **k: None)
+
+        def run(cmd, **_kw):
+            seen.append(str(cmd[0]))
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        with mock.patch.object(update, "_smart_app_control_on", return_value=False), \
+                mock.patch.object(update, "run_cmd", side_effect=run):
+            r.start()
+        self.assertEqual(seen, [str(base / "pythonw.exe")])
+        self.assertTrue(pops[0][0].endswith("python.exe") and not pops[0][0].endswith("pythonw.exe"))
+
+
 if __name__ == "__main__":
     unittest.main()

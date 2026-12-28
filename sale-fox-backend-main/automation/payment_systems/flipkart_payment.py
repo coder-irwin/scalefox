@@ -21,7 +21,7 @@ from .base_payment import (cod_is_selected, note_final_press, card_form_visible,
                            cvv_length_anywhere, get_configured_card, stop_if_card_check, wait_for_person_cvv,
                            PAY_BUTTON_RE, PAY_BUTTON_SKIP_RE, decline_save_card_prompt, save_card_prompt_visible,
                            CARD_REFUSAL_PATTERN, CARD_REFUSAL_RE, CARD_REFUSAL_SENTENCE_JS, card_form_message,
-                           select_all_key, split_expiry, untick_save_card_boxes)
+                           select_all_key, split_expiry, untick_save_card_boxes, bank_names)
 
 logger = logging.getLogger("FlipkartPaymentSystem")
 
@@ -331,8 +331,7 @@ class FlipkartPaymentSystem(BasePaymentSystem):
                 bank = str((getattr(engine, "run_context", None) or {}).get("bank_name") or "").strip()
                 if not bank:
                     raise RuntimeError("Choose the bank for Net Banking. Nothing was paid.")
-                if not (self._click_contains(driver, [bank]) or self._select_bank_dropdown(driver, bank)):
-                    raise RuntimeError(f"Flipkart's Net Banking list has no '{bank}'. Nothing was paid.")
+                self._choose_net_banking_bank(driver, engine, bank)
                 engine.log(f"Selected {bank} for Net Banking.", "SUCCESS")
                 time.sleep(1)
             if is_upi and [f for f in driver.find_elements(By.XPATH, "//input[contains(@placeholder, 'XXXX XXXX')]") if f.is_displayed()]:
@@ -1048,6 +1047,74 @@ return btns.every(b => {   // the first ancestor naming Cash on Delivery must be
                 if self.click_element_hard(driver, element):
                     return label
         return None
+
+    # 28 Dec 2026 (client 11:58 "Net Banking list has no 'Punjab National Bank'"; reproduced in a Test-only run on the
+    # test install, read-only DOM watch 14:26): the revamped payment page ('?isRevampedDesktopView=true') lists 8 banks
+    # as radios (<input type=radio id/aria-label "netbank_<Bank>_<n>">: State Bank of India, HDFC, ICICI, Kotak, Axis,
+    # Federal, Indian Overseas, Indian Bank) with the FIRST one already checked and 'Pay ₹X' inside its row, plus a
+    # 'Show all banks' link. Every other bank (PNB too) is not on the page at all until that link is opened.
+    _MORE_BANKS = ["show all banks", "view all banks", "all banks", "other banks", "more banks"]
+    _NETBANK_CHECKED_JS = r"""const rs = [...document.querySelectorAll('input[type=radio]')].filter(i =>
+        /^netbank_/i.test(i.id || '') || /^netbank_/i.test(i.getAttribute('aria-label') || ''));
+      if (!rs.length) return null;
+      const on = rs.find(i => i.checked || i.getAttribute('aria-checked') === 'true');
+      return on ? (on.getAttribute('aria-label') || on.id).replace(/^netbank_/i, '').replace(/_\d+$/, '') : '';"""
+
+    # the shortest visible text holding the bank's name (one JS pass: the old Selenium walk over every element took 44 s
+    # for 'HDFC Bank' on the client's laptop, 11:59:27 -> 12:00:11); never an offer line
+    _NETBANK_FIND_JS = r"""const want = arguments[0].toLowerCase().replace(/\s+/g, ' ').trim();
+      const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; };
+      // 28 Dec 2026 review: the row must START with the bank's name ('Bank of India' never matches 'State Bank of India');
+      // exact name first, then a Retail variant ('Punjab National Bank - Retail Banking' before '- Corporate Banking')
+      const low = e => (e.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const hits = [...document.querySelectorAll('label, li, span, div, p, button, a')].filter(e => {
+        const t = low(e);
+        return t && t.length <= 90 && (t === want || t.startsWith(want + ' ')) && !/%|discount|cashback|offer/i.test(t) && vis(e); });
+      const rank = e => [low(e) === want ? 0 : 1, /retail/.test(low(e)) ? 0 : 1, low(e).length];
+      hits.sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+      return hits[0] || null;"""
+
+    def _choose_net_banking_bank(self, driver, engine, bank: str) -> None:
+        """Choose `bank` in Flipkart's Net Banking list (opening 'Show all banks' when it is not among the first ones)
+        and make sure it is the bank Flipkart now has selected; else stop before any Pay press."""
+        names = bank_names(bank)  # 'Punjab National Bank' -> ['Punjab National Bank', 'PNB']
+
+        def pick() -> bool:
+            for name in names:
+                try:
+                    row = driver.execute_script(self._NETBANK_FIND_JS, name)
+                except Exception:  # noqa: BLE001
+                    row = None
+                if (row is not None and self.click_element_hard(driver, row)) or self._select_bank_dropdown(driver, name):
+                    return True
+            return False
+
+        found, more = pick(), None
+        if not found:
+            more = self._click_exact(driver, self._MORE_BANKS)
+            if more:
+                engine.log(f"{bank} is not among Flipkart's first banks; opened '{more}'.", "INFO")
+                time.sleep(1.5)
+                found = pick()
+        if not found:
+            raise RuntimeError(f"Flipkart's Net Banking list has no '{bank}'"
+                               + (f" (also not under '{more}')" if more else "") + ". Nothing was paid.")
+        time.sleep(1)
+        try:
+            chosen = driver.execute_script(self._NETBANK_CHECKED_JS)
+        except Exception:  # noqa: BLE001
+            chosen = None
+        if chosen is None:
+            return  # no bank radios on this page (older layouts): the click above is all there is to check
+        norm = lambda t: " ".join(re.findall(r"[a-z0-9]+", str(t or "").lower()))
+        have = norm(chosen)
+        # exact name, or the name followed by more words ('punjab national bank retail banking'); never a name that only
+        # CONTAINS the chosen one ('state bank of india' is not 'bank of india')
+        if not have or not any(norm(n) and (have == norm(n) or have.startswith(norm(n) + " ")) for n in names):
+            # the page opens with its first bank already checked: Pay would pay with THAT bank
+            raise RuntimeError(f"Flipkart kept '{chosen or 'no bank'}' selected for Net Banking, not '{bank}'. "
+                               "Nothing was paid.")
 
     def _select_bank_dropdown(self, driver, bank: str) -> bool:
         from selenium.webdriver.support.ui import Select

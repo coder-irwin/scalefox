@@ -19,6 +19,7 @@ Overrides (tests): SCALEFOX_HOME, SCALEFOX_DATA_DIR, SCALEFOX_PORT.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -66,6 +67,14 @@ SYSTEMD_UNIT = "scalefox.service"          # Linux: systemd --user unit (~/.conf
 XDG_DESKTOP_FILE = "scalefox.desktop"       # Linux: autostart fallback + app-menu link use this file name
 PYTHON_VERSION = "3.12"
 CHROME_DOWNLOAD_URL = "https://www.google.com/chrome/"
+# 28 Dec 2026 (owner: one-click setup on a fresh Windows laptop): Google's own Chrome installer, tagged for a PER-USER
+# install (needsadmin=false: no administrator rights, no UAC prompt). It is run only after Windows confirms the file is
+# validly signed by Google LLC (Get-AuthenticodeSignature).
+CHROME_INSTALLER_URL = ("https://dl.google.com/tag/s/appguid%3D%7B8A69D345-D564-463C-AFF1-A69D9E530F96%7D"
+                        "%26iid%3D%7B00000000-0000-0000-0000-000000000000%7D%26lang%3Den%26browser%3D4"
+                        "%26usagestats%3D0%26appname%3DGoogle%2520Chrome%26needsadmin%3Dfalse"
+                        "/update2/installers/ChromeSetup.exe")
+CHROME_SIGNER_RE = re.compile(r"O=Google LLC\b")
 
 # uv: pinned release, SHA-256 from the official release assets (astral-sh/uv 0.11.26).
 UV_VERSION = "0.11.26"
@@ -1306,8 +1315,64 @@ class Installer:
         os.replace(tmp, settings_path)
         self.info("settings: %s (port %s)", settings_path, settings["port"])
 
+    def chrome_signed_by_google(self, path: Path) -> bool:
+        """Windows' own checks: WinVerifyTrust says the file's Authenticode signature is valid and trusted, and the
+        signing certificate belongs to Google LLC. 28 Dec 2026 (GitHub's Windows runner): Get-AuthenticodeSignature
+        could not load its PowerShell module there, so the validity check uses the Windows API directly and the signer
+        name comes from plain .NET (no PowerShell module)."""
+        valid = windows_signature_valid(path)
+        script = ("[Console]::Out.Write([System.Security.Cryptography.X509Certificates.X509Certificate]::"
+                  "CreateFromSignedFile($env:SCALEFOX_SIGNED_FILE).Subject)")
+        env = clean_env()
+        env["SCALEFOX_SIGNED_FILE"] = str(path)
+        env.pop("PSModulePath", None)  # Windows PowerShell 5.1 with its own module path (see Scalefox-Setup.bat)
+        ps_exe = str(PureWindowsPath(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "WindowsPowerShell"
+                     / "v1.0" / "powershell.exe")
+        try:
+            out = self.run([ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                           env=env, check=False, timeout=120)
+            signer = (out.stdout or "").strip() if out.returncode == 0 else ""
+        except (InstallError, OSError):
+            signer = ""
+        self.info("Chrome installer signature: %s, signed by: %s", "valid" if valid else "NOT valid",
+                  signer[:120] or "unknown")
+        return valid is True and bool(CHROME_SIGNER_RE.search(signer))
+
+    def install_chrome_windows(self, wait_s: float = 180.0) -> Optional[str]:
+        """Download Google's per-user Chrome installer, check Google's signature, run it silently; the chrome.exe path
+        when Chrome is there afterwards, else None (the caller then shows the download link, as before)."""
+        dest = self.install_root / "downloads" / "ChromeSetup.exe"
+        self.info("Google Chrome is not installed: downloading Google's installer (dl.google.com) ...")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            download(CHROME_INSTALLER_URL, dest, timeout=300)
+            if not self.chrome_signed_by_google(dest):
+                self.warn("The downloaded Chrome installer is not validly signed by Google, so it was not run.")
+                return None
+            self.info("installing Google Chrome for this Windows user (no admin rights needed; 1-3 minutes) ...")
+            proc = self.run([str(dest), "/silent", "/install"], env=clean_env(), check=False, timeout=900)
+            deadline = time.monotonic() + wait_s  # Google's installer can return before chrome.exe is in place
+            while True:
+                found = find_chrome(self.system)
+                if found or time.monotonic() >= deadline:
+                    break
+                time.sleep(3)
+            if not found:
+                self.warn(f"Google's Chrome installer ended (exit {proc.returncode}) but Chrome was not found.")
+            return found
+        except (InstallError, OSError) as exc:
+            self.warn(f"Installing Google Chrome did not work ({exc}).")
+            return None
+        finally:
+            with contextlib.suppress(OSError):
+                dest.unlink()
+
     def check_chrome(self) -> None:
         found = find_chrome(self.system)
+        if not found and self.is_win and not self.dry_system and not getattr(self.args, "no_chrome_install", False):
+            found = self.install_chrome_windows()
+            if found:
+                self.info("Google Chrome installed")
         if found:
             self.info("found %s", found)
         elif self.system == "Linux":
@@ -1411,6 +1476,15 @@ class Installer:
         excluded = windows_excluded_ranges() if self.is_win else []
         hit = [r for r in excluded if r[0] <= port <= r[1]]
         free = suggest_port(port, excluded)
+        chosen_by_hand = bool(getattr(self.args, "port", None) or os.environ.get("SCALEFOX_PORT"))
+        if (problem in ("busy", "reserved") or hit) and free and not chosen_by_hand:
+            # 28 Dec 2026 (owner: one-click setup, fixed port): no port was chosen by hand, so take the next free one;
+            # prepare_data_root saves it in settings.json (the launcher, the updater and the desktop link use it).
+            why = "is used by another program" if problem == "busy" else "is reserved by Windows"
+            self.warn(f"Port {port} {why}, so Scalefox uses port {free} instead (saved as its port). "
+                      f"The dashboard is at http://127.0.0.1:{free}")
+            self.args.port = free
+            return
         again = (f"Run the installer again with another port, e.g.  "
                  f"{'install_windows.bat' if self.is_win else 'install.py'} --port {free}  "
                  "(the choice is saved in settings.json)." if free else
@@ -1428,14 +1502,21 @@ class Installer:
     def launcher_python(self) -> Path:
         py = L.venv_python(self.launcher_venv, system=self.system, windowed=self.is_win)
         if self.is_win and not self.dry_system:
-            try:
-                proc = self.run([str(py), "-c", "import sys"], env=clean_env(), check=False, timeout=30)
-            except (InstallError, OSError):
-                proc = None
-            if proc is None or proc.returncode != 0:
-                fallback = L.venv_python(self.launcher_venv, system=self.system, windowed=False)
-                self.info("launcher pythonw.exe blocked or failed; falling back to %s", fallback.name)
+            fallback = L.venv_python(self.launcher_venv, system=self.system, windowed=False)
+            if L.smart_app_control_on():
+                # 28 Dec 2026 (client laptop): Smart App Control blocks pythonw.exe; trying it showed the venv
+                # redirector's "Python Launcher is sorry to say" box and a Windows Security warning. Do not try it.
+                self.info("Windows Smart App Control is on: the launcher runs with %s", fallback.name)
                 return fallback
+            # probe the base interpreter's pythonw.exe first: a blocked file then fails to start without any box
+            for probe in [p for p in (L.venv_base_pythonw(self.launcher_venv), py) if p is not None]:
+                try:
+                    proc = self.run([str(probe), "-c", "import sys"], env=clean_env(), check=False, timeout=30)
+                except (InstallError, OSError):
+                    proc = None
+                if proc is None or proc.returncode != 0:
+                    self.info("launcher pythonw.exe blocked or failed; falling back to %s", fallback.name)
+                    return fallback
         return py
 
     def launcher_env(self) -> Dict[str, str]:
@@ -1556,6 +1637,52 @@ class Installer:
 # =========================================================================== network / git helpers
 
 _OPENER = urllib.request.build_opener()
+
+
+def windows_signature_valid(path) -> Optional[bool]:
+    """WinVerifyTrust (WINTRUST_ACTION_GENERIC_VERIFY_V2, no UI, whole chain): True = the file carries a valid, trusted
+    Authenticode signature; False = it does not; None = not Windows / the check could not run."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Guid(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                        ("Data4", ctypes.c_ubyte * 8)]
+
+        class _FileInfo(ctypes.Structure):
+            _fields_ = [("cbStruct", wintypes.DWORD), ("pcwszFilePath", wintypes.LPCWSTR), ("hFile", wintypes.HANDLE),
+                        ("pgKnownSubject", ctypes.c_void_p)]
+
+        class _TrustData(ctypes.Structure):
+            _fields_ = [("cbStruct", wintypes.DWORD), ("pPolicyCallbackData", ctypes.c_void_p),
+                        ("pSIPClientData", ctypes.c_void_p), ("dwUIChoice", wintypes.DWORD),
+                        ("fdwRevocationChecks", wintypes.DWORD), ("dwUnionChoice", wintypes.DWORD),
+                        ("pFile", ctypes.POINTER(_FileInfo)), ("dwStateAction", wintypes.DWORD),
+                        ("hWVTStateData", wintypes.HANDLE), ("pwszURLReference", wintypes.LPCWSTR),
+                        ("dwProvFlags", wintypes.DWORD), ("dwUIContext", wintypes.DWORD),
+                        ("pSignatureSettings", ctypes.c_void_p)]
+
+        action = _Guid(0x00AAC56B, 0xCD44, 0x11D0, (ctypes.c_ubyte * 8)(0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE))
+        info = _FileInfo(ctypes.sizeof(_FileInfo), str(path), None, None)
+        data = _TrustData()
+        data.cbStruct = ctypes.sizeof(_TrustData)
+        data.dwUIChoice = 2            # WTD_UI_NONE
+        data.fdwRevocationChecks = 0   # WTD_REVOKE_NONE
+        data.dwUnionChoice = 1         # WTD_CHOICE_FILE
+        data.pFile = ctypes.pointer(info)
+        data.dwStateAction = 1         # WTD_STATEACTION_VERIFY
+        wvt = ctypes.windll.wintrust.WinVerifyTrust
+        wvt.argtypes = [wintypes.HWND, ctypes.POINTER(_Guid), ctypes.c_void_p]
+        wvt.restype = ctypes.c_long
+        result = wvt(None, ctypes.byref(action), ctypes.byref(data))
+        data.dwStateAction = 2         # WTD_STATEACTION_CLOSE
+        wvt(None, ctypes.byref(action), ctypes.byref(data))
+        return result == 0
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def download(url: str, dest: Path, timeout: float = 120) -> None:
@@ -1698,6 +1825,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-autostart", action="store_true", help="do not set up start at login")
     p.add_argument("--no-shortcut", action="store_true", help="do not create the desktop link")
     p.add_argument("--no-browser", action="store_true", help="do not open the browser at the end")
+    p.add_argument("--no-chrome-install", action="store_true",
+                   help="Windows: do not install Google Chrome when it is missing (only say so)")
     p.add_argument("--timeout", type=float, default=240, help="seconds to wait for the app to answer /health")
     p.add_argument("--uninstall", action="store_true", help="remove code, autostart and desktop link (keeps data)")
     p.add_argument("--delete-data", action="store_true", help="with --uninstall: also delete the data folder")

@@ -107,28 +107,40 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
+      skip_macos: true
+
+  # 28 Dec 2026 (owner: "our focus is Windows"): the macOS jobs still run on every release and show their result, but
+  # they are not in publish's needs. GitHub's hosted macOS runners were often not available ("The job was not acquired
+  # by Runner of type hosted even after multiple attempts": v1.0.3 needed 4 attempts), which held up Windows releases.
+  ci-macos:
+    name: CI matrix macOS (report only)
+    needs: verify-tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+      only_macos: true
 
   install-gate:
     name: Install / update / rollback gate (${{ matrix.os }})
     needs: verify-tag
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
-    env:
+    env: &gate-env
       TAG: ${{ needs.verify-tag.outputs.tag }}
       PREV_TAG: ${{ needs.verify-tag.outputs.prev }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]    # macOS: install-gate-macos below (report only, not in publish's needs)
         # Linux leg: real pinned-uv download (x86_64), B/C/D/E/F through the direct launcher restarter. Autostart off:
         # the gate's autostart checks know launchctl + schtasks only, and a hosted runner has no systemd user manager.
         include:
           - os: ubuntu-latest
             gate_args: --autostart off
-    defaults:
+    defaults: &gate-defaults
       run:
         shell: bash
-    steps:
+    steps: &gate-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # all tags: the gate updates from the previous release
@@ -156,6 +168,21 @@ jobs:
           path: ${{ runner.temp }}/scalefox-gate/artifacts
           if-no-files-found: warn
           retention-days: 30
+
+  install-gate-macos:
+    # Report only (not in publish's needs): see ci-macos above.
+    name: Install / update / rollback gate (${{ matrix.os }}, report only)
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env: *gate-env
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        gate_args: [""]         # the shared steps read matrix.gate_args (the Linux leg sets --autostart off)
+    defaults: *gate-defaults
+    steps: *gate-steps
 
   windows-e2e:
     name: Windows E2E (installed app, replica checkout, in-app update, rollback, uninstall)
@@ -243,15 +270,17 @@ jobs:
             fi
             echo
             echo "### Verified before publishing"
-            echo "- Full test suite on Linux, Windows and macOS; installer and updater tests on macOS and Windows"
-            echo "- Clean install on Windows and macOS, app healthy"
+            echo "- Full test suite on Windows and Linux; installer and updater tests on Windows and Linux (macOS checks run too, report only)"
+            echo "- Clean install on Windows and Linux, app healthy"
             echo "- Windows: installed from the published release into a folder with spaces and non-English letters, replica checkout tests run with the installed app, broken in-app updates refused or rolled back with data intact, uninstall keeps the data"
             # the update scenario starts from the newest PUBLISHED release (verify-tag), not from an unpublished tag
             if [ "$PUBLISHED_PREV" != "none" ] && [ -n "$PUBLISHED_PREV" ]; then
               echo "- Update from $PUBLISHED_PREV to $TAG with existing data: data intact"
             fi
-            echo "- Manual rollback (update.py --rollback) and uninstall (code removed, data kept) on Windows and macOS"
+            echo "- Manual rollback (update.py --rollback) and uninstall (code removed, data kept) on Windows and Linux"
             echo "- A deliberately broken update is refused or rolled back automatically: data intact"
+            echo
+            echo "**New Windows laptop:** download [Scalefox-Setup.bat](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Scalefox-Setup.bat) and double-click it (no admin rights, no Python; Chrome is installed when missing)."
             echo
             echo "Installed apps show **Update available**; the update backs up your data first and switches back on any problem."
           } > release-notes.md
@@ -264,4 +293,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::a GitHub Release for $TAG already exists - not overwriting it"; exit 1
           fi
-          gh release create "$TAG" --verify-tag --title "Scalefox $TAG" --notes-file release-notes.md --latest
+          # 28 Dec 2026 (owner: one-click Windows setup): the one-file setup is attached to every release, so
+          # https://github.com/<repo>/releases/latest/download/Scalefox-Setup.bat always gives the newest one
+          test -f Scalefox-Setup.bat || { echo "::error::Scalefox-Setup.bat is missing"; exit 1; }
+          gh release create "$TAG" --verify-tag --title "Scalefox $TAG" --notes-file release-notes.md --latest \
+            Scalefox-Setup.bat
