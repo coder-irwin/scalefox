@@ -26,7 +26,7 @@ A new data folder opens a guided first-run setup (stores, accounts, sign-in, add
 
 ## Install
 
-Follow [installer/README.md](installer/README.md) (one command on macOS or Windows; Google Chrome is required).
+Windows: download the [windows ZIP](https://github.com/coder-irwin/scalefox/archive/refs/heads/windows.zip), Extract All, double-click `INSTALL_WINDOWS.bat` (see [WINDOWS_SETUP.md](WINDOWS_SETUP.md)). Other systems and options: [installer/README.md](installer/README.md) (Google Chrome is required).
 Updates come from this repository's published releases through the updater (`updater/`, copied into the install
 folder as `update.py`). The dashboard shows **Update available** with an **Update** button that starts it; the
 button waits while a checkout runs. An update backs up the data folder first and rolls back by itself if it fails.
