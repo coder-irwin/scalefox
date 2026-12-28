@@ -41,17 +41,17 @@ Usually the owner installs Scalefox for you once. If you install it yourself, fo
 
 ### Windows
 
-1. Install Google Chrome if it is not already there.
-2. In Chrome open https://github.com/coder-irwin/scalefox/archive/refs/heads/windows.zip (it downloads
-   `scalefox-windows.zip`).
-3. Open **Downloads**, right-click the zip and choose **Extract All**, then **Extract**. Extract first: double-clicking
-   a file inside the zip without extracting does not work.
-4. In the extracted folder `scalefox-windows`, double-click **`INSTALL_WINDOWS.bat`**.
-5. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
-6. A black window opens and prints each step (`[1/13]` to `[13/13]`). The first time this takes 1 to 10 minutes: it
-   downloads its own private Python. It is not stuck; do not close it.
-7. When the window says **Scalefox ... is installed and running**, your browser opens the dashboard.
-8. Press any key to close the black window.
+1. In Chrome (or Edge) open https://github.com/coder-irwin/scalefox/releases/latest/download/Scalefox-Setup.bat .
+   It downloads one file, `Scalefox-Setup.bat`. If the browser asks whether to keep it, choose **Keep**.
+2. Open **Downloads** and double-click **`Scalefox-Setup.bat`**.
+3. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
+4. A black window opens and prints each step. It downloads the newest Scalefox, installs Google Chrome if it is not
+   there yet, and sets everything up. The first time this takes 1 to 10 minutes. It is not stuck; do not close it.
+5. When the window says **Scalefox ... is installed and running**, your browser opens the dashboard.
+6. Press any key to close the black window.
+
+If another program already uses Scalefox's address (port 5077), the setup takes the next free one by itself and the
+desktop shortcut opens it.
 
 You do not need Python, admin rights or any command. Windows **Smart App Control** can stay on: Scalefox works around
 it by itself (the log then says "falling back", which is fine). More detail and a troubleshooting table:

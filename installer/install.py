@@ -19,6 +19,7 @@ Overrides (tests): SCALEFOX_HOME, SCALEFOX_DATA_DIR, SCALEFOX_PORT.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -66,6 +67,14 @@ SYSTEMD_UNIT = "scalefox.service"          # Linux: systemd --user unit (~/.conf
 XDG_DESKTOP_FILE = "scalefox.desktop"       # Linux: autostart fallback + app-menu link use this file name
 PYTHON_VERSION = "3.12"
 CHROME_DOWNLOAD_URL = "https://www.google.com/chrome/"
+# 28 Dec 2026 (owner: one-click setup on a fresh Windows laptop): Google's own Chrome installer, tagged for a PER-USER
+# install (needsadmin=false: no administrator rights, no UAC prompt). It is run only after Windows confirms the file is
+# validly signed by Google LLC (Get-AuthenticodeSignature).
+CHROME_INSTALLER_URL = ("https://dl.google.com/tag/s/appguid%3D%7B8A69D345-D564-463C-AFF1-A69D9E530F96%7D"
+                        "%26iid%3D%7B00000000-0000-0000-0000-000000000000%7D%26lang%3Den%26browser%3D4"
+                        "%26usagestats%3D0%26appname%3DGoogle%2520Chrome%26needsadmin%3Dfalse"
+                        "/update2/installers/ChromeSetup.exe")
+CHROME_SIGNER_RE = re.compile(r"O=Google LLC\b")
 
 # uv: pinned release, SHA-256 from the official release assets (astral-sh/uv 0.11.26).
 UV_VERSION = "0.11.26"
@@ -1306,8 +1315,57 @@ class Installer:
         os.replace(tmp, settings_path)
         self.info("settings: %s (port %s)", settings_path, settings["port"])
 
+    def chrome_signed_by_google(self, path: Path) -> bool:
+        """Windows' own signature check: a valid Authenticode signature whose signer is Google LLC."""
+        script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:SCALEFOX_SIGNED_FILE; "
+                  "if ($s.SignerCertificate) { $who = $s.SignerCertificate.Subject } else { $who = '' }; "
+                  "Write-Output ([string]$s.Status + '|' + $who)")
+        env = clean_env()
+        env["SCALEFOX_SIGNED_FILE"] = str(path)
+        try:
+            out = self.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                            script], env=env, check=False, timeout=120)
+        except (InstallError, OSError):
+            return False
+        status, _, signer = (out.stdout or "").strip().partition("|")
+        self.info("Chrome installer signature: %s (%s)", status or "unknown", signer[:120] or "no signer")
+        return out.returncode == 0 and status == "Valid" and bool(CHROME_SIGNER_RE.search(signer))
+
+    def install_chrome_windows(self, wait_s: float = 180.0) -> Optional[str]:
+        """Download Google's per-user Chrome installer, check Google's signature, run it silently; the chrome.exe path
+        when Chrome is there afterwards, else None (the caller then shows the download link, as before)."""
+        dest = self.install_root / "downloads" / "ChromeSetup.exe"
+        self.info("Google Chrome is not installed: downloading Google's installer (dl.google.com) ...")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            download(CHROME_INSTALLER_URL, dest, timeout=300)
+            if not self.chrome_signed_by_google(dest):
+                self.warn("The downloaded Chrome installer is not validly signed by Google, so it was not run.")
+                return None
+            self.info("installing Google Chrome for this Windows user (no admin rights needed; 1-3 minutes) ...")
+            proc = self.run([str(dest), "/silent", "/install"], env=clean_env(), check=False, timeout=900)
+            deadline = time.monotonic() + wait_s  # Google's installer can return before chrome.exe is in place
+            while True:
+                found = find_chrome(self.system)
+                if found or time.monotonic() >= deadline:
+                    break
+                time.sleep(3)
+            if not found:
+                self.warn(f"Google's Chrome installer ended (exit {proc.returncode}) but Chrome was not found.")
+            return found
+        except (InstallError, OSError) as exc:
+            self.warn(f"Installing Google Chrome did not work ({exc}).")
+            return None
+        finally:
+            with contextlib.suppress(OSError):
+                dest.unlink()
+
     def check_chrome(self) -> None:
         found = find_chrome(self.system)
+        if not found and self.is_win and not self.dry_system and not getattr(self.args, "no_chrome_install", False):
+            found = self.install_chrome_windows()
+            if found:
+                self.info("Google Chrome installed")
         if found:
             self.info("found %s", found)
         elif self.system == "Linux":
@@ -1411,6 +1469,15 @@ class Installer:
         excluded = windows_excluded_ranges() if self.is_win else []
         hit = [r for r in excluded if r[0] <= port <= r[1]]
         free = suggest_port(port, excluded)
+        chosen_by_hand = bool(getattr(self.args, "port", None) or os.environ.get("SCALEFOX_PORT"))
+        if (problem in ("busy", "reserved") or hit) and free and not chosen_by_hand:
+            # 28 Dec 2026 (owner: one-click setup, fixed port): no port was chosen by hand, so take the next free one;
+            # prepare_data_root saves it in settings.json (the launcher, the updater and the desktop link use it).
+            why = "is used by another program" if problem == "busy" else "is reserved by Windows"
+            self.warn(f"Port {port} {why}, so Scalefox uses port {free} instead (saved as its port). "
+                      f"The dashboard is at http://127.0.0.1:{free}")
+            self.args.port = free
+            return
         again = (f"Run the installer again with another port, e.g.  "
                  f"{'install_windows.bat' if self.is_win else 'install.py'} --port {free}  "
                  "(the choice is saved in settings.json)." if free else
@@ -1705,6 +1772,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-autostart", action="store_true", help="do not set up start at login")
     p.add_argument("--no-shortcut", action="store_true", help="do not create the desktop link")
     p.add_argument("--no-browser", action="store_true", help="do not open the browser at the end")
+    p.add_argument("--no-chrome-install", action="store_true",
+                   help="Windows: do not install Google Chrome when it is missing (only say so)")
     p.add_argument("--timeout", type=float, default=240, help="seconds to wait for the app to answer /health")
     p.add_argument("--uninstall", action="store_true", help="remove code, autostart and desktop link (keeps data)")
     p.add_argument("--delete-data", action="store_true", help="with --uninstall: also delete the data folder")
