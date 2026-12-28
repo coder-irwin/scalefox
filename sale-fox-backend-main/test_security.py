@@ -150,7 +150,7 @@ class CardSecretTests(unittest.TestCase):
         self.assertEqual((card["number"], card["expiry"], card["cvv"]), ("4532000000000009", "01/29", "999"))
         self.assertNotIn("password", card)
         self.assertNotIn("4532000000000009", str(e.state))
-        self.assertNotIn("999", str(e.state["logs"]))
+        self.assertNotIn("999", tests_support.without_local_origins(e.state["logs"]))  # ports of other tests aside
         e.import_cards([{"number": "4532000000000008", "expiry": "01/29", "cvv": "12", "label": "Bad"}])  # not Luhn-valid
         card = e.imported_cards[0]
         self.assertTrue(card["store_saved_only"])

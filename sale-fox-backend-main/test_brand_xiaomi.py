@@ -888,7 +888,7 @@ class XiaomiOrdersOnSavedCheckoutPage(unittest.TestCase):
         self.assertEqual(dict(typed)["CVV"], "987")
         said = json.dumps(engine.state["logs"]) + json.dumps(row)
         self.assertNotIn("4000123412341234", said)
-        self.assertNotIn("987", said)                                    # the CVV is never logged
+        self.assertNotIn("987", tests_support.without_local_origins(said))  # the CVV is never logged (ports aside)
         self.assertFalse(engine.typing_lock.locked())                    # the live view takes pictures again
 
     def test_test_only_never_fills_the_card(self):

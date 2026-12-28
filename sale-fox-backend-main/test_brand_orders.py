@@ -1065,7 +1065,7 @@ class VivoOrdersOnSavedConfirmPage(unittest.TestCase):
                           typed["cardExpirationYear"], typed["cvv"]), ("4000123412341234", "12", "30", "456"))
         said = json.dumps(engine.state["logs"]) + json.dumps(row)
         self.assertNotIn("4000123412341234", said)
-        self.assertNotIn("456", said)                                    # the CVV is never logged
+        self.assertNotIn("456", tests_support.without_local_origins(said))  # the CVV is never logged (ports aside)
         self.assertFalse(engine.typing_lock.locked())
 
     def test_card_under_the_wrong_type_is_entered_once_more_under_the_other(self):

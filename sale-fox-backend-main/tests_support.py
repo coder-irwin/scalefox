@@ -56,3 +56,11 @@ def reset_order_store(csv_path) -> None:
     for suffix in ("", "-wal", "-shm"):
         Path(str(base) + suffix).unlink(missing_ok=True)
     db._initialised.discard(str(base))
+
+
+def without_local_origins(text: str) -> str:
+    """28 Dec 2026 (release check run 7, macOS): 'the CVV 456 is never logged' failed because the replica server's
+    random port was 49456 ('payment page opened (http://127.0.0.1:49456/...)'). Leak checks of short secrets run on
+    the text with the tests' own local server addresses (127.0.0.1 / localhost + port) replaced; nothing else changes."""
+    import re
+    return re.sub(r"(?:https?://)?(?:127\.0\.0\.1|localhost|\[::1\]):\d+", "<local-test-server>", str(text))
