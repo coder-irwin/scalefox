@@ -179,13 +179,28 @@ Other files on the user's laptop (data folder, see section 4):
 - Updates replace only the code folder. They write to the data folder only in `backups/` and `logs/`, except
   when putting a backup back after a failed update.
 - Uninstall keeps the data folder unless the user types `DELETE`.
-- The cards file (`cards/cards.local.json`) holds each card's number, expiry, name and CVV in plain text (owner
-  decision, 27 Dec 2026), so the app fills in the whole card at the payment step and the person types only the
-  bank OTP. The file is written atomically and restricted to the user's account (mode 0600 on macOS; Windows ACL
-  for the user only). Its backups (`cards.local.json.bak-*`) are restricted the same way, and only the newest 5
-  are kept. A CVV is checked when saved (3 digits; 4 on Amex). The dashboard and APIs only say `cvv_saved`. Logs
-  and the Send-logs bundle mask it, the bundle never packs the cards file, and bulk jobs in the database never
-  store it.
+- The cards file (`cards/cards.local.json`) holds each card's number, expiry, name and CVV (owner decision,
+  27 Dec 2026), so the app fills in the whole card at the payment step and the person types only the bank OTP.
+  Since 28 Dec 2026 it is ENCRYPTED at rest (`card_vault.py` / `secret_store.py`): only the label, last 4 digits and
+  network are readable in the file; the card itself is a token `dpapi:v1:...` (Windows DPAPI, this Windows user on
+  this computer), `keychain:v1:...` (macOS: key in the login Keychain) or `keyfile:v1:...` (Linux: key in
+  `~/.config/scalefox/secret.key`, outside the data folder). An older plain file and its plain backups are encrypted
+  the first time the new version reads them (app start). The file is written atomically and restricted to the
+  user's account (mode 0600 on macOS / Linux; Windows ACL for the user only). Its backups (`cards.local.json.bak-*`)
+  are encrypted and restricted the same way, and only the newest 5 are kept. A CVV is checked when saved (3 digits;
+  4 on Amex). The dashboard and APIs only say `cvv_saved`. Logs and the Send-logs bundle mask it, the bundle never
+  packs the cards file, and bulk jobs in the database never store it.
+- Store sign-in passwords (optional, Account Setup -> Store password) are saved encrypted the same way in
+  `accounts/store_passwords.json` (0600 / Windows ACL), keyed by store + profile number, for a later sign-in filler.
+  APIs say only saved yes / no (`GET /api/setup/passwords`, `PUT` / `DELETE /api/setup/passwords/<store>/<profile>`);
+  a saved password is masked wherever it appears in a log line, a journal or the Send-logs bundle. Removing a
+  profile removes its saved password. OTPs are never stored.
+- Backups and other computers: the updater's data backup copies the encrypted files as they are, so a restore for
+  the same user on the same computer works. A data folder restored on another computer or for another Windows user
+  (or after deleting the macOS Keychain item "Scalefox data key" / the Linux key file) cannot decrypt the cards or
+  passwords: the app keeps running and says "re-enter the card / password". Updater backups made BEFORE the first
+  run of this version still hold the old plain cards file (the roll-back copy for the previous version); they age out
+  after 5 more updates, or delete `<data>/backups/<stamp>/` by hand once the new version works.
 
 ### settings.json keys the app uses
 

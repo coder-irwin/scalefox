@@ -203,6 +203,90 @@ export function StoreSigninPanel({ store, storeName, account, label, mode = "sig
   );
 }
 
+// 28 Dec 2026 (owner): a store profile's sign-in password can be saved, ENCRYPTED on this computer (Windows: for this
+// Windows user only), for a later sign-in filler; the person still types every OTP. The server only ever says saved
+// yes / no (profile.password_saved from /setup/overview): the password is never shown, returned or logged.
+// PUT /api/setup/passwords/<store>/<account> {password}; DELETE the same path.
+async function sendPassword(store, account, method, body) {
+  const res = await fetch(`${UNIFIED_API_BASE}/setup/passwords/${encodeURIComponent(store)}/${encodeURIComponent(account)}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || data.message || `Server returned ${res.status}`);
+  return data;
+}
+
+export function StorePasswordControl({ store, storeName, account, saved, disabled = false, onChanged }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState(null); // {kind, text}
+  const close = () => { setEditing(false); setValue(""); };
+  const save = async (e) => {
+    e?.preventDefault?.();
+    if (!value.trim()) { setNote({ kind: "error", text: "Enter the password." }); return; }
+    setBusy("save");
+    setNote(null);
+    try {
+      await sendPassword(store, account, "PUT", { password: value });
+      close();
+      setNote(null);
+      onChanged?.();
+    } catch (err) {
+      setValue("");
+      setNote({ kind: "error", text: err.message });
+    } finally {
+      setBusy("");
+    }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Remove the saved password of ${storeName} profile ${account}?`)) return;
+    setBusy("remove");
+    setNote(null);
+    try {
+      await sendPassword(store, account, "DELETE");
+      setNote({ kind: "ok", text: "Saved password removed." });
+      onChanged?.();
+    } catch (err) {
+      setNote({ kind: "error", text: err.message });
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <span className="password-control" data-testid={`password-${store}-${account}`}>
+      <span className="password-label">Store password</span>
+      {saved
+        ? <span className="badge ok" title="Saved encrypted on this computer; never shown again">✓ Password saved</span>
+        : <span className="badge none" title="Optional: the app can fill it into the store's sign-in page later">No password saved</span>}
+      {editing ? (
+        <form className="password-form" onSubmit={save}>
+          <input type="password" autoComplete="new-password" aria-label={`${storeName} profile ${account} password`}
+            maxLength={256} value={value} autoFocus placeholder="store password" onChange={(e) => setValue(e.target.value)} />
+          <button type="submit" className="btn small primary" disabled={!!busy || disabled}>{busy === "save" ? "Saving…" : "Save"}</button>
+          <button type="button" className="btn small" disabled={!!busy} onClick={close}>Cancel</button>
+        </form>
+      ) : (
+        <>
+          <button type="button" className="btn small" disabled={!!busy || disabled}
+            onClick={() => { setNote(null); setEditing(true); }}>{saved ? "Change password" : "Save password"}</button>
+          {saved && (
+            <button type="button" className="btn small" disabled={!!busy || disabled} onClick={remove}>
+              {busy === "remove" ? "Removing…" : "Remove"}</button>
+          )}
+        </>
+      )}
+      {note && <span className={`badge ${note.kind === "ok" ? "ok" : "bad"}`} role="status">{note.text}</span>}
+      {!editing && !note && (
+        <small className="password-hint">Optional. Kept encrypted on this computer and never shown again; you still type every OTP.</small>
+      )}
+    </span>
+  );
+}
+
 // Rediff inbox sign-in. The inbox's own live endpoints answer {screenshot, url, login, signed_in, open}.
 export function InboxPanel({ store, account, login, onSignedIn, onClose }) {
   const [state, setState] = useState({ signed_in: false, open: true, login: login || "" });

@@ -21,6 +21,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 import tests_support  # noqa: E402,F401
 import account_setup as a  # noqa: E402
+import card_vault  # noqa: E402
 import activity_log as al  # noqa: E402
 from payment_systems import base_payment as bp  # noqa: E402
 
@@ -54,7 +55,10 @@ class TempCards(unittest.TestCase):
         self.cards.write_text(json.dumps(cards), encoding="utf-8")
 
     def stored(self):
-        return {c.get("last4") or c["number"][-4:]: c for c in json.loads(self.cards.read_text()) if not c.get("test")}
+        # 28 Dec 2026: the file is encrypted at rest; card_vault decrypts it (the raw file never shows the CVV)
+        self.assertNotIn(f'"{CVV}"', self.cards.read_text())
+        return {c.get("last4") or c["number"][-4:]: c for c in card_vault.read_cards(self.cards, migrate=False)
+                if not c.get("test")}
 
     def full(self, **extra):
         return {"label": "Biz Visa", "name": "test user", "number": VISA, "expiry": "12/30", **extra}
@@ -128,21 +132,26 @@ class SaveCardsTests(TempCards):
         self.write([{"label": "Old", "number": VISA, "expiry": "12/30", "cvc": CVV},
                     {"label": "Dummy", "number": "4111111111111111", "expiry": "12/30", "cvv": "123", "test": True}])
         self.assertTrue(a.list_cards()[0]["cvv_saved"])
-        self.assertIn('"cvc"', self.cards.read_text())        # reading never rewrites (no more CVV migration)
+        # reading keeps the card as it was (28 Dec 2026: only encrypted - the old key name is still inside)
+        self.assertIn("cvc", card_vault.read_cards(self.cards, migrate=False)[0])
+        self.assertFalse(card_vault.is_plaintext_file(self.cards))
         a.save_cards([{"label": "Old", "last4": "4242"}])
         stored = self.stored()["4242"]
         self.assertEqual(stored.get("cvv"), CVV)
         self.assertNotIn("cvc", stored)
-        dummy = [c for c in json.loads(self.cards.read_text()) if c.get("test")]
+        dummy = [c for c in card_vault.read_cards(self.cards, migrate=False) if c.get("test")]
         self.assertEqual(dummy[0]["cvv"], "123")              # test cards stay as they were
 
     def test_app_start_leaves_the_cvv_alone(self):
         self.write([{"label": "Mine", "number": VISA, "expiry": "12/30", "cvv": CVV}])
-        before = self.cards.read_text()
+        before = json.loads(self.cards.read_text())
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AUTOMATION_CARDS_FILE")
             a.load_saved_settings()
-        self.assertEqual(self.cards.read_text(), before)
+        # 28 Dec 2026: app start encrypts an older plain file; the card (and its CVV) is exactly what it was
+        self.assertFalse(card_vault.is_plaintext_file(self.cards))
+        self.assertNotIn(VISA, self.cards.read_text())
+        self.assertEqual(card_vault.read_cards(self.cards, migrate=False), before)
         self.assertFalse(hasattr(a, "migrate_cards_file"))
         self.assertFalse(hasattr(a, "strip_saved_cvv"))
 

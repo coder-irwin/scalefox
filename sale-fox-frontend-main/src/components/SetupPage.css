@@ -43,6 +43,10 @@
   width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; color: #0f172a; background: #fff; }
 .profile-row input.bad, .setup-field input.bad { border-color: #ef4444; background: #fef2f2; }
 .profile-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.password-control, .password-form { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.password-form input { width: 200px; }
+.password-label { font-weight: 600; color: #334155; }
+.password-hint { color: #64748b; }
 .profile-extra { grid-column: 2 / -1; display: flex; gap: 14px; align-items: center; font-size: 13px; color: #475569; flex-wrap: wrap; }
 
 .badge { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }

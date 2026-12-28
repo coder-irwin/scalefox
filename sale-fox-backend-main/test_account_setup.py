@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent / "automation"))
 
 import account_setup as a  # noqa: E402
+import card_vault  # noqa: E402
 from accounts import gst_check_char  # noqa: E402
 
 GSTIN = "07ABCDE1234F1Z"
@@ -99,7 +100,8 @@ class SaveTests(TempFiles):
 
     def test_cards_written_last4_only_and_live(self):
         a.save_cards([{"label": "HDFC", "last4": "4321", "saved_on": {"flipkart": [1, 2]}}])
-        cards = json.loads((self.tmp / "cards.local.json").read_text())
+        cards = card_vault.read_cards(self.tmp / "cards.local.json", migrate=False)  # 28 Dec 2026: encrypted file
+        self.assertFalse(card_vault.is_plaintext_file(self.tmp / "cards.local.json"))
         self.assertTrue(any(c.get("test") for c in cards))
         client = [c for c in cards if c.get("last4") == "4321"][0]
         self.assertNotIn("number", client)
@@ -114,7 +116,8 @@ class SaveTests(TempFiles):
         (self.tmp / "cards.local.json").write_text(json.dumps([{"label": "Owner", "number": "5555555555554321", "expiry": "11/29"}]))
         os.environ["AUTOMATION_CARDS_FILE"] = str(self.tmp / "cards.local.json")
         a.save_cards([{"label": "Renamed", "last4": "4321", "saved_on": {"amazon": [1]}}])
-        cards = json.loads((self.tmp / "cards.local.json").read_text())
+        cards = card_vault.read_cards(self.tmp / "cards.local.json", migrate=False)  # 28 Dec 2026: encrypted file
+        self.assertNotIn("5555555555554321", (self.tmp / "cards.local.json").read_text())
         self.assertEqual(len(cards), 1)
         self.assertEqual((cards[0]["number"], cards[0]["label"]), ("5555555555554321", "Renamed"))
 
@@ -221,7 +224,9 @@ class ApiTests(TempFiles):
         r = c.put("/api/setup/cards", json={"cards": [{"last4": "1234", "cvv": "123"}]})
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertTrue(r.get_json()["cards"][0]["cvv_saved"])
-        self.assertIn('"cvv": "123"', a.CARDS_LOCAL.read_text())
+        # 28 Dec 2026: saved encrypted - the CVV is in the decrypted card, not readable in the file
+        self.assertIn("123", [c.get("cvv") for c in card_vault.read_cards(a.CARDS_LOCAL, migrate=False)])
+        self.assertNotIn('"cvv"', a.CARDS_LOCAL.read_text())
         self.assertEqual(c.put("/api/setup/cards", json={"cards": [{"last4": "1234"}]}).status_code, 200)
         self.assertEqual(c.put("/api/setup/defaults", json={"netbanking_bank": "ICICI Bank"}).status_code, 200)
         self.assertEqual(c.put("/api/setup/email", json={"notify_to": "x"}).status_code, 400)
@@ -305,7 +310,7 @@ class FullCardTests(unittest.TestCase):
         self.assertEqual((shown["last4"], shown["name"], shown["full_details"]), ("1111", "TEST USER", True))
         self.assertNotIn("number", shown)
         a.save_cards([{"label": "Renamed", "last4": "1111", "name": "TEST USER"}])  # dashboard sends it back masked
-        stored = [c for c in json.loads(a.CARDS_LOCAL.read_text()) if not c.get("test")][0]
+        stored = [c for c in card_vault.read_cards(a.CARDS_LOCAL, migrate=False) if not c.get("test")][0]
         self.assertEqual((stored["number"], stored["expiry"], stored["label"]), ("4111111111111111", "12/30", "Renamed"))
         self.assertNotIn("cvv", stored)
         # 27 Dec 2026 (owner, Phase B): a CVV sent with a full card is saved; the dashboard only learns cvv_saved
@@ -315,7 +320,13 @@ class FullCardTests(unittest.TestCase):
         self.assertTrue(shown["cvv_saved"]); self.assertNotIn("cvv", shown)
         a.save_cards([{"label": "Again", "last4": "1111", "name": "TEST USER"}])  # resaved from the list: CVV kept
         raw = a.CARDS_LOCAL.read_text()
-        self.assertIn('"cvv": "321"', raw)
+        self.assertNotIn("321", raw)  # 28 Dec 2026: encrypted at rest
+        self.assertNotIn("4111111111111111", raw)
+        self.assertEqual([c.get("cvv") for c in card_vault.read_cards(a.CARDS_LOCAL, migrate=False)
+                          if not c.get("test")], ["321"])
+        for b in a.CARDS_LOCAL.parent.glob(a.CARDS_LOCAL.name + ".bak-*"):  # backups are encrypted too
+            self.assertFalse(card_vault.is_plaintext_file(b), b.name)
+            self.assertNotIn("4111111111111111", b.read_text())
         if sys.platform != "win32":  # Windows: icacls instead of mode bits (test_private_files)
             self.assertEqual(stat.S_IMODE(a.CARDS_LOCAL.stat().st_mode), 0o600)
             for b in a.CARDS_LOCAL.parent.glob(a.CARDS_LOCAL.name + ".bak-*"):  # backups are private too

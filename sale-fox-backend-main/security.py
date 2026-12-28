@@ -56,6 +56,7 @@ SENSITIVE_LIMITS = [  # (path fragment, max requests, per seconds)
     ("/setup/export", 5, 60),
     ("/notifications/test", 3, 60),
     ("/setup/signin", 20, 60),
+    ("/setup/passwords/", 20, 60),  # 28 Dec 2026: saving a store password
     ("/offers/gst-check", 10, 60),
     ("/compare-everywhere", 30, 60),
     ("/login", 10, 300),

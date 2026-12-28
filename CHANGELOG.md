@@ -23,6 +23,13 @@
   writes one passphrase-protected `.scalefox` file (profiles, saved passwords, cards, addresses, people, order history,
   payment defaults) that "Import a data file" opens on another computer. Store sign-ins do not move; the person signs
   in again there. See the user guide, 5.9 and 5.10.
+- Saved cards are now encrypted on disk (number, expiry, name on card and CVV), and a store profile's sign-in password
+  can be saved, also encrypted, from Account Setup (Store password: Save / Change / Remove). Windows: DPAPI, readable
+  only by the same Windows user on the same computer; macOS: a key in the login Keychain; Linux: a key file outside the
+  data folder. An existing cards file (and its backups) is encrypted the first time the new version reads it. The
+  dashboard still shows only the last 4 digits, "CVV saved" and "Password saved"; passwords are never returned,
+  logged or put in the Send-logs bundle. A data folder copied to another computer or Windows user cannot decrypt
+  them: the app says "re-enter the card / password" instead of failing.
 
 ## v1.0.6
 First published release with the client's Windows fixes (v1.0.4 and v1.0.5 were tagged but not published: v1.0.4's

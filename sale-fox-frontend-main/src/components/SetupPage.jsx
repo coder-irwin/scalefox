@@ -4,7 +4,7 @@ import "./SetupPage.css";
 import { AddressBookStep } from "./AddressBook";
 import PeopleStep, { KeepAliveBanner } from "./PeopleStep";
 import DataTransferStep from "./DataTransferStep";
-import { InboxPanel, StatusBadge, StoreSigninPanel, profileStatus, useMailboxes } from "./SetupSignin";
+import { InboxPanel, StatusBadge, StorePasswordControl, StoreSigninPanel, profileStatus, useMailboxes } from "./SetupSignin";
 import { cardNetwork, cardNumberProblem, cvvProblem, emailProblem, expiryProblem, gstinProblem, isValidGstin, loginProblem } from "../utils/setupValidation";
 import { CHECK_CEILING_MS, STILL_CHECKING_TEXT, waitForSigninCheck } from "../utils/signinCheck";
 
@@ -376,6 +376,12 @@ function AccountsStep({ overview, reload, active, setActive, warnings = [], keep
                   ) : <span className="badge none">Save first</span>}
                   <button type="button" className="btn link" title="Remove this profile (press Save to confirm)" onClick={() => setRows((x) => x.filter((_, j) => j !== i))}>Remove</button>
                 </div>
+                {isSaved && prof && (
+                  <div className="profile-extra">
+                    <StorePasswordControl store={active} storeName={store.name} account={n}
+                      saved={!!prof.password_saved} disabled={!!busy} onChanged={reload} />
+                  </div>
+                )}
                 {(active === "amazon" || personOf(r.account)) && (
                   <div className="profile-extra">
                     {active === "amazon" && (
@@ -634,6 +640,8 @@ export function CardsStep({ overview, reload }) {
                 {c.test_only ? " · test runs only" : c.full_details ? " · filled in by the app" : " · only last 4 digits: works only where the store already has this card saved"}</small><br />
               {/* 28 Dec 2026 (H9 F6): a published test number is never offered in the order window: say so here */}
               {c.test_only && <><small data-testid="card-test-only" role="note" style={{ color: "#b45309", fontWeight: 600 }}>{c.test_notice}</small><br /></>}
+              {c.needs_reentry && <><small data-testid="card-reenter" role="note" style={{ color: "#b91c1c", fontWeight: 600 }}>
+                Saved on another computer or Windows user: it cannot be read here. Remove it and add the card again (number, expiry, CVV).</small><br /></>}
               {c.cvv_saved ? <small data-testid="cvv-saved" style={{ color: "#15803d", fontWeight: 600 }}>CVV saved ✓</small>
                 : <small data-testid="cvv-missing" style={{ color: "#b45309", fontWeight: 600 }}>No CVV saved{c.full_details ? ": the store's page will wait for you to type it" : ""}</small>}
               {editCvv === i && (

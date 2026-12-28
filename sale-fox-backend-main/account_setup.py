@@ -6,8 +6,10 @@ A new person sets up every store account in the app itself (Setup page), no file
     the password / OTP there (the app never types passwords). The app notices when the profile is signed in;
   * cards: name on card, number, expiry, label, network (the number stays in the local cards file, this user only, so the app
     can type the card at checkout; the dashboard only ever sees the last 4). The CVV is saved in the same file (owner
-    decision 27 Dec 2026, Phase B: plain text, this user only) so the app fills number, expiry, name and CVV at the
-    store's payment step; only the bank OTP is typed by the person. The dashboard is told "CVV saved" (never the value);
+    decision 27 Dec 2026, Phase B) so the app fills number, expiry, name and CVV at the store's payment step; only the
+    bank OTP is typed by the person. The dashboard is told "CVV saved" (never the value). 28 Dec 2026: the cards file
+    is ENCRYPTED at rest (card_vault.py / secret_store.py: Windows DPAPI, macOS Keychain key, Linux key file); every
+    read / write of it goes through card_vault, and an older plain file is encrypted on its first read;
   * payment defaults (net-banking bank, UPI ID) and email alerts (SMTP), with a test email;
   * first-run guided setup (27 Dec 2026): progress in <data root>/settings.json "setup_wizard" (additive, the file's
     schema_version is kept), plus field validation shared by the dashboard and the API (validate_field).
@@ -15,7 +17,7 @@ A new person sets up every store account in the app itself (Setup page), no file
 Written files are the ones the app already reads, all under the data root (app_paths): accounts.json,
 cards/cards.local.json (0600), settings/mail.env (0600), settings.json.
 Every write keeps a timestamped backup (settings.json: written atomically, no backup; cards: written atomically, 0600,
-only the newest CARD_BACKUPS_KEPT backups kept because they hold CVVs too).
+encrypted like the file itself, only the newest CARD_BACKUPS_KEPT backups kept because they hold CVVs too).
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import app_paths
+import card_vault
 import oscompat
 from accounts import EMAIL_RE, MAX_ACCOUNTS, PHONE_RE, accounts_file, is_valid_gst, normalize_gst
 
@@ -385,29 +388,19 @@ def cvv_problem(value: Any, network: str = "") -> str:
 
 
 def _write_cards_file(path: Path, cards: List[Any]) -> None:
-    """Atomic write, 0600 from the first byte (POSIX; Windows ignores the mode bits)."""
-    _write_private(path, (json.dumps(cards, indent=2) + "\n").encode("utf-8"))
+    """Encrypted (card_vault / secret_store), atomic write, 0600 from the first byte (Windows: this user's ACL)."""
+    card_vault.write_cards(path, cards)
 
 
 def _write_private(path: Path, data: bytes) -> None:
-    """Write via a temp file created 0600 (a leftover temp file is removed first, so its old mode cannot carry over),
-    then rename over `path` and restrict it to this user."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.unlink(missing_ok=True)
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        os.fsync(fh.fileno())
-    oscompat.replace_file(tmp, path)
-    oscompat.restrict_to_current_user(path)  # after the rename: Windows gives the renamed file the folder's ACL
+    """Atomic private write (card_vault.write_private: temp file 0600, rename, this user only)."""
+    card_vault.write_private(path, data)
 
 
 def _backup_cards(path: Path) -> None:
-    """Timestamped copy of the cards file, private from its first byte (it holds card numbers and CVVs)."""
-    if path.is_file():
-        _write_private(path.with_name(path.name + f".bak-{datetime.now():%Y%m%d-%H%M%S}"), path.read_bytes())
+    """Timestamped copy of the cards file, private from its first byte and encrypted like the file (a plain older
+    file is never copied as it is)."""
+    card_vault.backup(path)
 
 
 # ---------------------------------------------------------------- files
@@ -493,7 +486,20 @@ def save_profiles(store: str, rows: List[Dict[str, Any]], user: Dict[str, Any] |
         if registry:
             data["_gst_registry"] = registry
         _write_accounts_raw(data)
+    _forget_passwords(store, set(owners) - {int(r.get("account", 0) or 0) for r in clean})
     return {"saved": len(clean), "warnings": warnings}
+
+
+def _forget_passwords(store: str, accounts: set) -> None:
+    """28 Dec 2026: a removed profile's saved sign-in password is deleted with it."""
+    if not accounts:
+        return
+    try:
+        import credentials
+        for account in sorted(accounts):
+            credentials.delete_password(store, account)
+    except Exception as exc:  # noqa: BLE001 - the profiles are saved; a stale encrypted entry is harmless
+        logger.warning("could not remove the saved password of a removed %s profile (%s)", store, type(exc).__name__)
 
 
 def cards_path() -> Path:
@@ -502,11 +508,8 @@ def cards_path() -> Path:
 
 def list_cards() -> List[Dict[str, Any]]:
     """Cards for the dashboard: never the number (only the last 4), never the CVV (only cvv_saved true/false)."""
-    path = cards_path()
-    if not path.exists():
-        return []
     out = []
-    for c in json.loads(path.read_text(encoding="utf-8")):
+    for c in card_vault.read_cards(cards_path()):
         if not isinstance(c, dict) or c.get("test"):
             continue
         number = re.sub(r"\D", "", str(c.get("number", "")))
@@ -514,8 +517,15 @@ def list_cards() -> List[Dict[str, Any]]:
                     "name": c.get("name", ""), "expiry": c.get("expiry", "") if number else "",
                     "bank": c.get("bank", ""), "network": c.get("brand", ""), "emi": bool(c.get("emi")),
                     "full_details": bool(number), "cvv_saved": bool(card_cvv(c)),
-                    "test_only": bool(card_test_notice(c)), "test_notice": card_test_notice(c)})
+                    "test_only": bool(card_test_notice(c)), "test_notice": card_test_notice(c),
+                    # 28 Dec 2026: saved on another computer / Windows user: the encrypted card cannot be read here
+                    "needs_reentry": bool(c.get(card_vault.UNREADABLE_KEY))})
     return out
+
+
+def cards_reentry_notice(cards: List[Dict[str, Any]]) -> str:
+    """'' unless a saved card cannot be decrypted on this computer / Windows user."""
+    return " ".join(f"Card ending {c['last4']} {card_vault.REENTER_NOTICE}" for c in cards if c.get("needs_reentry"))
 
 
 # 28 Dec 2026 (H9 F6): the card networks' published test numbers (and a card whose name says "test card" / "dummy" /
@@ -564,7 +574,7 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
         raise SetupError("; ".join(errors))
     with _lock:
         source = cards_path() if cards_path().exists() else TEST_CARDS
-        current = json.loads(source.read_text(encoding="utf-8")) if source.exists() else []
+        current = card_vault.read_cards(source, migrate=source != TEST_CARDS)
         current = [c for c in current if isinstance(c, dict)]
         keep = [c for c in current if c.get("test")]
         saved: Dict[str, Dict[str, Any]] = {}
@@ -582,6 +592,9 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
             if not c.get("number") and old_number:
                 c = {**c, "number": old_number, "expiry": old.get("expiry", ""),
                      "brand": old.get("brand") or c.get("brand"), "name": c.get("name") or old.get("name", "")}
+            elif not c.get("number") and old and old.get(card_vault.LOCKED_KEY):
+                # cannot be read on this computer: keep its encrypted copy as it is (the original computer can)
+                c = {**c, card_vault.LOCKED_KEY: old[card_vault.LOCKED_KEY]}
             same_card = bool(old) and (not c.get("number") or c["number"] == old_number)
             if not c.get("cvv") and not clear and same_card and card_cvv(old):
                 c["cvv"] = card_cvv(old)
@@ -596,7 +609,7 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
         os.environ["AUTOMATION_CARDS_FILE"] = str(CARDS_LOCAL)  # live now; load_saved_settings() sets it again on restart
     shown = list_cards()
     out: Dict[str, Any] = {"saved": len(clean), "cards": shown}
-    notice = " ".join(n for n in (cards_test_notice(shown), cvv_missing_notice(shown)) if n)
+    notice = " ".join(n for n in (cards_test_notice(shown), cvv_missing_notice(shown), cards_reentry_notice(shown)) if n)
     if notice:
         out["notice"] = notice
     return out
@@ -625,6 +638,12 @@ def load_saved_settings() -> Dict[str, Any]:
     if not os.environ.get("AUTOMATION_CARDS_FILE") and CARDS_LOCAL.is_file():
         os.environ["AUTOMATION_CARDS_FILE"] = str(CARDS_LOCAL)
         loaded["cards"] = True
+    # 28 Dec 2026: an older plain cards file is encrypted now (at app start), not only when a card is first used
+    for path in dict.fromkeys(p for p in (CARDS_LOCAL, cards_path()) if p and p.is_file()):
+        try:
+            card_vault.read_cards(path)
+        except (OSError, ValueError) as exc:
+            logger.warning("cards file %s could not be read (%s)", path.name, type(exc).__name__)
     path = mail_env_path()
     try:
         lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
@@ -1387,12 +1406,22 @@ def open_mailbox(store: str, account: int) -> Dict[str, Any]:
                        "It stays signed in, and Flipkart OTPs for this ID are then read from it automatically."}
 
 
+def _saved_passwords() -> set:
+    """{(store, account)} with a saved sign-in password (credentials.py; no decryption)."""
+    try:
+        import credentials
+        return {(e["store"], int(e["account"])) for e in credentials.list_saved()}
+    except Exception:  # noqa: BLE001 - the overview must load even if that file is damaged
+        return set()
+
+
 def overview(user: Dict[str, Any] | None = None) -> Dict[str, Any]:
     from accounts import load_accounts, setup_defaults
     accounts = load_accounts()
     if user and user.get("role") != "admin":  # a client sees only their own store accounts
         accounts = {s: [r for r in rows if r.get("owner") == user.get("username")] for s, rows in accounts.items()}
     cards = list_cards()
+    passwords = _saved_passwords()
     stores = {}
     index = profile_index()  # 18 Dec 2026: name, contact email and person of each profile
     for s in STORES:
@@ -1401,6 +1430,8 @@ def overview(user: Dict[str, Any] | None = None) -> Dict[str, Any]:
         stores[s] = {
             "name": STORE_NAMES[s], "guide": GUIDES[s],
             "profiles": [{**r, "signin": signin.get(r["account"], {}), "mailbox": mailbox_state(r.get("email")),
+                          # 28 Dec 2026: sign-in password saved (encrypted) yes / no - never the password
+                          "password_saved": (s, int(r["account"])) in passwords,
                           **_profile_extra(index, s, r["account"], r.get("label", ""))} for r in rows],
             "cards": cards,  # 16 Dec 2026: a saved card is used on every profile of every store
         }
