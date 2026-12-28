@@ -30,7 +30,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # 28 Dec 2026 (v1.0.6 release run): release.yml calls this file twice in one run (required checks + the macOS
+  # report-only call). With one shared group the required call waited for the macOS call (GitHub's short macOS
+  # capacity), which defeated "Windows first". Each call has its own group now.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.only_macos == true && 'macos' || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
