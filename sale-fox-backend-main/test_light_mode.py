@@ -43,8 +43,11 @@ class SettingsCase(unittest.TestCase):
         self.env.start()
         os.environ.pop("SCALEFOX_HOME", None)
         lm._idle_since.clear()
+        self.ram = patch.object(lm, "total_ram_gb", return_value=8.0)  # an 8 GB laptop: the default stays 4
+        self.ram.start()
 
     def tearDown(self):
+        self.ram.stop()
         self.env.stop()
 
     def write(self, **data):
@@ -72,6 +75,26 @@ class DefaultsTests(SettingsCase):
         self.assertEqual((lm.max_windows(), lm.live_view_interval(), lm.idle_close_minutes()), (2, 3.5, 0.0))
         self.write(light_mode=True, max_chrome_windows=99, live_view_interval_s="x", idle_close_minutes=True)
         self.assertEqual((lm.max_windows(), lm.live_view_interval(), lm.idle_close_minutes()), (4, 2.0, 10.0))
+
+    def test_default_window_cap_follows_the_memory(self):
+        # 28 Dec 2026 client laptop (31 GB): 4 windows closed the Croma sign-in window and stopped the Reliance search.
+        self.assertEqual([lm.default_max_windows(g) for g in (0, 4, 8, 11.9, 12, 16, 19.9, 20, 24, 28, 31.4, 64)],
+                         [4, 4, 4, 4, 6, 6, 6, 8, 8, 10, 10, 10])
+        with patch.dict(os.environ, {"SCALEFOX_HOME": str(self.tmp / "Scalefox")}), \
+                patch.object(lm, "total_ram_gb", return_value=31.4):
+            self.assertEqual(lm.max_windows(), 10)
+            self.assertEqual(lm.config()["max_chrome_windows"], 10)
+            self.write(max_chrome_windows=3)  # a saved value still wins
+            self.assertEqual(lm.max_windows(), 3)
+
+    def test_total_ram_is_read_on_this_computer(self):
+        lm._ram_cache.clear()
+        self.ram.stop()
+        try:
+            self.assertGreater(lm.total_ram_gb(), 0.5)
+        finally:
+            self.ram.start()
+            lm._ram_cache.clear()
 
     def test_live_view_is_fast_while_the_person_works_in_the_window(self):
         self.write(light_mode=True)
