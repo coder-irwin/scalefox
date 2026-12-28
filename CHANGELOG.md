@@ -5,6 +5,10 @@ First published release with the Windows Smart App Control fixes (v1.0.2 was tag
 repair problem below, so it was never published). Everything listed under v1.0.2, plus:
 - Running the installer again (repair) after an in-app update keeps the version that is running. It used to go back
   to the version the installer had installed first (for example v1.0.1 after an update to v1.0.2).
+- Flipkart Cash on Delivery on Flipkart's new payment page: the chosen method now opens in a separate panel on the
+  right, and with the COD handling fee that panel has only the fee text and Flipkart's own COD "Place Order" button.
+  The app stopped with "Flipkart did not select Cash on Delivery after it was clicked"; it now recognises that button
+  (a Place Order of another method, such as a gift card, is still never pressed for COD).
 
 ## v1.0.2
 Windows 11 laptops with **Smart App Control** turned on (the default on many new laptops) can now install and update
