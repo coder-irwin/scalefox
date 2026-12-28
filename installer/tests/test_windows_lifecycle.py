@@ -271,5 +271,62 @@ class EncodingSafeOutputTests(unittest.TestCase):
             self.assertEqual(lout.returncode, 0, lout.stderr.decode(enc, "replace"))
 
 
+class SmartAppControlFallbackTests(unittest.TestCase):
+    """Windows Smart App Control can block uv's venv trampoline (4551) and pythonw.exe (exit 101)."""
+
+    def test_create_venv_falls_back_to_stdlib_when_uv_trampoline_blocked(self):
+        root = S.make_tmp("sacvenv-")
+        self.addCleanup(S.cleanup_tmp, root)
+        env = S.make_env(root, 7605)
+        with mock.patch.dict(os.environ, env, clear=True):
+            inst = I.Installer(I.build_parser().parse_args([]), system="Windows")
+            inst.install_root.mkdir(parents=True)
+            inst.setup_logging(root / "sac.log")
+            inst.uv = "C:\\fake\\uv.exe"
+            venv = inst.install_root / "venv-v1.0.0"
+            calls = []
+
+            def fake_run(cmd, **_kw):
+                calls.append([str(c) for c in cmd])
+                if cmd[-2:] == ["-c", "import sys"]:
+                    raise I.InstallError("An Application Control policy has blocked this file. (os error 4551)")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(inst, "run", side_effect=fake_run):
+                vpy = inst._create_venv("C:\\fake\\python.exe", venv)
+        self.assertTrue(str(vpy).endswith("Scripts\\python.exe"))
+        self.assertEqual([c[1] for c in calls], ["venv", "-c", "-m"])
+        self.assertEqual(calls[-1], ["C:\\fake\\python.exe", "-m", "venv", "--without-pip", str(venv)])
+
+    def test_launcher_python_falls_back_to_python_exe_when_pythonw_blocked(self):
+        root = S.make_tmp("sacpyw-")
+        self.addCleanup(S.cleanup_tmp, root)
+        env = S.make_env(root, 7606)
+        with mock.patch.dict(os.environ, env, clear=True):
+            inst = I.Installer(I.build_parser().parse_args([]), system="Windows")
+            inst.dry_system = False
+            inst.install_root.mkdir(parents=True)
+            inst.setup_logging(root / "sac-pyw.log")
+            with mock.patch.object(inst, "run", return_value=subprocess.CompletedProcess([], 101, "", "")):
+                chosen = inst.launcher_python()
+        self.assertEqual(chosen.name, "python.exe")
+
+    def test_windows_task_match_ignores_other_install_root(self):
+        root = S.make_tmp("taskmatch-")
+        self.addCleanup(S.cleanup_tmp, root)
+        env = S.make_env(root, 7609)
+        with mock.patch.dict(os.environ, env, clear=True):
+            inst = I.Installer(I.build_parser().parse_args([]), system="Windows")
+            inst.dry_system = False
+            inst.install_root.mkdir(parents=True)
+            inst.setup_logging(root / "tm.log")
+            other_xml = f"<Task><WorkingDirectory>C:\\Other\\Scalefox</WorkingDirectory></Task>"
+            own_xml = f"<Task><WorkingDirectory>{inst.install_root}</WorkingDirectory></Task>"
+            with mock.patch.object(inst, "run", return_value=subprocess.CompletedProcess([], 0, other_xml, "")):
+                self.assertFalse(inst._windows_task_matches_install())
+            with mock.patch.object(inst, "run", return_value=subprocess.CompletedProcess([], 0, own_xml, "")):
+                self.assertTrue(inst._windows_task_matches_install())
+
+
 if __name__ == "__main__":
     unittest.main()

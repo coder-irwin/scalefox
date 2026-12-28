@@ -29,5 +29,5 @@ set "RC=%ERRORLEVEL%"
 
 :done
 echo.
-pause
+if not defined SCALEFOX_NO_PAUSE pause
 exit /b %RC%

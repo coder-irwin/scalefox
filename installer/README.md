@@ -34,6 +34,10 @@ The app runs only on the computer itself, at http://127.0.0.1:5077.
 2. Download the Scalefox repo (or just this `installer` folder) and unzip it.
 3. Double-click `install_windows.bat`. If Windows SmartScreen shows "Windows protected your PC", click
    **More info**, then **Run anyway**.
+   - Works even without Python installed (`bootstrap_windows.ps1` downloads pinned `uv` with SHA-256 verification and a private Python 3.12).
+   - If Windows Smart App Control blocks `uv`'s venv trampoline (`os error 4551`) or the unsigned `pythonw.exe` (exit `101`), the installer and updater automatically fall back to `python -m venv --without-pip` and `python.exe` (no security settings need changing).
+   - For scripted/unattended runs, set `SCALEFOX_NO_PAUSE=1` to skip the final pause.
+   - See `WINDOWS_SETUP.md` in the repo root for the full Windows guide and troubleshooting table.
 4. A black window prints each step. When it says **Scalefox ... is installed and running**, the browser opens
    http://127.0.0.1:5077 and the desktop has a **Scalefox** link. Press a key to close the window.
 
