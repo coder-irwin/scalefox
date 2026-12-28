@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.6
+Same app as v1.0.5 (no change to what the app does). Release process: Windows first - a release is published when the
+Windows and Linux checks pass; the macOS checks still run on every release and show their result, but no longer hold
+up a release while GitHub has no macOS machine free.
+
 ## v1.0.5
 First published release with the fixes from the client's Windows test (v1.0.4 was tagged, but a test of its release
 run failed - a test-isolation problem, not an app bug - so it was never published). Everything listed under v1.0.4,
