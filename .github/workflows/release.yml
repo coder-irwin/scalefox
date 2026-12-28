@@ -107,28 +107,40 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
+      skip_macos: true
+
+  # 28 Dec 2026 (owner: "our focus is Windows"): the macOS jobs still run on every release and show their result, but
+  # they are not in publish's needs. GitHub's hosted macOS runners were often not available ("The job was not acquired
+  # by Runner of type hosted even after multiple attempts": v1.0.3 needed 4 attempts), which held up Windows releases.
+  ci-macos:
+    name: CI matrix macOS (report only)
+    needs: verify-tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
+      only_macos: true
 
   install-gate:
     name: Install / update / rollback gate (${{ matrix.os }})
     needs: verify-tag
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
-    env:
+    env: &gate-env
       TAG: ${{ needs.verify-tag.outputs.tag }}
       PREV_TAG: ${{ needs.verify-tag.outputs.prev }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]    # macOS: install-gate-macos below (report only, not in publish's needs)
         # Linux leg: real pinned-uv download (x86_64), B/C/D/E/F through the direct launcher restarter. Autostart off:
         # the gate's autostart checks know launchctl + schtasks only, and a hosted runner has no systemd user manager.
         include:
           - os: ubuntu-latest
             gate_args: --autostart off
-    defaults:
+    defaults: &gate-defaults
       run:
         shell: bash
-    steps:
+    steps: &gate-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # all tags: the gate updates from the previous release
@@ -156,6 +168,21 @@ jobs:
           path: ${{ runner.temp }}/scalefox-gate/artifacts
           if-no-files-found: warn
           retention-days: 30
+
+  install-gate-macos:
+    # Report only (not in publish's needs): see ci-macos above.
+    name: Install / update / rollback gate (${{ matrix.os }}, report only)
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env: *gate-env
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        gate_args: [""]         # the shared steps read matrix.gate_args (the Linux leg sets --autostart off)
+    defaults: *gate-defaults
+    steps: *gate-steps
 
   windows-e2e:
     name: Windows E2E (installed app, replica checkout, in-app update, rollback, uninstall)

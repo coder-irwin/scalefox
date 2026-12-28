@@ -69,3 +69,12 @@ If CI says `frontend-dist/` does not match: `python scripts/build_frontend_dist.
 Smoke tests: a backend test module joins the macOS/Windows smoke set when it contains `mark.smoke` (the same
 marker the updater's self-test uses) or a line `SMOKE = True`. Until one does, `test_app`, `test_security`,
 `test_build_info` and `test_js_syntax` are used.
+
+## Windows first (28 Dec 2026, owner)
+Scalefox's users are on Windows. A release is published when the Windows and Linux checks pass: the CI matrix without
+macOS (`ci`, Windows backend shards, Linux unit shards, smoke/installer/updater tests on Windows and Linux, dashboard
+E2E, secret scan), the install / update / rollback gate on Windows and Linux, and the Windows E2E. The macOS jobs
+(`ci-macos`, `install-gate-macos`) still run on every release and show their result, but are not in `publish`'s
+`needs`: GitHub's hosted macOS runners are often unavailable ("not acquired by Runner"). A failing macOS job is
+still read and fixed before the next release when it is a real failure.
+
