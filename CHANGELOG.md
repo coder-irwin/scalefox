@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+- Price alerts:
+  - Each price drop is e-mailed once, with the product name, the previous price, the current price and how much you
+    save (₹ and %).
+  - A failed e-mail is tried again on the next checks, up to 3 tries in all. An alert is never e-mailed twice, also
+    after a restart.
+  - The Price Alerts page says when e-mail alerts are not set up. The price-drop banner now shows the % saved too.
+  - A watch with only a target price now alerts only at or below that target. Before, it alerted on every drop.
+  - A price shown next to its MRP (for example "₹18,999₹24,999") is now read as ₹18,999.
+  - Background checks no longer wait a full 30 minutes after the app starts. Watches that are due are checked about
+    2 minutes after start, then each watch every interval. One failing watch no longer stops the others.
+- E-mail (price alerts, order e-mails and the test e-mail):
+  - Port 465 (SSL) now works. Port 587 checks the server's certificate.
+  - The password is never sent unencrypted to another computer and never written to the log.
+- Order window: on stores that pay UPI by QR, the note now says that a UPI ID is typed only if the store asks for one.
+  Tests now show that the chosen profiles, delivery address, card and UPI ID reach the payment step on all 5
+  marketplaces, and that orders still wait for Approve unless "Approve each order myself" was unticked for that run.
+
 ## v1.0.6
 First published release with the client's Windows fixes (v1.0.4 and v1.0.5 were tagged but not published: v1.0.4's
 release run found a test problem, v1.0.5 was replaced by this release). Everything listed under v1.0.5 and v1.0.4,

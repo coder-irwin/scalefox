@@ -92,7 +92,7 @@ class PriceWatchTests(unittest.TestCase):
     def test_drop_creates_alert_and_updates_prices(self):
         w = self.watch()
         scrape = fake_scraper([{"url": FK_URL.replace("lid=LST9", "lid=NEW"), "title": "x", "price_num": 17499}])
-        self.assertEqual(price_watch.check_all(scrape), {"status": "done", "checked": 1, "alerts": 1})
+        self.assertEqual(price_watch.check_all(scrape), {"status": "done", "checked": 1, "alerts": 1, "errors": 0})
         alert = price_watch.list_alerts()[0]
         self.assertEqual((alert["old_price"], alert["new_price"], alert["drop_amount"]), (18999, 17499, 1500))
         self.assertEqual(alert["drop_percent"], 7.9)
@@ -162,11 +162,12 @@ class PriceWatchTests(unittest.TestCase):
         self.assertEqual(len(stored["history"]), 1)
 
     def test_target_price_flag(self):
+        # 28 Dec 2026 (spec audit): a target-only watch alerts only at or below its target (was: every drop, flagged)
         self.watch(target_price=17000)
         price_watch.check_all(fake_scraper([{"url": FK_URL, "price_num": 17500}]))
         price_watch.check_all(fake_scraper([{"url": FK_URL, "price_num": 16999}]))
         flags = [a["target_reached"] for a in reversed(price_watch.list_alerts())]
-        self.assertEqual(flags, [False, True])
+        self.assertEqual(flags, [True])
 
     def test_only_one_check_runs_at_a_time(self):
         self.watch()

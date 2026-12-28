@@ -11,12 +11,21 @@ import "./OrdersPage.css";
 
 const inr = (n) => (typeof n === "number" ? `₹${Math.round(n).toLocaleString("en-IN")}` : "—");
 
+// 28 Dec 2026: what happened to each alert's e-mail (backend price_watch delivery states)
+const EMAIL_NOTE = {
+  "email sent": "Emailed",
+  "email failed": "Email failed (tried again on the next check)",
+  "email sending": "Emailing…",
+  "email not configured": "Email not set up",
+};
+
 // Price-drop alerts (PRD 3.4): watched products + alerts raised by the backend checker.
 function WishlistPage({ onExploreProducts }) {
   const [watches, setWatches] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [checking, setChecking] = useState(false);
   const [intervalMin, setIntervalMin] = useState(null);
+  const [emailStatus, setEmailStatus] = useState(null);
   const [message, setMessage] = useState("");
 
   const load = useCallback(async () => {
@@ -25,6 +34,7 @@ function WishlistPage({ onExploreProducts }) {
       setWatches(w.watches || []);
       setChecking(Boolean(w.checking));
       setIntervalMin(w.interval_minutes);
+      setEmailStatus(w.email || null);
       setAlerts(a.alerts || []);
     } catch (err) {
       setMessage(`Could not load price alerts: ${err.message}`);
@@ -84,6 +94,14 @@ function WishlistPage({ onExploreProducts }) {
         </div>
       </div>
 
+      {emailStatus && (
+        <p data-testid="price-alert-email-status" style={{ margin: "4px 0 0", fontSize: 13, color: emailStatus.configured ? "#166534" : "#92400e" }}>
+          {emailStatus.configured
+            ? `Price drops are also emailed to ${emailStatus.to}.`
+            : "Email alerts are not set up: price drops show here and in the banner only. To get them by email too: Account Setup → Show advanced options → Email alerts."}
+        </p>
+      )}
+
       {message && <div className="orders-error" style={{ background: "#eff6ff", color: "#1e40af", borderColor: "#bfdbfe" }}>{message}</div>}
 
       <div className="orders-header" style={{ marginTop: 18 }}>
@@ -104,7 +122,7 @@ function WishlistPage({ onExploreProducts }) {
                 <td>{inr(a.old_price)}</td>
                 <td><strong>{inr(a.new_price)}</strong></td>
                 <td><span className="order-status ok">-{inr(a.drop_amount)} ({a.drop_percent}%)</span></td>
-                <td>{[a.target_reached && "Target reached", a.in_stock === false && "Out of stock", a.notified === "email sent" && "Emailed"].filter(Boolean).join(" • ") || "—"}</td>
+                <td>{[a.target_reached && "Target reached", a.in_stock === false && "Out of stock", EMAIL_NOTE[a.notified]].filter(Boolean).join(" • ") || "—"}</td>
               </tr>
             ))}
             {alerts.length === 0 && (

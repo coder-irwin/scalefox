@@ -162,13 +162,11 @@ def unpaid_store_order(engine, status: str = "", text: str = ""):
 
 
 def dispatch_order_email(brand: str, product_name: str, status_msg: str, reason: str, card_last4: str):
-    """Send a minimal notification only when local SMTP and recipient are configured."""
-    recipient = os.environ.get("AUTOMATION_NOTIFICATION_EMAIL", "").strip()
-    smtp_host = os.environ.get("SMTP_HOST")
-    smtp_port = int(os.environ.get("SMTP_PORT", 587))
-    smtp_user = os.environ.get("SMTP_USER")
-    smtp_pass = os.environ.get("SMTP_PASS")
-    if not (recipient and smtp_host and smtp_user and smtp_pass):
+    """Send a minimal notification only when local SMTP and recipient are configured.
+    28 Dec 2026: sent through smtp_mail (port 465 = SSL, else STARTTLS with a certificate check; never a clear-text
+    login to another computer; the password never appears in the log)."""
+    import smtp_mail
+    if not smtp_mail.configured():
         return False, "Notification email is not configured."
 
     subject = f"[{brand} Automation Alert] {status_msg} - {product_name}"
@@ -176,17 +174,12 @@ def dispatch_order_email(brand: str, product_name: str, status_msg: str, reason:
         f"Store: {brand}\nProduct: {product_name}\nStatus: {status_msg}\n"
         f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
     )
-    msg = MIMEText(body, "plain")
-    msg["From"] = smtp_user
-    msg["To"] = recipient
+    msg = MIMEText(body, "plain", "utf-8")
     msg["Subject"] = subject
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-    except Exception:
-        logger.exception("Automation notification delivery failed.")
+        smtp_mail.send(msg)
+    except smtp_mail.MailError as exc:
+        logger.warning("Automation notification delivery failed: %s", exc)
         return False, "Notification delivery failed."
     return True, "Notification email sent."
 

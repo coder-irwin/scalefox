@@ -395,6 +395,10 @@ class DashboardE2E(unittest.TestCase):
         text = self.js("return document.body.innerText")
         self.assertIn("Alert when", text)
         self.assertIn("No price drops yet", text)
+        # 28 Dec 2026: no e-mail settings in the test data root -> the page says so (alerts still show on the page)
+        self.wait("return !!document.querySelector('[data-testid=price-alert-email-status]')")
+        self.assertIn("Email alerts are not set up",
+                      self.js("return document.querySelector('[data-testid=price-alert-email-status]').innerText"))
 
     def test_10_one_card_per_product_and_compare_everywhere(self):
         self.search()
