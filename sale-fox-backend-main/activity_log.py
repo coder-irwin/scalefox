@@ -868,10 +868,12 @@ def start_maintenance(interval_s: float = 24 * 3600, signin_every_s: float = 30.
         _state["maint_started"] = True
         cleanup()
 
+        pause = threading.Event()  # 28 Dec 2026: not time.sleep, which tests mock (see unified_automation._queue_runner)
+
         def loop():
             last = time.time()
             while True:
-                time.sleep(signin_every_s)
+                pause.wait(signin_every_s)
                 watch_signin_once()
                 if time.time() - last >= interval_s:
                     last = time.time()

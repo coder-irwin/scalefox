@@ -7659,8 +7659,12 @@ def attach_flask_automation_routes(app, brand_key: str, url_prefix: str = "/api/
         """19 Dec 2026 (multi-user step 3): start the next queued Buy when this store is free, as its user."""
         import run_queue
         from flask import g
+        # 28 Dec 2026 (release check, Windows backend shard 6 ran out of memory): wait on an Event, not time.sleep. Tests
+        # replace time.sleep with a Mock (it is the one shared time module); this thread then looped without pause and
+        # the Mock recorded every call (13.5 GB in about 2 minutes on the Windows runner). Same 3 s pause in the app.
+        pause = threading.Event()
         while True:
-            time.sleep(3)
+            pause.wait(3)
             try:
                 if not run_queue.enabled():
                     continue
