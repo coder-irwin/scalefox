@@ -330,6 +330,13 @@ jobs:
           uv pip install --system pytest
       - name: Backend smoke tests
         run: python "$RUN_TESTS" backend --smoke -v
+      - name: Backend smoke tests, temp folder with a space (a Windows user name like "First Last")
+        # 29 Dec 2026: the client's Windows user name has a space; the updater's self-test (these smoke modules) failed
+        # there and refused the update v1.0.3 -> v1.0.6, while the runner's "runneradmin" never showed it.
+        run: |
+          spaced="$RUNNER_TEMP/First Last tmp"
+          mkdir -p "$spaced"
+          TMP="$spaced" TEMP="$spaced" TMPDIR="$spaced" python "$RUN_TESTS" backend --smoke -v
       - name: Installer tests (installer/tests)
         # --timeout: a hung test prints every thread's stack and fails (macOS, run 52064406830: 40 min, no output)
         run: python "$RUN_TESTS" dir installer/tests -v --timeout 900 ${{ inputs.release && '--required' || '' }}

@@ -10,6 +10,7 @@ Mocks only (this module is a smoke test: the updater's self-test runs it, so it 
 network). The real check with a headless Chrome lives in test_chrome_ownership_real.py (normal suite, not smoke)."""
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,16 @@ import chrome_session  # noqa: E402
 SMOKE = True
 LEGACY = [(9400, 9899), (12001, 14600)]  # the fixed ranges every older copy (and the owner's live app) uses
 MAC = mock.patch.object(chrome_session.oscompat, "is_windows", return_value=False)
+WIN = mock.patch.object(chrome_session.oscompat, "is_windows", return_value=True)
+
+
+def chrome_cmdline(*args) -> str:
+    """A Chrome command line as the process list shows it. Windows (Win32_Process.CommandLine) quotes every argument
+    that has a space - a profile under C:\\Users\\First Last\\ is "--user-data-dir=C:\\Users\\First Last\\..." -
+    macOS / Linux (ps, /proc) do not quote. 29 Dec: this test built an UNQUOTED Windows line, so on the client's laptop
+    (user name with a space) the updater's self-test failed and refused every update (v1.0.3 -> v1.0.6)."""
+    parts = ["Google Chrome", *[str(a) for a in args]]
+    return subprocess.list2cmdline(parts) if chrome_session.oscompat.is_windows() else " ".join(parts)
 
 
 def in_legacy(port: int) -> bool:
@@ -104,6 +115,18 @@ class OwnershipTests(unittest.TestCase):
         return (f"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir={profile} "
                 f"--use-mock-keychain --password-store=basic --remote-debugging-port={port} --headless=new about:blank")
 
+    def test_windows_user_folder_with_a_space(self):
+        """29 Dec, client's laptop: Windows user name with a space. Chrome's command line there quotes the profile
+        path; the app must still recognise its own Chrome and its port (and never account_10 for account_1)."""
+        prof = r"C:\Users\First Last\AppData\Local\ScalefoxData\chrome-profiles\reliance-digital\account_1"
+        with WIN, mock.patch.object(chrome_session, "_profile_keys", side_effect=lambda p: {str(p)}):
+            cmd = chrome_cmdline(f"--user-data-dir={prof}", "--remote-debugging-port=15777", "about:blank")
+            self.assertIn('"--user-data-dir=C:\\Users\\First Last\\', cmd)  # quoted, as Windows shows it
+            self.assertTrue(chrome_session.cmdline_user_data_dir_is(cmd, prof))
+            self.assertEqual(chrome_session.cmdline_devtools_port(cmd), 15777)
+            self.assertFalse(chrome_session.cmdline_user_data_dir_is(cmd, prof + "0"))
+            self.assertTrue(chrome_session.cmdline_user_data_dir_is(cmd, prof.upper()))  # Windows paths: any case
+
     def test_command_line_parsing(self):
         with MAC:
             self.assertTrue(chrome_session.cmdline_user_data_dir_is(self.cmd(), PROFILE))
@@ -170,7 +193,8 @@ class LaunchBrowserTests(unittest.TestCase):
     def setUp(self):
         import unified_automation as ua
         self.ua = ua
-        self.root = Path(tempfile.mkdtemp(prefix="salefox_profiles_"))
+        # a space in the path, like a Windows user folder "C:\\Users\\First Last" (the client's laptop, 29 Dec)
+        self.root = Path(tempfile.mkdtemp(prefix="salefox profiles_"))
         self.addCleanup(shutil.rmtree, self.root, True)
         env = mock.patch.dict(os.environ, {"AUTOMATION_PROFILE_ROOT": str(self.root),
                                            "AUTOMATION_BROWSER_MODE": "background", "AUTOMATION_WINDOW_POSITION": ""})
@@ -210,7 +234,7 @@ class LaunchBrowserTests(unittest.TestCase):
     def test_our_own_window_is_re_attached(self):
         profile = (self.root / "reliance-digital" / "account_1")
         profile.mkdir(parents=True)
-        cmd = f"Google Chrome --user-data-dir={profile.resolve()} --remote-debugging-port=15777"
+        cmd = chrome_cmdline(f"--user-data-dir={profile.resolve()}", "--remote-debugging-port=15777")
         calls = self.launch(profile_owner_pid={"return_value": 612}, process_cmdline={"return_value": cmd},
                             devtools_alive={"return_value": True}, has_pages={"return_value": True})
         self.assertEqual(calls[0].kwargs["options"].debugger_address, "127.0.0.1:15777")
