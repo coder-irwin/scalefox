@@ -99,6 +99,11 @@ class FakeWindows:
 
 class EnvBase(unittest.TestCase):
     def setUp(self):
+        # 29 Dec 2026 (full-suite run): a test that runs app.main() (test_app_update) leaves SERVING_PORT set in the
+        # process; every test here starts outside the app unless it sets the port itself
+        port = patch.object(lb, "SERVING_PORT", None)
+        port.start()
+        self.addCleanup(port.stop)
         self.root = Path(tempfile.mkdtemp(prefix="g9 env "))
         self.addCleanup(shutil.rmtree, self.root, True)
         self.home = self.root / "Users" / "First Last" / "AppData" / "Local" / "Scalefox"

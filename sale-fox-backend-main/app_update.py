@@ -157,6 +157,10 @@ def _short_reason(text: str) -> str:
     return text.rstrip(".")
 
 
+# a home folder in a text (C:\\Users\\<name>\\, /Users/<name>/, /home/<name>/): such a text is never shown unfolded
+_HOME_PATH = re.compile(r"[A-Za-z]:\\(?:Users|Documents and Settings)\\|/(?:Users|home)/")
+
+
 def summarize(last: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The last finished update as the dashboard shows it. 28 Dec 2026 (step-15 fix): a SHORT headline only
     ("Updated to v0.1.2", "Update to v0.1.2 failed - your data was kept", "Rolled back to v0.1.1"); the updater's raw
@@ -177,7 +181,7 @@ def summarize(last: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     # 29 Dec 2026 (client): the updater's plain words for the person (what happened, what to do) shown unfolded;
     # never a traceback or a path-heavy text (that stays in the folded Details)
     advice = str(result.get("user_message") or "").strip()
-    if advice and "Traceback" not in advice and not re.search(r"[A-Za-z]:\\Users\\|/Users/|/home/", advice):
+    if advice and "Traceback" not in advice and not _HOME_PATH.search(advice):
         out["advice"] = advice[:600]
     if last["state"] == "refused":
         short = _short_reason(result.get("reason") or last.get("message"))
