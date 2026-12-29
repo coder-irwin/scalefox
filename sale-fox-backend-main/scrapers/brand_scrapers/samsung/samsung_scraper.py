@@ -610,8 +610,7 @@ class SamsungScraper:
             return fallback
 
         # Save to persistent files
-        with open(self.json_path, "w", encoding="utf-8") as f:
-            json.dump(processed_products, f, indent=2, ensure_ascii=False)
+        self._write_catalog(processed_products)
 
         # Flatten specs for CSV
         csv_records = []
@@ -633,6 +632,22 @@ class SamsungScraper:
 
         logger.info(f"Scraped {len(processed_products)} items in {duration}s.")
         return processed_products
+
+    def _write_catalog(self, products):
+        """29 Dec 2026 (client 28 Dec: the app read this file while it was half written and GET
+        /api/brands/samsung/status crashed): write a temp file, then replace the catalog in one step."""
+        tmp = self.json_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(products, f, indent=2, ensure_ascii=False)
+            try:
+                import oscompat  # retries a replace Windows refuses while a reader has the file open
+                oscompat.replace_file(tmp, self.json_path)
+            except ImportError:  # run on its own (no backend folder on the path)
+                os.replace(tmp, self.json_path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def get_fallback_catalog(self, query="All"):
         """Loads pre-cached authentic Samsung handsets with full Samsung CDN images and filters intelligently."""
@@ -657,7 +672,7 @@ class SamsungScraper:
             age_h = 999
         if age_h > 24:
             return []
-        products = [p for p in products if (p.get("price_num") or 0) >= 5000]
+        products = [p for p in products if isinstance(p, dict) and (p.get("price_num") or 0) >= 5000]
 
         q = str(query or "").strip().lower()
         if not q or q in ["all", "smartphones", "galaxy", "5g", "samsung", "phones"]:

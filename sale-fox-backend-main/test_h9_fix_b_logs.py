@@ -162,7 +162,8 @@ class BundleScansClean(unittest.TestCase):
             z.extractall(unzipped)
         blob = "".join(p.read_text(encoding="utf-8") for p in unzipped.rglob("*") if p.is_file())
         self.assertNotIn(GSTIN, blob)
-        self.assertIn(ORDER_NO, blob)
+        self.assertNotIn(ORDER_NO, blob)               # 29 Dec 2026 (G10): the bundle keeps the last 4 only
+        self.assertIn("…" + ORDER_NO[-4:], blob)
 
         scan = _scanner()
         argv = [str(unzipped), "--strict", "--quiet"]

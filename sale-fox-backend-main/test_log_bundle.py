@@ -36,6 +36,10 @@ class TempRoot(unittest.TestCase):
             "SALEFOX_SETTINGS_FILE": str(self.data / "settings.json"),
             "AUTOMATION_ACCOUNTS_FILE": str(self.data / "accounts.json")})
         self.env.start()
+        # 29 Dec 2026: environment.json probes (PowerShell / launchctl ...) are tested in test_log_bundle_env
+        self.facts = patch.object(lb, "environment_facts", return_value={"os_name": "test"})
+        self.facts.start()
+        self.addCleanup(self.facts.stop)
         for var in ("SALEFOX_ACTIVITY_DIR", "SCALEFOX_HOME"):
             os.environ.pop(var, None)
         al._state["disabled_until"] = 0.0
@@ -100,11 +104,12 @@ class Bundle(TempRoot):
         for secret in SECRETS:
             self.assertNotIn(secret, everything, secret)
         act = files[f"activity/{TODAY}.jsonl"].decode()
-        self.assertIn("OD432112345678901234", act)      # order id kept
+        self.assertNotIn("OD432112345678901234", act)   # 29 Dec 2026 (G10): order id -> store prefix + last 4
+        self.assertIn("OD…1234", act)
         self.assertIn("₹74,999", act)                     # amount kept
         self.assertIn("PIN 560001", act)                  # postal PIN kept
         self.assertIn("98******10", act)
-        self.assertIn("****1111", act)
+        self.assertIn("****XXXX", act)                    # 29 Dec 2026 (G10): not even the last 4 digits
         self.assertIn("[street hidden] 560001", files["logs/app.log"].decode())
         self.assertLessEqual(len(files["logs/app.log"]), lb.APP_LOG_TAIL)
         manifest = json.loads(files["MANIFEST.json"])

@@ -66,7 +66,54 @@ ORDER_TRACKING_INTERVAL_HOURS = float(os.environ.get("ORDER_TRACKING_INTERVAL_HO
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-logging.basicConfig(level=logging.INFO)
+# 29 Dec 2026 (Windows audit G9): app.log lines had no date ("INFO:order-tracking:..."), so a traceback could only be
+# dated through the activity log. Every logged line now starts with an ISO date-time (local time with UTC offset);
+# the level:name:message part keeps its old shape. Printed lines ("[JioMart] [21:50:44] ...") get the same stamp from
+# StampedStream once the server starts (stamp_console in main).
+LOG_FORMAT = "%(asctime)s %(levelname)s:%(name)s:%(message)s"
+LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S%z"
+logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATEFMT)
+
+
+class StampedStream:
+    """A text stream that starts every line with an ISO date-time (lines that already start with one are left as
+    they are). Everything else (encoding, fileno, flush, buffer...) is the wrapped stream's."""
+    _STAMPED = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._at_line_start = True
+        self._lock = threading.Lock()
+
+    def _stamp(self, line: str) -> str:
+        if not line or self._STAMPED.match(line):
+            return line
+        return time.strftime(LOG_DATEFMT) + " " + line
+
+    def write(self, text):
+        if not isinstance(text, str) or not text:
+            return self._stream.write(text)
+        with self._lock:
+            parts = text.split("\n")
+            out = []
+            for i, part in enumerate(parts):
+                at_start = self._at_line_start if i == 0 else True
+                out.append(self._stamp(part) if at_start and part else part)
+            self._at_line_start = text.endswith("\n")
+            self._stream.write("\n".join(out))
+        return len(text)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def stamp_console() -> None:
+    """sys.stdout / sys.stderr (app.log when the launcher started the app) -> StampedStream, once."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and not isinstance(stream, StampedStream):
+            setattr(sys, name, StampedStream(stream))
+
 # Selenium <-> chromedriver chatter ("Retrying…", "Connection pool is full") is noise when a Chrome window closes or
 # the live screen polls during a step; it never changes a result, so only real errors from it are logged.
 logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
@@ -130,17 +177,46 @@ def _query_file(slug: str, query: str) -> Path:
     return DATA_DIR / slug / f"{slug}_q_{key}.json"
 
 
+_BAD_CATALOGS: dict[str, tuple] = {}  # path -> (mtime_ns, size) already reported (one warning per bad file)
+
+
+def _bad_catalog(slug: str, saved_file: Path, why: str) -> list:
+    """29 Dec 2026 (client 28 Dec: GET /api/brands/samsung/status crashed on a half-written samsung_products.json):
+    a bad saved catalog is 'no catalog'. One warning per bad file; a copy is kept as <name>.bad for the developer.
+    The file itself is left alone (the next search replaces it)."""
+    try:
+        st = saved_file.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    if _BAD_CATALOGS.get(str(saved_file)) != stamp:
+        _BAD_CATALOGS[str(saved_file)] = stamp
+        try:
+            import shutil
+            shutil.copy2(saved_file, saved_file.with_name(saved_file.name + ".bad"))
+            kept = f"; a copy was kept as {saved_file.name}.bad"
+        except OSError:
+            kept = ""
+        logger.warning("Saved %s catalog %s is unreadable (%s); treated as no catalog%s.", slug, saved_file.name, why, kept)
+    return []
+
+
 def _read_products(slug: str, query: str = "") -> list[dict[str, Any]]:
     saved_file = _query_file(slug, query) if query else _data_file(slug, "json")
     if query and not saved_file.exists():
         return []  # this query has no result yet; never another person's latest list
     if saved_file.exists():
-        with saved_file.open(encoding="utf-8") as file:
-            products = json.load(file)
-            if not isinstance(products, list):
-                raise ValueError(f"Saved {slug} catalog is not a JSON list.")
-            import product_identity  # identity for catalogs saved before 7 Dec (model / storage / colour)
-            return [product_identity.tag(p, slug) if isinstance(p, dict) else p for p in products]
+        try:
+            with saved_file.open(encoding="utf-8") as file:
+                products = json.load(file)
+        except (ValueError, UnicodeDecodeError) as exc:  # JSONDecodeError is a ValueError
+            return _bad_catalog(slug, saved_file, f"{type(exc).__name__}: {str(exc)[:120]}")
+        except OSError:
+            return []  # vanished / locked while being replaced: nothing to show this time
+        if not isinstance(products, list):
+            return _bad_catalog(slug, saved_file, f"a JSON {type(products).__name__}, not a list")
+        import product_identity  # identity for catalogs saved before 7 Dec (model / storage / colour)
+        return [product_identity.tag(p, slug) for p in products if isinstance(p, dict)]
 
     return []
 
@@ -2316,6 +2392,7 @@ def resolve_host(env=None, settings=None) -> str:
 
 
 def main(argv=None) -> None:
+    stamp_console()  # 29 Dec 2026 (G9): printed app.log lines get a date-time too
     try:  # the card file and alert email saved from the dashboard (data root) are live again after a restart
         import account_setup
         account_setup.load_saved_settings()
@@ -2359,6 +2436,11 @@ def main(argv=None) -> None:
     port = resolve_port(argv)
     host = resolve_host()
     os.environ["PORT"] = str(port)  # security.py allows Host / Origin for this port; internal calls use it too
+    try:  # 29 Dec 2026 (G9): the logs bundle asks this port's /health (only inside the running app)
+        import log_bundle
+        log_bundle.SERVING_PORT = port
+    except Exception:  # noqa: BLE001
+        pass
     if os.environ.get("SALEFOX_SERVER", "").lower() == "waitress":  # production WSGI server (Docker)
         from waitress import serve
         logger.info("Serving with waitress on %s:%s", host, port)
