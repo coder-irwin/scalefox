@@ -266,6 +266,11 @@ export default function OrdersPage() {
           <a className="orders-btn primary" href={`${UNIFIED_API_BASE}/orders/export.xlsx`} download>
             Download Excel (.xlsx)
           </a>
+          {/* 29 Dec 2026 (owner): the placed orders in the client's own sheet (24 columns, client_sheet.py) */}
+          <a className="orders-btn" data-testid="orders-export-client" href={`${UNIFIED_API_BASE}/orders/export-client.xlsx`} download
+            title="Placed orders in the client's sheet format (SNO, MONTH, DATE, SHIP TO ... NAME)">
+            Download in client format
+          </a>
           <a className="orders-btn" href={`${UNIFIED_API_BASE}/orders/export.csv`} download>
             CSV
           </a>

@@ -45,7 +45,7 @@ KINDS = ("profile", "card", "address", "payment")
 COLUMNS: Dict[str, List[str]] = {
     "profile": ["platform", "profile", "label", "email", "phone", "password", "upi_id", "gstin", "business_name",
                 "amazon_business"],
-    "card": ["card_label", "card_number", "card_last4", "expiry", "card_name", "cvv", "bank"],
+    "card": ["card_label", "card_number", "card_last4", "expiry", "card_name", "cvv", "bank", "main_card", "fund"],
     "address": ["address_label", "name", "mobile", "house", "area", "landmark", "city", "state", "pincode",
                 "address_type", "floor"],
     "payment": ["upi_id", "netbanking_bank"],
@@ -59,7 +59,7 @@ ALIASES = {"store": "platform", "account": "profile", "profile_no": "profile", "
            "nickname": "label", "profile_name": "label", "upi": "upi_id", "gst": "gstin", "gst_number": "gstin",
            "gst_business_name": "business_name", "name_on_card": "card_name", "card_holder": "card_name",
            "expiry_date": "expiry", "pin_code": "pincode", "postal_code": "pincode", "kind": "type",
-           "mobile_number": "phone", "login_email": "email", "store_password": "password"}
+           "mobile_number": "phone", "login_email": "email", "store_password": "password", "main_cards": "main_card"}
 # never read: one-time codes and PINs (a column with one of these names is skipped, its cells untouched)
 FORBIDDEN = {"otp", "one_time_password", "pin", "card_pin", "atm_pin", "upi_pin", "mpin", "ipin", "netbanking_password",
              "bank_password"}
@@ -346,6 +346,9 @@ def _card_input(v: Dict[str, str], types: Dict[str, str], item: Dict[str, Any]) 
         card["last4"] = v["card_last4"]
     if cvv:
         card["cvv"] = cvv
+    for key in setup.SHEET_LABEL_KEYS:  # 29 Dec 2026: optional order-sheet labels; an empty cell keeps the saved one
+        if v.get(key, "").strip():
+            card[key] = v[key].strip()
     return card
 
 
@@ -546,6 +549,10 @@ def _compare_card(item: Dict[str, Any], saved: Dict[str, Dict[str, Any]]) -> Non
         changes.append("bank")
     if card.get("cvv") and card["cvv"] != setup.card_cvv(old):
         changes.append("CVV")
+    for key, what in (("main_card", "main card"), ("fund", "fund")):
+        given = " ".join(str(card.get(key) or "").split())
+        if given and given != str(old.get(key) or ""):
+            changes.append(what)
     item["changes"] = changes
     item["action"] = "update" if changes else "unchanged"
 
@@ -695,7 +702,8 @@ def items_from_bundle(content: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Li
         items.append(profile_item_from_values(f"Profile {i + 1}", store, n, provided, p.get("platform"), p.get("profile")))
     for i, c in enumerate(content.get("cards") or []):
         if isinstance(c, dict):
-            card = {k: c.get(k) for k in ("label", "name", "expiry", "bank", "emi", "number", "last4") if c.get(k)}
+            card = {k: c.get(k) for k in ("label", "name", "expiry", "bank", "emi", "number", "last4", "main_card", "fund")
+                    if c.get(k)}
             if setup.card_cvv(c):
                 card["cvv"] = setup.card_cvv(c)
             items.append(card_item(f"Card {i + 1}", card))
@@ -953,7 +961,7 @@ EXAMPLES = [
      "phone": "9876543210", "password": "", "upi_id": "test.buyer@okaxis", "amazon_business": "no"},
     {"type": "# example profile", "platform": "Croma", "profile": "1", "label": "Shop A", "phone": "9876543210"},
     {"type": "# example card", "card_label": "Office card", "card_number": "4111 1111 1111 1111", "expiry": "08/30",
-     "card_name": "TEST BUYER", "cvv": "123", "bank": "Example Bank"},
+     "card_name": "TEST BUYER", "cvv": "123", "bank": "Example Bank", "main_card": "1234", "fund": "Example Fund"},
     {"type": "# example address", "address_label": "Office", "name": "Test Buyer", "mobile": "9876543210",
      "house": "Flat 4B, Example Tower", "area": "Sample Road", "city": "New Delhi", "state": "Delhi", "pincode": "110001",
      "address_type": "Work"},
@@ -967,7 +975,8 @@ README = [
     "amazon_business (yes / no).",
     "Sign-in ID: the phone when given, else the email; an email next to a phone is saved as the profile's contact email.",
     "Cards: card_number (or only card_last4 for a card saved on the store), expiry MM/YY, card_name as printed, cvv "
-    "(optional, saved encrypted), card_label, bank. Cards are shared by every profile.",
+    "(optional, saved encrypted), card_label, bank, main_card and fund (optional labels for the client-format order "
+    "sheet: MAIN CARDS and Fund). Cards are shared by every profile.",
     "Addresses: name, mobile, house, area, city, state, pincode (6 digits), optional address_label, landmark, floor, "
     "address_type (Home / Work).",
     "Payment defaults: upi_id and / or netbanking_bank prefilled in every order window.",

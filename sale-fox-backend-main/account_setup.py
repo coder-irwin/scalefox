@@ -300,6 +300,13 @@ def card_number_problem(number: Any) -> str:
     return ""
 
 
+# 29 Dec 2026 (owner): two optional labels per card for the client's order sheet (client_sheet.py): MAIN CARDS (free
+# text, typically the main card's 4 digits) and Fund (free text, e.g. ACME FUND). Not secret: shown in Account Setup ->
+# Cards; stored with the card in the encrypted cards file like every other card field.
+SHEET_LABEL_KEYS = ("main_card", "fund")
+SHEET_LABEL_MAX = 40
+
+
 def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
     """16 Dec 2026 (owner): a card is saved ONCE here (name on card, number, expiry) and chosen at Buy; it is used on
     every store profile (no per-profile ticks). The bot picks the store's own saved card with the same last 4 digits,
@@ -348,6 +355,9 @@ def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
         elif c.get("clear_cvv") is True:
             row["clear_cvv"] = True
         row["label"] = str(c.get("label") or f"{row['brand']} {row['last4']}").strip()[:60]
+        for key in SHEET_LABEL_KEYS:  # 29 Dec 2026: only when sent (not sent = keep the saved value, save_cards)
+            if key in c:
+                row[key] = " ".join(str(c.get(key) or "").split())[:SHEET_LABEL_MAX]
         clean.append(row)
     if len({c["last4"] for c in clean}) != len(clean):
         errors.append("Two cards have the same last 4 digits; give each card once.")
@@ -518,6 +528,7 @@ def list_cards() -> List[Dict[str, Any]]:
                     "bank": c.get("bank", ""), "network": c.get("brand", ""), "emi": bool(c.get("emi")),
                     "full_details": bool(number), "cvv_saved": bool(card_cvv(c)),
                     "test_only": bool(card_test_notice(c)), "test_notice": card_test_notice(c),
+                    "main_card": str(c.get("main_card") or ""), "fund": str(c.get("fund") or ""),
                     # 28 Dec 2026: saved on another computer / Windows user: the encrypted card cannot be read here
                     "needs_reentry": bool(c.get(card_vault.UNREADABLE_KEY))})
     return out
@@ -595,6 +606,9 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
             elif not c.get("number") and old and old.get(card_vault.LOCKED_KEY):
                 # cannot be read on this computer: keep its encrypted copy as it is (the original computer can)
                 c = {**c, card_vault.LOCKED_KEY: old[card_vault.LOCKED_KEY]}
+            for key in SHEET_LABEL_KEYS:  # not sent (older dashboard / import without the column): keep the saved one
+                if key not in c and old and old.get(key):
+                    c[key] = old[key]
             same_card = bool(old) and (not c.get("number") or c["number"] == old_number)
             if not c.get("cvv") and not clear and same_card and card_cvv(old):
                 c["cvv"] = card_cvv(old)

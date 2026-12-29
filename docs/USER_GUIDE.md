@@ -234,6 +234,7 @@ not case sensitive. Required columns are marked *.
 | card | `card_name` * | Name as printed on the card |
 | card | `cvv` | 3 digits (4 on Amex); optional, saved encrypted where this app version supports it |
 | card | `card_label`, `bank`, `card_last4` | Short name, bank, last 4 digits |
+| card | `main_card`, `fund` | Optional labels for the client-format order sheet (MAIN CARDS and Fund columns), e.g. `1111`, `ACME FUND` |
 | address | `name` *, `mobile` *, `house` *, `area` *, `city` *, `state` *, `pincode` * | As on the Delivery addresses form; `pincode` has 6 digits, not starting with 0; `state` is the full state name |
 | address | `address_label`, `landmark`, `floor`, `address_type` | Optional; `address_type` is Home or Work |
 | payment | `upi_id`, `netbanking_bank` | The defaults filled in every order window |

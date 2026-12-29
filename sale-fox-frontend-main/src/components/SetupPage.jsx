@@ -531,7 +531,7 @@ export function CardImage({ card, small }) {
 }
 
 export function NewCardForm({ onAdd, onCancel }) {
-  const [c, setC] = useState({ label: "", name: "", number: "", expiry: "", cvv: "" });
+  const [c, setC] = useState({ label: "", name: "", number: "", expiry: "", cvv: "", main_card: "", fund: "" });
   const [touched, setTouched] = useState(false);
   const digits = c.number.replace(/\D/g, "");
   const network = cardNetwork(digits);
@@ -567,10 +567,41 @@ export function NewCardForm({ onAdd, onCancel }) {
             : <small data-testid="cvv-hint">{CVV_SAVED_HINT}</small>}</div>
         <div className="setup-field"><label htmlFor="nc-label">Short name (optional)</label>
           <input id="nc-label" value={c.label} onChange={(e) => setC({ ...c, label: e.target.value })} placeholder="e.g. Company IndusInd" /></div>
+        <SheetLabelFields prefix="nc" value={c} onChange={(v) => setC({ ...c, ...v })} />
       </div>
       <div className="setup-bar">
         {onCancel ? <button type="button" className="btn" onClick={onCancel}>Cancel</button> : <span />}
         <button type="button" className="btn primary" onClick={() => { setTouched(true); if (ok) onAdd({ ...c, number: digits }); }}>Save card</button>
+      </div>
+    </div>
+  );
+}
+
+// 29 Dec 2026 (owner): two optional labels per card for the client-format order sheet (Orders -> Download in client
+// format): MAIN CARDS (usually the main card's 4 digits) and Fund (e.g. ACME FUND). Not secret; saved with the card.
+function SheetLabelFields({ prefix, value, onChange }) {
+  return (
+    <>
+      <div className="setup-field"><label htmlFor={`${prefix}-main-card`}>Main card (optional)</label>
+        <input id={`${prefix}-main-card`} data-testid="card-main-card" autoComplete="off" maxLength={40} value={value.main_card || ""}
+          onChange={(e) => onChange({ main_card: e.target.value })} placeholder="e.g. 1111" />
+        <small>MAIN CARDS column of the client-format order sheet</small></div>
+      <div className="setup-field"><label htmlFor={`${prefix}-fund`}>Fund (optional)</label>
+        <input id={`${prefix}-fund`} data-testid="card-fund" autoComplete="off" maxLength={40} value={value.fund || ""}
+          onChange={(e) => onChange({ fund: e.target.value })} placeholder="e.g. ACME FUND" />
+        <small>Fund column of the client-format order sheet</small></div>
+    </>
+  );
+}
+
+function SheetLabelsEditor({ card, busy, onSave, onCancel }) {
+  const [v, setV] = useState({ main_card: card.main_card || "", fund: card.fund || "" });
+  return (
+    <div data-testid="sheet-labels-editor" style={{ marginTop: 6 }}>
+      <div className="setup-grid"><SheetLabelFields prefix={`sl-${card.last4}`} value={v} onChange={(x) => setV({ ...v, ...x })} /></div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className="btn primary" disabled={busy} onClick={() => onSave({ main_card: v.main_card.trim(), fund: v.fund.trim() })}>Save labels</button>
+        <button type="button" className="btn" onClick={onCancel}>Cancel</button>
       </div>
     </div>
   );
@@ -600,6 +631,7 @@ export function CardsStep({ overview, reload }) {
   const [cards, setCards] = useState(() => overview.cards.map((c) => ({ ...c })));
   const [adding, setAdding] = useState(!overview.cards.length);
   const [editCvv, setEditCvv] = useState(null);
+  const [editLabels, setEditLabels] = useState(null);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const put = async (list, okText) => {
@@ -607,8 +639,10 @@ export function CardsStep({ overview, reload }) {
     setMsg(null);
     try {
       // a card sent without "cvv" keeps the CVV already saved for it (server side); the CVV is never sent back to us
-      const body = list.map(({ label, last4, name, bank, network, emi, number, expiry, cvv }) => {
-        const row = number ? { label, name, number, expiry, bank, emi } : { label, last4, name, bank, network, emi };
+      // 29 Dec 2026: main_card / fund are always sent (an empty one clears it)
+      const body = list.map(({ label, last4, name, bank, network, emi, number, expiry, cvv, main_card, fund }) => {
+        const labels = { main_card: main_card || "", fund: fund || "" };
+        const row = number ? { label, name, number, expiry, bank, emi, ...labels } : { label, last4, name, bank, network, emi, ...labels };
         return cvv ? { ...row, cvv } : row;
       });
       const res = await api("/setup/cards", { method: "PUT", body: JSON.stringify({ cards: body }) });
@@ -640,6 +674,7 @@ export function CardsStep({ overview, reload }) {
                 {c.test_only ? " · test runs only" : c.full_details ? " · filled in by the app" : " · only last 4 digits: works only where the store already has this card saved"}</small><br />
               {/* 28 Dec 2026 (H9 F6): a published test number is never offered in the order window: say so here */}
               {c.test_only && <><small data-testid="card-test-only" role="note" style={{ color: "#b45309", fontWeight: 600 }}>{c.test_notice}</small><br /></>}
+              {(c.main_card || c.fund) && <><small data-testid="card-sheet-labels">Order sheet: main card {c.main_card || "-"} · fund {c.fund || "-"}</small><br /></>}
               {c.needs_reentry && <><small data-testid="card-reenter" role="note" style={{ color: "#b91c1c", fontWeight: 600 }}>
                 Saved on another computer or Windows user: it cannot be read here. Remove it and add the card again (number, expiry, CVV).</small><br /></>}
               {c.cvv_saved ? <small data-testid="cvv-saved" style={{ color: "#15803d", fontWeight: 600 }}>CVV saved ✓</small>
@@ -647,14 +682,23 @@ export function CardsStep({ overview, reload }) {
               {editCvv === i && (
                 <CvvEditor card={c} busy={busy} onCancel={() => setEditCvv(null)}
                   onSave={async (cvv) => { if (await put(cards.map((x, j) => (j === i ? { ...x, cvv } : x)), "CVV saved.")) setEditCvv(null); }} />
+              )}
+              {editLabels === i && (
+                <SheetLabelsEditor card={c} busy={busy} onCancel={() => setEditLabels(null)}
+                  onSave={async (labels) => { if (await put(cards.map((x, j) => (j === i ? { ...x, ...labels } : x)), "Labels saved.")) setEditLabels(null); }} />
               )}</div>
             <div className="row-actions">
               {editCvv !== i && (
                 <button type="button" className="btn" disabled={busy} data-testid="cvv-edit"
                   onClick={() => setEditCvv(i)}>{c.cvv_saved ? "Change CVV" : "Add CVV"}</button>
               )}
+              {editLabels !== i && (
+                <button type="button" className="btn" disabled={busy} data-testid="sheet-labels-edit"
+                  title="MAIN CARDS and Fund columns of the client-format order sheet"
+                  onClick={() => { setEditCvv(null); setEditLabels(i); }}>{c.main_card || c.fund ? "Edit sheet labels" : "Add sheet labels"}</button>
+              )}
               <button type="button" className="btn" disabled={busy}
-                onClick={() => { setEditCvv(null); put(cards.filter((_, j) => j !== i), "Card removed."); }}>Remove</button>
+                onClick={() => { setEditCvv(null); setEditLabels(null); put(cards.filter((_, j) => j !== i), "Card removed."); }}>Remove</button>
             </div>
           </li>
         ))}

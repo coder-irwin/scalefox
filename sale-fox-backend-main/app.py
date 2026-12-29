@@ -878,11 +878,24 @@ def export_orders():
 @app.get("/api/orders/export.xlsx")
 def export_orders_xlsx():
     """16 Dec 2026 (client): the orders as an Excel sheet after ordering — one row per order, PRD columns."""
-    from order_log import export_xlsx_bytes
-    # 18 Dec 2026 (Phase 2 security): a client gets only their own orders; the admin all of them
-    return send_file(io.BytesIO(export_xlsx_bytes([r for r in read_orders() if _owned(r)])),
+    import order_log
+    # 18 Dec 2026 (Phase 2 security): a client gets only their own orders; the admin all of them.
+    # 29 Dec 2026: read_orders_full - read_orders() has no unit_price / total_amount (those columns were blank)
+    rows = [r for r in order_log.read_orders_full() if _owned(r)]
+    return send_file(io.BytesIO(order_log.export_xlsx_bytes(rows)),
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                      as_attachment=True, download_name="orders.xlsx")
+
+
+@app.get("/api/orders/export-client.xlsx")
+def export_orders_client_xlsx():
+    """29 Dec 2026 (owner): the same orders in the client's own sheet format (client_sheet.py: 24 columns, placed
+    orders only). Same ownership rule as orders.xlsx; read_orders_full carries the totals (NET LANDING)."""
+    import client_sheet
+    from order_log import read_orders_full
+    return send_file(io.BytesIO(client_sheet.export_client_xlsx_bytes([r for r in read_orders_full() if _owned(r)])),
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     as_attachment=True, download_name="orders-client-format.xlsx")
 
 
 # 19 Dec 2026: Test checkout on the 5 brand stores (automation/brand_checkout). Runs in the store's own profile; with no

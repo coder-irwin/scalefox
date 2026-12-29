@@ -79,7 +79,8 @@ class OwnOrdersOnlyTests(unittest.TestCase):
         with appmod.app.test_request_context("/api/orders/export.xlsx"):
             from flask import g
             g.user = {"username": "client1", "role": "client"}
-            with mock.patch.object(appmod, "read_orders", return_value=rows), \
+            # 29 Dec 2026: the route reads order_log.read_orders_full (with the totals)
+            with mock.patch("order_log.read_orders_full", return_value=rows), \
                  mock.patch("order_log.export_xlsx_bytes", side_effect=lambda r=None: seen.setdefault("rows", r) and b"x"):
                 appmod.export_orders_xlsx()
         self.assertEqual([r["order_id"] for r in seen["rows"]], ["OD1"])
