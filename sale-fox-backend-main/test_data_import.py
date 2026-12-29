@@ -95,8 +95,14 @@ class DataRoot:
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     def raw_cards(self):
+        # 29 Dec 2026: the cards file is encrypted at rest since bf4c808 (after this test was written); read it the
+        # way the app does (card_vault), and prove it is not plain text on disk
+        import card_vault
         path = self.root / "cards" / "cards.local.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        if not path.exists():
+            return []
+        assert not card_vault.is_plaintext_file(path), "cards file is plain text on disk"
+        return card_vault.read_cards(path, migrate=False)
 
 
 def csv_bytes(rows, columns=None, delimiter=","):

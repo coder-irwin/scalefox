@@ -193,10 +193,16 @@ def full_cards() -> List[Dict[str, Any]]:
     Values a newer version keeps protected (secret_store) are unprotected here. Test cards are left out."""
     import account_setup
     path = account_setup.cards_path()
+    # 29 Dec 2026: the cards file is encrypted at rest (card_vault, bf4c808); reading it as plain JSON gave [] - the
+    # data file then carried no cards and a re-import added duplicates instead of updating
     try:
-        raw = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
-    except (OSError, ValueError):
-        raw = []
+        import card_vault
+        raw = card_vault.read_cards(path, migrate=False) if path.is_file() else []
+    except Exception:  # noqa: BLE001 - card_vault missing / unreadable: the plain file of an older version
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+        except (OSError, ValueError):
+            raw = []
     try:
         import secret_store  # optional (built separately)
         unprotect = secret_store.unprotect if callable(getattr(secret_store, "is_protected", None)) else None
