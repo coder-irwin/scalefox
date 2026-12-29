@@ -1,0 +1,25 @@
+# JioMart shipment detail page of a delivered order, 29 Dec 2026, profile-copy jiomart/3; address removed
+Order Tracking
+Help
+Delivered on Jan 23
+Ordered
+Tue, 23 Jan, 01.43 PM
+Under process
+Tue, 23 Jan, 01.46 PM
+Shipped
+Tue, 23 Jan, 01.48 PM
+Delivered
+Tue, 23 Jan, 02.22 PM
+Help us improve with your feedback
+Rate your experience
+Tell us more about the delivery experience
+Items in this order (2)
+Order Again
+Delivering to
+Order details
+Order ID
+17000000000000001A
+Shipment ID
+17000000000000001A-01
+Order Date
+23 Jan, 2026

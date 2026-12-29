@@ -1,0 +1,5 @@
+# Excerpts of the JSON the Flipkart order page itself loads (api/4/page/fetch), 29 Dec 2026; for reference only
+":1798221707000,"eventLink":{"fkCancelled":false,"key":null,"text":"Ekart Logistics - FMPP1234567890"},"eventName":"itemShippedStep","meta":n
+g Instax Mini 13 - Blue Instant Camera","trackingId":"FMPP1234567890","twoHourDelivery":f
+"promiseDataBag":{"actualDeliveredDate":null
+"otpCallout":null

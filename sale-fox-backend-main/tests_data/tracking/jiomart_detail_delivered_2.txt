@@ -1,0 +1,27 @@
+# JioMart shipment detail page of a delivered order, 29 Dec 2026, profile-copy jiomart/3; address removed
+Order Tracking
+Help
+Delivered On Oct 14
+Pre-booked
+Ordered
+Thu, 8 Oct, 12.21 PM
+Under Process
+Tue, 13 Oct, 06.37 AM
+Shipped
+Wed, 14 Oct, 04.38 AM
+Delivered
+Wed, 14 Oct, 02.18 PM
+Help us improve with your feedback
+Rate your experience
+Tell us more about the delivery experience
+Items in this order (1)
+Order Again
+Delivering to
+Test Person
+Order details
+Order ID
+JM6AA000000000AA0002
+Shipment ID
+JM6AA000000000AA0002-01
+Order Date
+8 Oct, 2026

@@ -1,0 +1,19 @@
+# Reliance Digital order details page (cancelled order), 29 Dec 2026, profile-copy reliance-digital/6
+Order ID
+RD0000000000AAAA0001
+Ordered On
+17 Dec 2026
+Order Total
+₹199.00
+Shipment ID
+RD0000000000AAAA0001-01
+Invoice No.
+-
+Payment Mode
+UPI
+AWB No.
+-
+CN No.
+-
+Transporter
+QWIK

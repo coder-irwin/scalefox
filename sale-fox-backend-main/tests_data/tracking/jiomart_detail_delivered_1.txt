@@ -1,0 +1,19 @@
+# JioMart shipment detail page of a delivered order, 29 Dec 2026, profile-copy jiomart/3; address removed
+Order Tracking
+Help
+Delivered On Nov 10
+Help us improve with your feedback
+Rate your experience
+Tell us more about the delivery experience
+Items in this order (2)
+Order Again
+Delivering to
+Test Person
+Ad
+Order details
+Order ID
+JM6AA000000000AA0001
+Shipment ID
+JM6AA000000000AA0001-01
+Order Date
+10 Nov, 2026

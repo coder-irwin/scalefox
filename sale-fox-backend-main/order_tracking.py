@@ -5,6 +5,9 @@ logged-in) Chrome window opens My Orders; each order card's status line ("Delive
 "Shipped", "Out for delivery", "Delivered on Aug 17", "Cancelled Today, Dec 06", "Refund completed") is
 stored in data/orders/tracking.json and shown on the Orders page. No OTP is needed; nothing is clicked
 except navigation. Runs on demand (POST /api/orders/tracking/refresh) and every ORDER_TRACKING_INTERVAL_HOURS.
+v1.0.7 (29 Dec 2026): for shipped orders the order's own page (Flipkart order details, Amazon "Track package",
+Reliance Digital order details) is opened by its link too, to keep tracking_number, delivery_otp and delivered_on
+(see TRACKING_FIELDS); the delivery OTP stays in tracking.json only.
 
 Stores: Flipkart and Amazon (verified live 6 Dec 2026); JioMart and Croma (read live on real past orders 8 Dec 2026);
 Reliance Digital (My Orders page read live; no order on the account yet, so its card layout is read generically by
@@ -74,6 +77,127 @@ _STAGES = [
                           r"\bunder process\b|\bprocessing\b|\bpacked\b", re.I)),
 ]
 
+# ------------------------------------------------------------------------------------------------------------------
+# 29 Dec 2026 (v1.0.7, client order sheet "Tracking" / "OTP" / "REC DATE"): three more fields per tracking.json entry,
+# read from the store's own pages: tracking_number (courier / AWB number), delivery_otp (digits) and delivered_on
+# (YYYY-MM-DD). Absent = not written; a later blank read never erases a known value. Read live 29 Dec 2026 (headless,
+# read only, copied profiles; fixtures in tests_data/tracking/):
+#   Flipkart: the order page's own data (React props) holds "trackingId":"FMPP…" (shown only inside "See All Updates",
+#             which is never clicked) and actualDeliveredDate; a shipped page says "Delivery Requires OTP / See code here
+#             when the order is out for delivery" (OTP not shown yet). NOTE "Order can be tracked by <phone>" is a phone.
+#   Amazon:   the order's "Track package" page says "Tracking ID: <12 digits>"; the card says "Delivered 15 December".
+#   JioMart:  "Delivered, Nov 10" / "Delivered On Oct 14"; no courier number or OTP on its pages ("Shipment ID" is
+#             JioMart's own id, not a courier number).
+#   Reliance Digital: the order details page has an "AWB No." label (value "-" on the cancelled order seen).
+#   Croma: no order on the copied profile (signed out); only the labelled patterns below apply to its card text.
+# No store has been SEEN showing a delivery OTP yet: the OTP patterns are tight labels only. The OTP is private: it is
+# stored in tracking.json only and masked out of 'detail' / history / e-mail / order-log text (mask_otp).
+TRACKING_FIELDS = ("tracking_number", "delivery_otp", "delivered_on")
+_ID_VALUE = r"([A-Z0-9]{8,25})(?![A-Za-z0-9])"
+_TRACKING_RES = [
+    re.compile(r"(?i:\b(?:courier\s+)?(?:tracking\s*(?:id|no\.?|number|#)|awb\s*(?:no\.?|number|#)?|"
+               r"air\s*way\s*bill\s*(?:no\.?|number)?))[ \t]*[:#]?[ \t]*\n?[ \t]*" + _ID_VALUE),
+    # Flipkart's shipped step (page data / "See All Updates"): "Ekart Logistics - FMPP…"
+    re.compile(r"(?i:\bekart(?:\s+logistics)?)[ \t]*-[ \t]*([A-Z]{2,6}\d{8,14})(?![A-Za-z0-9])"),
+]
+_OTP_LABEL = (r"delivery\s+(?:otp|code)|otp\s+for\s+(?:your\s+)?delivery(?:\s+is)?|"
+              r"share\s+(?:this\s+|the\s+)?(?:otp|code)|otp")
+_OTP_RE = re.compile(r"(?i:\b(" + _OTP_LABEL + r"))([ \t]*[:\-]?[ \t]*\n?[ \t]*)(?<!\d)(\d{4,6})"
+                     r"(?=[ \t]*(?:$|\n|[.,;)!]|with\b|to\b|for\b|and\b))", re.M)
+_NOT_DELIVERY_OTP = re.compile(r"(?i)\b(payment|bank|card|login|log\s*in|sign\s*in|verify|verification|upi|wallet|"
+                               r"mobile|email|enter|sent\s+to)\W*(?:\w+\W+){0,2}$")
+_MONTHS = {m: i for i, names in enumerate(
+    [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
+     ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"),
+     ("dec", "december")], start=1) for m in names}
+_DELIVERED_RE = re.compile(
+    r"(?i)(?<![a-z])(?<!be\s)(?<!been\s)delivered(?:\s+on)?[ \t]*[,:]?\s*"
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?[ \t]+)?"
+    r"(?:(today|yesterday)\b|(\d{1,2})(?:st|nd|rd|th)?[ \t]+([a-z]{3,9})\.?|([a-z]{3,9})\.?[ \t]+(\d{1,2})(?:st|nd|rd|th)?)"
+    r"(?![\d])(?:,?[ \t]+(\d{4})(?!\d))?")
+
+
+def mask_otp(text: str) -> str:
+    """The text with every labelled delivery OTP replaced by '******' (for detail / history / e-mail / logs)."""
+    return _OTP_RE.sub(lambda m: m.group(1) + m.group(2) + "******", text or "")
+
+
+def _tracking_number(text: str, order_id: str = "") -> str:
+    for rx in _TRACKING_RES:
+        for m in rx.finditer(text or ""):
+            value = m.group(1)
+            if sum(c.isdigit() for c in value) >= 6 and value != order_id and len(set(value)) > 2:
+                return value
+    return ""
+
+
+def _delivery_otp(text: str) -> str:
+    for m in _OTP_RE.finditer(text or ""):
+        if _NOT_DELIVERY_OTP.search(text[max(0, m.start() - 30):m.start()]):
+            continue  # a payment / sign-in OTP sentence, not the parcel hand-over code
+        return m.group(3)
+    return ""
+
+
+def _delivered_date(text: str, now: datetime) -> str:
+    from datetime import date, timedelta
+    for m in _DELIVERED_RE.finditer(text or ""):
+        word, day1, mon1, mon2, day2, year = m.groups()
+        if word:
+            return (now.date() - timedelta(days=1 if word.lower() == "yesterday" else 0)).isoformat()
+        month = _MONTHS.get((mon1 or mon2 or "").lower())
+        if not month:
+            continue
+        try:
+            if year:
+                return date(int(year), month, int(day1 or day2)).isoformat()
+            found = date(now.year, month, int(day1 or day2))
+            if found > now.date() + timedelta(days=1):  # "Delivered, Dec 30" read in January: last year
+                found = date(now.year - 1, month, int(day1 or day2))
+            return found.isoformat()
+        except ValueError:
+            continue
+    return ""
+
+
+def parse_extras(store: str, card: str, detail: str = "", props: Optional[Dict[str, Any]] = None, stage: str = "",
+                 order_id: str = "", now: Optional[datetime] = None) -> Dict[str, str]:
+    """tracking_number / delivery_otp / delivered_on found on the store's pages; a field not found is left out.
+    `props` = what the page's own data said (Flipkart: {"tracking": [...], "delivered": [epoch ms]})."""
+    now = now or datetime.now()
+    props = props or {}
+    texts = [t for t in (detail or "", card or "") if t]
+    out: Dict[str, str] = {}
+    ids = [str(t).strip() for t in props.get("tracking") or [] if re.fullmatch(r"[A-Z0-9]{8,25}", str(t).strip())]
+    ids = [t for t in dict.fromkeys(ids) if t != order_id and sum(c.isdigit() for c in t) >= 6]
+    tracking = " / ".join(ids) or next((v for v in (_tracking_number(t, order_id) for t in texts) if v), "")
+    if tracking:
+        out["tracking_number"] = tracking
+    otp = next((v for v in (_delivery_otp(t) for t in texts) if v), "")
+    if otp:
+        out["delivery_otp"] = otp
+    if stage == "Delivered":
+        delivered = ""
+        for ms in props.get("delivered") or []:
+            try:
+                if 1.5e12 < float(ms) < 4e12:  # epoch milliseconds (2017..2096)
+                    delivered = datetime.fromtimestamp(float(ms) / 1000).date().isoformat()
+                    break
+            except (TypeError, ValueError):
+                continue
+        delivered = delivered or next((v for v in (_delivered_date(t, now) for t in [card or "", detail or ""]) if v), "")
+        if delivered:
+            out["delivered_on"] = delivered
+    return out
+
+
+def _split_card(value: Any) -> Tuple[str, str, Dict[str, Any]]:
+    """A read_cards value: the card text (str), or {"card": str, "detail": str, "props": dict} when the order's own
+    detail page was read too."""
+    if isinstance(value, dict):
+        return str(value.get("card") or ""), str(value.get("detail") or ""), dict(value.get("props") or {})
+    return str(value or ""), "", {}
+
 
 def _path() -> Path:
     import app_paths
@@ -122,6 +246,7 @@ def parse_card(text: str) -> Dict[str, str]:
     # the status line with a date ("Delivered, Jan 09", "Delivered on Aug 17") beats a bare heading ("Delivered")
     lines = [p for p in parts if any(rx.search(p) for _s, rx in _STAGES)]
     detail = next((p for p in lines if re.search(r"\d", p)), lines[0] if lines else "")
+    detail = mask_otp(detail)  # 29 Dec 2026: a delivery OTP never reaches detail / history / e-mail / order log
     for stage, rx in _STAGES:
         if rx.search(text or ""):
             return {"stage": stage, "detail": detail}
@@ -186,8 +311,100 @@ def read_cards(store: str, driver) -> Dict[str, str]:
     return cards
 
 
-def _default_cards(store: str, account: int) -> Dict[str, str]:
-    """order_id -> card text, from the profile's logged-in My Orders page."""
+# 29 Dec 2026 (v1.0.7): the order's own page that shows the courier number / OTP, linked from My Orders. Only these
+# links are opened (plain navigation, driver.get); nothing on any page is clicked or typed.
+DETAIL_LINKS = {  # store: (link selector, order id in the link, host, path of the page)
+    "Flipkart": ("a[href*='order_details']", r"[?&]order_id=(OD\d+)", "www.flipkart.com", r"/order_details$"),
+    "Amazon": ("a[href*='progress-tracker/package'], a[href*='ship-track']", r"[?&]orderI[dD]=(\d{3}-\d{7}-\d{7})",
+               "www.amazon.in", r"/progress-tracker/package/?$|/ship-track/?$"),
+    "Reliance Digital": ("a[href*='/order/details']", r"[?&]orderId=([A-Z0-9]{10,30})", "www.reliancedigital.in",
+                         r"/c/order/details/?$"),
+}
+_UNSAFE_HREF = re.compile(r"(?i)cancel|return|replace|review|rate|feedback|chat|help|contact|invoice|exchange|refund|"
+                          r"logout|signout|delete|remove")
+_DETAIL_READY = {"Flipkart": re.compile(r"\bOD\d{15,}"),
+                 "Amazon": re.compile(r"(?i)tracking id|delivered|arriving|shipped|out for delivery|not yet shipped"),
+                 "Reliance Digital": re.compile(r"(?i)\bAWB\b|shipment id")}
+# Flipkart keeps the courier number and the actual delivery time in the order page's own data (the "See All Updates"
+# panel shows them); read from the React props of the page that is already open: no click, no extra request.
+_FLIPKART_PROPS_JS = r"""
+const out = {tracking: [], delivered: []}; const seen = new WeakSet(); const t0 = Date.now();
+function scan(o, depth) {
+  if (!o || typeof o !== 'object' || depth > 6 || seen.has(o) || Date.now() - t0 > 3000) return;
+  seen.add(o);
+  if (typeof o.trackingId === 'string' && o.trackingId) out.tracking.push(o.trackingId);
+  if (typeof o.actualDeliveredDate === 'number') out.delivered.push(o.actualDeliveredDate);
+  for (const k of Object.keys(o).slice(0, 200)) { try { scan(o[k], depth + 1); } catch (e) {} }
+}
+for (const el of document.querySelectorAll('#container *')) {
+  const key = Object.keys(el).find(k => k.startsWith('__reactProps$'));
+  if (key) scan(el[key], 0);
+  if (Date.now() - t0 > 3000) break;
+}
+return {tracking: [...new Set(out.tracking)].slice(0, 5), delivered: [...new Set(out.delivered)].slice(0, 5)};
+"""
+
+
+def detail_links(store: str, driver) -> Dict[str, str]:
+    """order_id -> the order's own detail / Track package URL, from the My Orders page open in `driver`."""
+    spec = DETAIL_LINKS.get(store)
+    if not spec:
+        return {}
+    selector, id_rx, host, path_rx = spec
+    rows = driver.execute_script(
+        "return [...document.querySelectorAll(arguments[0])].map(a => a.href)", selector) or []
+    links: Dict[str, str] = {}
+    for href in rows:
+        href = str(href or "")
+        path = href.split("?", 1)[0].split("#", 1)[0]
+        if (not href.startswith(f"https://{host}/") or _UNSAFE_HREF.search(path)
+                or not re.search(path_rx, path[len(f"https://{host}"):])):
+            continue
+        match = re.search(id_rx, href)
+        if match and match.group(1) not in links:
+            links[match.group(1)] = href
+    return links
+
+
+def read_details(store: str, driver, links: Dict[str, str], limit: int = 8) -> Dict[str, Dict[str, Any]]:
+    """order_id -> {"detail": page text, "props": page data}: opens each order's own page (navigation only)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for oid, href in list(links.items())[:limit]:
+        driver.get(href)
+        text = ""
+        for _ in range(10):
+            time.sleep(1)
+            text = driver.execute_script("return document.body ? document.body.innerText : ''") or ""
+            if _DETAIL_READY.get(store, re.compile("x^")).search(text):
+                break
+        if LOGIN_HINTS.get(store, "login") in (driver.current_url or "").lower():
+            break  # signed out meanwhile: stop (the window is never typed into)
+        props: Dict[str, Any] = {}
+        if store == "Flipkart":
+            try:
+                props = driver.execute_script(_FLIPKART_PROPS_JS) or {}
+            except Exception:  # noqa: BLE001 - the page text is still read
+                props = {}
+        out[oid] = {"detail": text, "props": props if isinstance(props, dict) else {}}
+    return out
+
+
+def _needs_detail(card_text: str, known: Dict[str, Any]) -> bool:
+    """Open the order's own page only while something is still missing: the courier number once shipped, the OTP
+    while on the way, the delivered date once delivered."""
+    stage = parse_card(card_text)["stage"]
+    if stage not in ("Shipped", "Out for delivery", "Delivered"):
+        return False
+    if not known.get("tracking_number"):
+        return True
+    if stage == "Delivered":
+        return not known.get("delivered_on")
+    return not known.get("delivery_otp")
+
+
+def _default_cards(store: str, account: int, wanted: Optional[List[str]] = None) -> Dict[str, Any]:
+    """order_id -> card text, from the profile's logged-in My Orders page. For the `wanted` orders that have shipped,
+    the order's own page is read too: {"card": text, "detail": page text, "props": page data} (v1.0.7)."""
     from unified_automation import ACTIVE_RUN_STATUSES, get_engine
 
     engine = get_engine({"Reliance Digital": "reliance"}.get(store, store.lower()))
@@ -200,6 +417,18 @@ def _default_cards(store: str, account: int) -> Dict[str, str]:
         cards = read_cards(store, driver)
         if not cards and LOGIN_HINTS.get(store, "login") in (driver.current_url or "").lower():
             raise RuntimeError(f"{store} profile {account} is not logged in.")
+        if wanted and store in DETAIL_LINKS:
+            try:
+                known = load()
+                links = {oid: href for oid, href in detail_links(store, driver).items()
+                         if oid in cards and oid in set(wanted) and _needs_detail(cards[oid], known.get(oid, {}))}
+                details = read_details(store, driver, links) if links else {}
+                if links:
+                    logger.info("Tracking: read %d of %d %s order page(s) for courier number / delivery date.",
+                                len(details), len(links), store)
+                return {oid: ({"card": text, **details[oid]} if oid in details else text) for oid, text in cards.items()}
+            except Exception as exc:  # noqa: BLE001 - the My Orders cards are still used
+                logger.warning("Tracking: %s order pages not read (%s).", store, type(exc).__name__)
         return cards
     finally:
         # 17 Dec 2026 13:27 (owner): tracking left a visible store window open after every check (hourly and 3 / 30 min
@@ -253,7 +482,10 @@ def refresh(read_cards: Callable[[str, int], Dict[str, str]] = _default_cards,
                                              **({"detail": NOT_TRACKED[store]} if store in NOT_TRACKED else {})}
                 continue
             try:
-                cards = read_cards(store, account)
+                if read_cards is _default_cards:  # v1.0.7: it may also open these orders' own pages
+                    cards = read_cards(store, account, wanted=[r["order_id"] for r in rows])
+                else:
+                    cards = read_cards(store, account)
             except Exception as exc:  # noqa: BLE001 - report, keep going with other profiles
                 summary["errors"].append(f"{store} profile {account}: {exc}")
                 continue
@@ -264,7 +496,9 @@ def refresh(read_cards: Callable[[str, int], Dict[str, str]] = _default_cards,
                     data[oid] = {**data.get(oid, {}), "store": store, "stage": "Not found on My Orders",
                                  "checked_at": now}
                     continue
-                parsed = parse_card(cards[oid])
+                card_text, detail_text, page_props = _split_card(cards[oid])
+                parsed = parse_card(card_text)
+                extras = parse_extras(store, card_text, detail_text, page_props, stage=parsed["stage"], order_id=oid)
                 previous = data.get(oid, {})
                 history = previous.get("history", [])
                 if parsed["stage"] != previous.get("stage"):
@@ -342,9 +576,13 @@ def refresh(read_cards: Callable[[str, int], Dict[str, str]] = _default_cards,
                         logger.exception("Could not mark %s cancelled", oid)
                 data[oid] = {"store": store, "account": account, "stage": parsed["stage"],
                              "detail": parsed["detail"], "checked_at": now, "history": history[-50:]}
-                refund = re.search(r"refund[^\n|]{0,70}", cards[oid] or "", re.I)
+                # v1.0.7: courier number / delivery OTP / delivered date: a known value is kept unless a new one is read
+                for key in TRACKING_FIELDS:
+                    if extras.get(key) or previous.get(key):
+                        data[oid][key] = extras.get(key) or previous[key]
+                refund = re.search(r"refund[^\n|]{0,70}", card_text, re.I)
                 if refund:
-                    data[oid]["refund"] = " ".join(refund.group(0).split())[:90]
+                    data[oid]["refund"] = mask_otp(" ".join(refund.group(0).split())[:90])
                 if previous.get("refund_watch"):
                     data[oid]["refund_watch"] = previous["refund_watch"]
                 elif parsed["stage"] == "Cancelled" and str(row.get("payment_method") or "").lower() in ("cards", "card", "upi", "netbanking"):

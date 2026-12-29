@@ -1,0 +1,18 @@
+# Flipkart order detail of a DELIVERED COD order, typed by eye from the 16 Dec 2026 screenshot
+# analysis/invoices_2026-12-16/flipkart_p5_OD438911644714431100_order.png (no text dump was saved); ids/phone/name faked
+Order can be tracked by 9000000002.
+Tracking can be done via Order Details Section.
+Manage who can access
+Ai+ Pulse 2 (Blue, 64 GB)
+Blue
+Seller: Truenet Commerce
+₹9,077 5 offers
+Order Confirmed, Oct 17
+Delivered, Oct 20
+See All Updates
+Return policy ended on Oct 26
+Chat with us
+Delivery details
+Delivered to TESTNAME at other
+Price details
+Paid ₹9,077 by Cash On Delivery
