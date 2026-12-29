@@ -463,6 +463,21 @@ class SamsungAdapterOnSavedPages(unittest.TestCase):
         self.assertEqual((r.data["cart_count"], self.js("return window.__added")), (1, 1))
         self.assertEqual(self.js("return window.__forbidden"), [])
 
+    def test_renamed_continue_button_adds_like_buy_now(self):
+        # 29 Dec 2026 live (Galaxy A17 buy page): the same a.add-to-cart-btn now reads 'Continue'
+        self.a.open_product(self.url("product_s25_buy_continue.html"))
+        r = self.a.add_to_cart()
+        self.assertEqual(r.state, OK, r)
+        self.assertEqual((r.data["cart_count"], self.js("return window.__added")), (1, 1))
+        self.assertEqual(self.js("return window.__forbidden"), [])
+
+    def test_other_button_wording_still_stops(self):
+        self.a.open_product(self.url("product_s25_buy_prebook.html"))
+        r = self.a.add_to_cart()
+        self.assertEqual(r.state, PAGE_CHANGED, r)
+        self.assertIn("Pre-book", r.detail)
+        self.assertFalse(self.js("return window.__added"))
+
     # --- cart ----------------------------------------------------------------------------------------------------
     def test_cart_line_and_units_are_read(self):
         r = self.a.open_cart()

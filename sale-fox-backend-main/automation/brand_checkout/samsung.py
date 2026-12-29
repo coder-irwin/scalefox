@@ -559,7 +559,10 @@ class SamsungAdapter(BrandAdapter):
         text = cta.get("text", "")
         if re.search(r"stock alert|notify|out of stock", text, re.I):
             return self.result(step, STORE_REFUSED, "This variant is out of stock on Samsung.com.", store_words=text)
-        if not re.search(r"^(buy now|add to cart|buy)$", text.strip(), re.I):
+        # 29 Dec 2026 (live, Galaxy A17 buy page): Samsung renamed the same button (a.add-to-cart-btn /
+        # a.price-bar-cart-btn, the only elements read as `cta`) to 'Continue'; it adds the phone once Exchange is
+        # answered ('No, thanks', done above). Any other wording still stops the run.
+        if not re.search(r"^(buy now|add to cart|buy|continue)$", text.strip(), re.I):
             return self.result(step, PAGE_CHANGED, f"Unexpected buy button text {text!r}.")
         before = self._cart_count() or 0
         self._model_code = cta.get("model_code") or self._model_code
