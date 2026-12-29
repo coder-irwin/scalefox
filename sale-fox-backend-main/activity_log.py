@@ -85,7 +85,9 @@ _UPI_PIN_RE = re.compile(r"(?i)\b(upi\s*pin|m-?pin|atm\s*pin|card\s*pin|transact
                          r"([^\d\n]{0,15}?)(?<!\d)(\d{4,6})(?!\d)")
 _OTP_KW = (r"otp|one[\s-]?time[\s-]?(?:password|passcode|code|pin)|verification\s+code|security\s+code|"
            r"auth(?:entication)?\s+code|login\s+code|passcode|code|pin")
-_OTP_FWD_RE = re.compile(r"(?i)\b(" + _OTP_KW + r")\b([^\d\n]{0,25}?)(?<![\d₹*•])(\d{4,8})(?!\d|[,.]\d)")
+# 29 Dec 2026 (delivery OTP from store pages): the code may sit on the NEXT line ("Delivery OTP\n135790"): the gap
+# may hold one line break (never two)
+_OTP_FWD_RE = re.compile(r"(?i)\b(" + _OTP_KW + r")\b([^\d\n]{0,25}?(?:\n[^\d\n]{0,10}?)?)(?<![\d₹*•])(\d{4,8})(?!\d|[,.]\d)")
 _OTP_REV_RE = re.compile(r"(?i)(?<![\d₹])(?<!\d[,.])(\d{4,8})(\s+(?:is|as)\s+(?:your|the)\s+(?:[a-z]+\s+){0,3}?(?:" + _OTP_KW + r"))\b")
 _NOT_OTP_BEFORE = re.compile(r"(?i)\b(pin|postal|zip|status|error|http|response|exit|return|area|country|product|item|"
                              r"hsn|sac|ifsc|swift|coupon|promo|offer|sku|model|order|bank|qr)\s*$")
