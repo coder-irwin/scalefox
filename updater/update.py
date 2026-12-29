@@ -50,6 +50,7 @@ import os
 import platform
 import plistlib
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -127,6 +128,10 @@ APP_DIR_CANDIDATES = ("", "backend", "sale-fox-backend-main")
 # the same number (`--continue-update` protocol below). Bump it only together with an incompatible protocol change.
 HANDOVER_API = 1
 HANDOVER_ENV = "SCALEFOX_UPDATE_HANDOVER"  # "0": never hand over (escape hatch; the installed updater does it all)
+# 29 Dec 2026 (GitHub Windows run, client laptop recreated): the installed updater writes a one-time token next to its
+# pid in update.lock.info and gives it to the new updater in this variable; with it the new updater knows the lock is
+# held by the updater that started it even when its parent process is not that updater (Windows venv launcher)
+HANDOVER_TOKEN_ENV = "SCALEFOX_HANDOVER_TOKEN"
 # Files the installer copies into the install root (installer/README.md step 7), refreshed by an update in the switch
 # window: (name in the install root, path in the release). update.py itself is replaced only after a successful update.
 SUPPORT_FILES = (("launcher.py", "installer/launcher.py"), ("install.py", "installer/install.py"))
@@ -1215,16 +1220,43 @@ def _pid_runs_updater(pid: int) -> bool:
     return bool(pid) and pid != os.getpid() and _pid_alive(pid) and "update.py" in _pid_cmdline(pid).lower()
 
 
-def _parent_alive(pid: Optional[int]) -> bool:
-    """Stage 2: is `pid` (the installed updater that holds update.lock) still our parent and running?"""
+def write_handover_token(info_path: Path) -> str:
+    """Stage 1: a one-time token in update.lock.info (next to the lock owner's pid) for the new updater."""
+    token = secrets.token_hex(16)
+    info = _read_json(Path(info_path), {}) or {}
+    if not isinstance(info, dict):
+        info = {}
+    info.setdefault("pid", os.getpid())
+    info["handover_token"] = token
+    _atomic_write(Path(info_path), json.dumps(info))
+    return token
+
+
+def _parent_alive(pid: Optional[int], info_path: Optional[os.PathLike] = None) -> bool:
+    """Stage 2: is `pid` (the installed updater that holds update.lock) still running and the one that started us?
+    Either it is our parent process, or (29 Dec 2026: on Windows a venv's Scripts\\python.exe is a launcher that runs
+    the real python.exe as ITS child, so our parent is that launcher) update.lock.info names `pid` with the token we
+    were given in SCALEFOX_HANDOVER_TOKEN. A dead process is never the owner."""
     if not pid:
         return False
     try:
-        if os.getppid() != int(pid):
-            return False
-    except (OSError, ValueError):
+        pid = int(pid)
+    except (TypeError, ValueError):
         return False
-    return os.name != "nt" or _pid_alive(int(pid))  # Windows keeps reporting a dead parent's pid
+    try:
+        if os.getppid() == pid:
+            return os.name != "nt" or _pid_alive(pid)  # Windows keeps reporting a dead parent's pid
+    except OSError:
+        pass
+    token = os.environ.get(HANDOVER_TOKEN_ENV, "")
+    if not token or info_path is None:
+        return False
+    info = _read_json(Path(info_path), {}) or {}
+    if not isinstance(info, dict) or str(info.get("pid")) != str(pid):
+        return False
+    if not secrets.compare_digest(str(info.get("handover_token") or ""), token):
+        return False
+    return _pid_alive(pid)
 
 
 def _run_handover(cmd: List[str], env: Dict[str, str], cwd: str) -> subprocess.CompletedProcess:
@@ -2757,6 +2789,10 @@ class Updater:
         env = _clean_env({"SCALEFOX_HOME": str(lay.home), "SCALEFOX_DATA_DIR": str(lay.data),
                           "SCALEFOX_PORT": str(lay.port), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                           "PYTHONDONTWRITEBYTECODE": "1"})
+        try:  # the new updater may not be our direct child on Windows (venv launcher): it proves the lock is ours
+            env[HANDOVER_TOKEN_ENV] = write_handover_token(FileLock(lay.lock_file).info_path)
+        except OSError as exc:
+            self.log(f"could not write the hand-over token ({exc}); the new updater relies on its parent pid", "WARN")
         self._ctx["phase"] = "handover"
         self._progress("install", 45, f"handing over to the updater of {target}")
         try:
@@ -2770,6 +2806,13 @@ class Updater:
         with contextlib.suppress(OSError):
             hfile.unlink()
         child = _parse_json_result(stdout)
+        if child and child.get("refused") and child.get("step") == "lock" and not child.get("changed"):
+            # 29 Dec 2026: the new updater did not recognise update.lock as ours (it holds nothing, changed nothing):
+            # this updater installs the release itself instead of failing the update
+            self.log(f"the updater of {target} did not recognise this updater's lock ({child.get('reason')}); "
+                     f"this updater installs {target} itself", "WARN")
+            self._ctx["phase"] = "fetch"
+            return None
         if child and child.get("action") == "update" and "ok" in child:
             self.log(f"the updater of {target} did the update (exit {rc})")
             child.setdefault("backup", str(backup))
@@ -2820,7 +2863,7 @@ class Updater:
                                                                "accepted_at": now}))
         self.log(f"the updater of {tag} takes over the update {current or 'nothing'} -> {tag} (from pid {lock_owner})")
         self._lock_owner = lock_owner
-        held = _parent_alive(lock_owner)
+        held = _parent_alive(lock_owner, FileLock(self.layout.lock_file).info_path)
         return self._locked_run(lambda: self._continue_locked(tag, current, previous, backup, result), result,
                                 "Update", lock_held=held)
 
@@ -2838,7 +2881,8 @@ class Updater:
     def _check_parent_lock(self) -> None:
         """Stage 2, just before stopping the app: the installed updater that holds update.lock must still be there;
         if it is gone, take the lock ourselves (never switch while another update may run)."""
-        if self._lock_owner is None or self._own_lock is not None or _parent_alive(self._lock_owner):
+        if self._lock_owner is None or self._own_lock is not None or \
+                _parent_alive(self._lock_owner, FileLock(self.layout.lock_file).info_path):
             return
         self.log(f"the updater that started this one (pid {self._lock_owner}) is gone; taking update.lock", "WARN")
         self._own_lock = FileLock(self.layout.lock_file).acquire(wait=0.0)

@@ -177,7 +177,7 @@ class TwoStageCase(UpdaterTestCase):
             spec = importlib.util.spec_from_file_location(f"stage2_{len(seen)}", str(script))
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            mod._parent_alive = lambda pid: True  # same process: the parent's update.lock counts as held
+            mod._parent_alive = lambda pid, info_path=None: True  # same process: the parent's update.lock counts as held
             lay = mod.Layout(self.home, self.data, self.port, windows=self.windows)
             child = mod.Updater(layout=lay, source=FolderSource(self.folders), installer=self.installer,
                                 restarter=self.launcher, live_health_timeout=8, selftest_health_timeout=15,
@@ -319,6 +319,29 @@ class HandoverTests(TwoStageCase):
         self.assertEqual(len(self.launcher.events), events)  # the live app was never stopped
         self.assertEqual(self.live_version(), (200, "v3.0.0"))
         self.assertFalse(self.layout.release_dir("v3.1.0").exists())
+
+    def test_new_updater_refusing_our_own_lock_falls_back_to_the_installed_updater(self):
+        """29 Dec 2026 (GitHub Windows run, client laptop recreated): the new updater said 'another update is already
+        running (pid <the installed updater>)' and the update failed. A lock refusal that changed nothing now makes
+        the installed updater install the release itself."""
+        self.add("v2.0.0")
+        self.add("v2.1.0", updater_text=real_updater("v2.1.0"))
+        self.assertTrue(self.up(handover=False).apply(target_tag="v2.0.0")["ok"])
+        seen = []
+
+        def refusing(cmd, env, cwd):
+            seen.append(env.get(update.HANDOVER_TOKEN_ENV))
+            args = cmd[2:]
+            Path(args[args.index("--handover-file") + 1]).write_text(json.dumps({"api": 1, "tag": "v2.1.0"}))
+            res = {"ok": False, "action": "update", "refused": True, "changed": False, "step": "lock",
+                   "reason": f"another update or rollback is already running (pid {os.getpid()})"}
+            return subprocess.CompletedProcess(cmd, 2, json.dumps(res), "")
+        res = self.up(handover_runner=refusing).apply(target_tag="v2.1.0")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(self.layout.current_tag(), "v2.1.0")
+        self.assertNotEqual(res.get("updater"), "new")
+        self.assertTrue(seen and seen[0] and len(seen[0]) >= 32)  # the token was given to the new updater
+        self.assertIn("did not recognise this updater's lock", self.log_text())
 
     def test_handover_can_be_switched_off(self):
         self.add("v3.0.0")
