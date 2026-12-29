@@ -1,6 +1,50 @@
 # Changelog
 
 ## Unreleased
+Fixes from the client's Windows laptop (28-29 Dec) and the live store test (29 Dec), the Update button made able to
+deliver every fix, and the release checks made to test the client's real Windows path:
+- Update button, user names with a space (for example C:\Users\First Last): the update's safety check (self-test)
+  failed with "None != '127.0.0.1:15777'" and refused the update v1.0.3 -> v1.0.6 (nothing was changed). It was the
+  test's own command line, not the app. Fixed; the release checks now run the self-test from a folder with a space.
+- Update button: the new version's own updater now installs it, so later fixes to the updater, the launcher and the
+  start-at-login task arrive through the Update button too (the installed updater takes over if the new one cannot
+  start). Every update ends with a clear result, also after an unexpected error (antivirus locking a file, disk
+  full); if the switch had already happened it is rolled back. An update stopped half way (crash, power cut) is
+  finished or undone by itself at the next start or the next Update press; data is restored from the update's backup
+  when needed. Slow computers: after the switch the updater waits up to 4 minutes while the new version is still
+  starting, instead of rolling back after 90 s. Downloads are checked against the release's published checksums
+  (SHA256SUMS); a damaged or changed download is refused with nothing changed.
+- When an update's safety check fails, the dashboard says plainly that the update was not installed, the running
+  version is unchanged, and how to repair (Scalefox-Setup.bat) and send logs; the technical detail stays folded and in
+  update.log. A slow update is no longer reported as "did not start".
+- Windows setup: `Scalefox-Setup.bat v1.0.6` (or `SCALEFOX_VERSION=v1.0.6`) installs that published version instead of
+  the newest. The download is checked against the release's SHA256SUMS before anything is installed. Each release now
+  also has `Scalefox-vX.Y.Z.zip`, `.tar.gz` and `SHA256SUMS`.
+- Order tracking and other store windows (client's laptop): when Chrome reopened its earlier tabs, the tab the app was
+  using could be closed and every step failed ("no such window: target window already closed"; window size
+  "'NoneType' object has no attribute 'get'"). The app now continues in an open tab.
+- Send logs to developer: the zip now has environment.json (Windows edition and build, Smart App Control, recent
+  CodeIntegrity blocks, Defender, the Scalefox start-at-login task and its last result, install folders and whether
+  launcher.py / update.py match the release, free disk, Chrome, port; macOS / Linux: OS and start-at-login state) and
+  the installer logs. It also hides the computer name, the account's full name, address labels and "Deliver to" page
+  text; order numbers keep only the store prefix and last 4 digits; card last-4 digits are removed. Every app.log line
+  now starts with a date and time.
+- A damaged or half-written saved search file (seen with Samsung on the client's laptop) no longer breaks the store's
+  status / results pages: it is ignored (a .bad copy is kept); the Samsung search saves its file in one step.
+- Export my data / import: saved cards were left out of the data file, and re-importing a saved card added a
+  duplicate, because the cards file is now encrypted. Both read it through the card vault now.
+- Amazon: waits for "Loading your ... information" / "Setting your payment method..." before reading the payment
+  options, the address list and the final button, and confirms "Use this payment method" once the section settles.
+- Croma: the "Applied Offers" pop-up that can appear ~35 s after the payment page opens is closed whenever it shows
+  (it hid the payment options: "Juspay did not load").
+- Samsung: the add-to-cart button now called "Continue" is accepted.
+- JioMart: a cart that holds only an out-of-stock item counts as loaded; JioMart's "Remove N unavailable item(s)" box
+  after Proceed to pay is pressed once (its own Remove, owner OK) and the order goes on, else the app stops with
+  JioMart's words.
+- Release checks (GitHub): before publishing, each release is installed on Windows with the real Scalefox-Setup.bat
+  and INSTALL_WINDOWS.bat as a user named "First Last", and updated from every earlier published version with that
+  version's own updater, start-at-login task on. Releases are made only from main and need their changelog section;
+  the duplicate test run on release commits is gone; an intermittently failing test is fixed.
 - Price alerts:
   - Each price drop is e-mailed once, with the product name, the previous price, the current price and how much you
     save (₹ and %).
