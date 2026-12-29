@@ -625,6 +625,230 @@ class UpdateFromLeg:
         return 0
 
 
+# ------------------------------------------------------------------ client-repro leg (manual runs only, report only)
+CLIENT_OLD = "v1.0.3"                  # what the client runs (29 Dec 2026 logs)
+CLIENT_ERROR = "127.0.0.1:15777"        # their self-test failure: "None != '127.0.0.1:15777'"
+NEXT_MARKER = "# client-repro: launcher of the next version (proves the Update button refreshes launcher.py)"
+
+
+def set_user_env(name: str, value: str) -> None:
+    """HKCU\\Environment (setx): what a process started by the logon task gets, as on the client's laptop."""
+    proc = run(["setx", name, value], timeout=60)
+    if proc.returncode:
+        raise Fail(f"setx {name} failed: {(proc.stdout or '')[-300:]}")
+
+
+def stop_install_processes(home: Path) -> list:
+    """Stop every process of THIS install (launcher + app; never other programs): the task is started again next."""
+    ps = ("$h = $env:SF_HOME.ToLower(); Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
+          "$_.CommandLine.ToLower().Contains($h) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force "
+          "-ErrorAction SilentlyContinue; $_.ProcessId }")
+    out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+              env={**os.environ, "SF_HOME": str(home)}, timeout=120).stdout or ""
+    return [x for x in out.split() if x.isdigit()]
+
+
+class ClientReproLeg(UpdateFromLeg):
+    """The client's laptop, step by step, as user 'First Last' (their user name has a space), pressing the REAL
+    dashboard Update button (POST /api/update/apply on the app the logon task started):
+      R1  v1.0.3 installed with its own installer; the account's TEMP is under C:\\Users\\First Last (setx) and the
+          task is restarted so the app runs with it, exactly as on the client's laptop
+      R2  Update -> the REAL published release on github.com (v1.0.6 today): expected to FAIL at the self-test with
+          the client's error, running version unchanged (proves this run recreates their laptop)
+      R3  Update -> this candidate (fake GitHub with its SHA256SUMS assets): must succeed, data kept, task ok
+      R4  Update again from the candidate -> a test 'next version' (VERSION bumped, launcher.py marker): the NEW
+          two-stage updater hands over, refreshes launcher.py and the task (what v1.0.7 must make work by button)
+    Smart App Control cannot be turned on on a GitHub runner (the client has it on): the installer / updater SAC
+    fallbacks are covered by unit tests only."""
+
+    def __init__(self, repo: Path, tag: str, assets: Path, work: Path, port: int, profile: Path | None = None):
+        super().__init__(repo, tag, CLIENT_OLD, assets, work, port, profile)
+
+    def token(self) -> str:
+        return (self.profile.data / "api_token").read_text(encoding="utf-8").strip()
+
+    def api(self, method: str, path: str, body=None, timeout: float = 60.0) -> tuple[int, dict]:
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, method=method,
+                                     headers={"X-SaleFox-Token": self.token(), "Content-Type": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return r.status, json.loads(r.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8") or "{}")
+            except ValueError:
+                return e.code, {}
+
+    def restart_task(self, version: str) -> str:
+        stopped = stop_install_processes(self.profile.home)
+        time.sleep(3)
+        proc = run(["schtasks", "/Run", "/TN", TASK], timeout=60)
+        if proc.returncode:
+            raise Fail(f"schtasks /Run {TASK} failed: {(proc.stdout or '')[-300:]}")
+        wait_health(self.port, version)
+        return f"task restarted ({len(stopped)} process(es) of this install stopped first)"
+
+    def press_update(self, what: str, timeout: int = 2400) -> dict:
+        """The dashboard's Update button: status (refresh) then POST /api/update/apply; waits for update_status.json."""
+        code, st = self.api("GET", "/api/update/status?refresh=1")
+        if code != 200:
+            raise Fail(f"{what}: GET /api/update/status -> {code} {st}")
+        log(f"{what}: status says current {st.get('current')}, latest {st.get('latest')}, "
+            f"update_available {st.get('update_available')}, check_error {st.get('check_error')!r}")
+        status_file = self.profile.home / "update_status.json"
+        before = status_file.stat().st_mtime_ns if status_file.exists() else 0
+        code, body = self.api("POST", "/api/update/apply", {})
+        if code != 202:
+            raise Fail(f"{what}: POST /api/update/apply -> {code}: {body}")
+        end, last, seen = time.time() + timeout, {}, ""
+        while time.time() < end:
+            try:
+                if status_file.exists() and status_file.stat().st_mtime_ns != before:
+                    last = json.loads(status_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+            now = f"{last.get('state')} {last.get('step')} {last.get('message')}"
+            if last and now != seen:
+                log(f"{what}: {now[:300]}")
+                seen = now
+            if last.get("state") in ("ok", "failed", "refused"):
+                self.logs.mkdir(parents=True, exist_ok=True)
+                (self.logs / f"{what.split()[0]}-update_status.json").write_text(json.dumps(last, indent=1),
+                                                                                  encoding="utf-8")
+                return {"status": st, "final": last}
+            time.sleep(3)
+        raise Fail(f"{what}: the update did not finish in {timeout}s (last: {last})")
+
+    @step("R1 v1.0.3 as on the client's laptop: own installer, TEMP under 'First Last' for the logon task")
+    def r1_client_laptop(self) -> str:
+        self.profile.temp.mkdir(parents=True, exist_ok=True)
+        for name in ("TEMP", "TMP"):
+            set_user_env(name, str(self.profile.temp))
+        zdir = self.work / "download-old"   # its own empty folder: downloaded data, never run from where it lands
+        shutil.rmtree(zdir, ignore_errors=True)
+        zdir.mkdir(parents=True)
+        zip_path = zdir / f"{self.old}.zip"
+        download(f"https://github.com/{REPO_NAME}/archive/refs/tags/{self.old}.zip", zip_path)
+        src = safe_extract(zip_path, self.profile.downloads / f"scalefox-{self.old}")
+        proc = run(old_installer_command(src, self.old, self.port), env=self.profile.env(), cwd=src,
+                   log_to=self.logs / "r1-install-old.log")
+        if proc.returncode:
+            raise Fail(f"the {self.old} installer exited {proc.returncode} (see r1-install-old.log)")
+        wait_health(self.port, self.old)
+        if current(self.profile) != self.old:
+            raise Fail(f"current.txt is {current(self.profile)!r}, expected {self.old}")
+        restarted = self.restart_task(self.old)
+        problem = task_check(self.profile.home)
+        if problem:
+            raise Fail(f"after installing {self.old}: {problem}")
+        return f"{self.old} healthy under the scheduled task; {restarted}; account TEMP = {self.profile.temp}"
+
+    @step("R2 Update button -> the real published release (github.com): the client's failure reproduced?")
+    def r2_real_release(self) -> str:
+        out = self.press_update("r2 real-release")
+        final, st = out["final"], out["status"]
+        latest = st.get("latest")
+        text = json.dumps(final)
+        if final.get("state") == "ok" and (final.get("result") or {}).get("changed"):
+            raise Fail(f"NOT reproduced: the update to {latest} succeeded here (client: self-test failure). "
+                       f"{final.get('message')}")
+        if CLIENT_ERROR not in text:
+            raise Fail(f"ended {final.get('state')} but NOT with the client's error ({CLIENT_ERROR}): "
+                       f"{final.get('message')}")
+        wait_health(self.port, CLIENT_OLD)
+        if current(self.profile) != CLIENT_OLD:
+            raise Fail(f"current.txt is {current(self.profile)!r} after the refused update, expected {CLIENT_OLD}")
+        return (f"REPRODUCED: Update {CLIENT_OLD} -> {latest} failed at the self-test with the client's error "
+                f"({CLIENT_ERROR}); {CLIENT_OLD} still running, unchanged")
+
+    @step("R3 Update button -> this candidate (SHA256SUMS assets): must succeed, data kept, task ok")
+    def r3_candidate(self) -> str:
+        before = seed(self.profile)
+        self.gh.publish_assets(self.tag, self.assets)
+        for name, value in (("SCALEFOX_GITHUB_API", self.gh.base), ("SCALEFOX_GITHUB_REPO", REPO_NAME)):
+            set_user_env(name, value)
+        self.restart_task(CLIENT_OLD)
+        out = self.press_update("r3 candidate")
+        final = out["final"]
+        if out["status"].get("latest") != self.tag:
+            raise Fail(f"the button saw latest {out['status'].get('latest')!r}, expected {self.tag}")
+        if final.get("state") != "ok" or not (final.get("result") or {}).get("changed"):
+            raise Fail(f"Update {CLIENT_OLD} -> {self.tag} ended {final.get('state')}: {final.get('message')}")
+        wait_health(self.port, self.tag)
+        if current(self.profile) != self.tag:
+            raise Fail(f"current.txt is {current(self.profile)!r}, expected {self.tag}")
+        if digest(self.profile) != before:
+            raise Fail("data changed by the update")
+        problem = task_check(self.profile.home)
+        if problem:
+            raise Fail(f"after the update: {problem}")
+        return f"Update button {CLIENT_OLD} -> {self.tag}: ok, healthy, data intact, task ok"
+
+    def build_next(self) -> tuple[str, Path]:
+        """A test 'next version' of the candidate: VERSION +1 patch, a marker line in installer/launcher.py."""
+        major, minor, patch = tag_tuple(self.tag)
+        nxt = f"v{major}.{minor}.{patch + 1}"
+        clone = self.work / "next-clone"
+        shutil.rmtree(clone, ignore_errors=True)
+        if run(["git", "clone", "--quiet", "--no-hardlinks", str(self.repo), str(clone)], timeout=600).returncode:
+            raise Fail("git clone of the candidate failed")
+        (clone / "VERSION").write_text(nxt.lstrip("v") + "\n", encoding="utf-8")
+        launcher = clone / "installer" / "launcher.py"
+        launcher.write_text(launcher.read_text(encoding="utf-8") + "\n" + NEXT_MARKER + "\n", encoding="utf-8")
+        commit = ["git", "-c", "user.name=ci", "-c", "user.email=ci@localhost", "commit", "--quiet", "-am",
+                  f"test next version {nxt}"]
+        if run(commit, cwd=clone, timeout=120).returncode:
+            raise Fail("could not commit the test next version")
+        from release_assets import build
+        out = self.work / f"assets-{nxt}"
+        build(clone, "HEAD", nxt, out)
+        return nxt, out
+
+    @step("R4 Update button again -> a test next version: the NEW updater hands over, refreshes launcher.py + task")
+    def r4_next(self) -> str:
+        before = seed(self.profile)
+        nxt, assets = self.build_next()
+        self.gh.publish_assets(nxt, assets)
+        n = len(self.gh.requests)
+        out = self.press_update("r4 next-version")
+        final = out["final"]
+        if final.get("state") != "ok" or not (final.get("result") or {}).get("changed"):
+            raise Fail(f"Update {self.tag} -> {nxt} ended {final.get('state')}: {final.get('message')}")
+        wait_health(self.port, nxt)
+        launcher = (self.profile.home / "launcher.py").read_text(encoding="utf-8", errors="replace")
+        if NEXT_MARKER not in launcher:
+            raise Fail("launcher.py in the install root was NOT refreshed by the Update button")
+        log_text = ""
+        for f in (self.profile.data / "logs" / "update.log", self.profile.home / "logs" / "update.log"):
+            if f.is_file():
+                log_text += f.read_text(encoding="utf-8", errors="replace")
+        if "handing over" not in log_text:
+            raise Fail("update.log shows no hand-over to the new version's updater")
+        if not any(p.endswith(f"Scalefox-{nxt}.tar.gz") for p in self.gh.asked(n)):
+            raise Fail(f"the new updater did not download the checksummed .tar.gz asset: {self.gh.asked(n)}")
+        if digest(self.profile) != before:
+            raise Fail("data changed by the update")
+        problem = task_check(self.profile.home)
+        if problem:
+            raise Fail(f"after the update: {problem}")
+        return (f"Update button {self.tag} -> {nxt}: hand-over to {nxt}'s updater, launcher.py refreshed, "
+                f"SHA256SUMS asset used, healthy, data intact, task ok")
+
+    def run_all(self) -> int:
+        self.profile.make()
+        code = 0
+        for fn in (self.r1_client_laptop, self.r2_real_release, self.r3_candidate, self.r4_next):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - recorded by @step; R2 not reproducing does not stop R3 / R4
+                code = 1
+                if fn in (self.r1_client_laptop, self.r3_candidate):
+                    break
+        return code
+
+
 # ------------------------------------------------------------------ main
 def published_older(tags: list[str], tag: str, limit: int = 6) -> list[str]:
     """The update-from versions: published releases older than `tag`, newest first, at most `limit`."""
@@ -676,7 +900,7 @@ def cleanup(profile: Profile, work: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("leg", choices=["setup", "update-from", "legs"])
+    ap.add_argument("leg", choices=["setup", "update-from", "client-repro", "legs"])
     ap.add_argument("--repo", default=".")
     ap.add_argument("--tag", required=True)
     ap.add_argument("--from-tag", help="update-from: the published release to start from")
@@ -717,7 +941,10 @@ def main() -> int:
     if profile and (profile.exists() and any(profile.iterdir())):
         print(f"--profile {profile} exists and is not empty: refusing to use a real user folder")
         return 2
-    if a.leg == "setup":
+    if a.leg == "client-repro":
+        leg = ClientReproLeg(repo, a.tag, assets, work, a.port, profile)
+        title = f"The client's laptop recreated: {CLIENT_OLD} as user '{USER_NAME}', dashboard Update button"
+    elif a.leg == "setup":
         leg = SetupLeg(repo, a.tag, assets, work, a.port, profile)
         title = f"Windows client path: Scalefox-Setup.bat + ZIP install of {a.tag} (user '{USER_NAME}')"
     else:

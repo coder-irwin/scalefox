@@ -211,7 +211,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         start = self.TEXT.index(f"\n  {name}:\n")
         rest = self.TEXT[start + 1:]
         nxt = [i for i in (rest.find(f"\n  {n}:\n") for n in ("verify-tag", "ci", "ci-macos", "install-gate",
-                                                              "install-gate-macos", "windows-e2e", "publish")) if i > 0]
+                                                              "install-gate-macos", "windows-e2e", "windows-client-repro",
+                                                              "publish")) if i > 0]
         return rest[:min(nxt)] if nxt else rest
 
     def test_publish_needs_are_unchanged(self):
@@ -256,6 +257,27 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 m = re.search(r"uses: ([\w.-]+/[\w.-]+)@(\S+)", line)
                 if m:
                     self.assertRegex(m.group(2), r"^[0-9a-f]{40}$", f"{wf}: {line.strip()}")
+
+
+class ClientReproJobTests(ReleaseWorkflowTests):
+    """29 Dec 2026: the client's laptop recreated on a manual run only; it never gates or triggers a publish (its
+    'real release' step expects the client's v1.0.6 self-test failure, which stops being true after v1.0.7)."""
+
+    def test_manual_only_and_never_in_publish_needs(self):
+        job = self.job("windows-client-repro")
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", job)
+        self.assertIn("windows_setup_e2e.py client-repro", job)
+        self.assertIn('--profile "C:/Users/First Last"', job)
+        self.assertNotIn("windows-client-repro", self.job("publish"))
+        self.assertIn("needs: [verify-tag, ci, install-gate, windows-e2e]", self.job("publish"))
+
+    def test_leg_knows_the_client_facts(self):
+        w = _support("windows_setup_e2e")
+        self.assertEqual((w.CLIENT_OLD, w.CLIENT_ERROR, w.USER_NAME), ("v1.0.3", "127.0.0.1:15777", "First Last"))
+        self.assertTrue(issubclass(w.ClientReproLeg, w.UpdateFromLeg))
+        out = subprocess.run([sys.executable, str(SUPPORT / "windows_setup_e2e.py"), "client-repro", "--tag",
+                              "v1.0.7"], capture_output=True, text=True)
+        self.assertNotIn("invalid choice", out.stderr)  # a real leg name (it then refuses outside Windows / CI)
 
 
 class WindowsClientGateHelperTests(unittest.TestCase):
