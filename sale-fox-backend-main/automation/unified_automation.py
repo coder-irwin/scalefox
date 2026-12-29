@@ -2288,6 +2288,29 @@ def _jiomart_unavailable_prompt(driver) -> str:
         return ""
 
 
+_JIOMART_REMOVE_UNAVAILABLE_JS = r"""
+const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+  return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none'; };
+const names = [...document.querySelectorAll('div.cart__outOfStockItem')].filter(vis)
+  .map(e => (((e.querySelector('.cart__outOfStockItemName') || e).innerText) || '').trim().slice(0, 80));
+for (const d of document.querySelectorAll('[role=dialog], [class*=modal i], [class*=popup i], [class*=sheet i], [class*=drawer i]')) {
+  if (!vis(d) || !/remove \d+ unavailable item/i.test(d.innerText || '')) continue;
+  const b = [...d.querySelectorAll('button, [role=button], a')].find(x => vis(x) && /^remove$/i.test((x.innerText || '').trim()));
+  if (b) { b.click(); return names; }
+}
+return null;
+"""
+
+
+def _jiomart_remove_unavailable(driver):
+    """Press 'Remove' in JioMart's own 'Remove N unavailable item' box. Returns the out-of-stock item names it listed
+    ([] when unnamed), or None when the box / its button was not found (nothing pressed)."""
+    try:
+        return driver.execute_script(_JIOMART_REMOVE_UNAVAILABLE_JS)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _jiomart_require_cart(driver, engine, cart_url: str, when: str) -> dict:
     """_jiomart_load_cart, but a cart that never draws stops the run: nothing about it may be claimed (14:04:42 the
     clean-up said 'verified empty' about a skeleton page whose header counted 2 items)."""
@@ -2656,11 +2679,25 @@ def continue_from_bulk_cart(driver, engine: AutomationEngine, brand_name: str) -
                         time.sleep(0.5)
                         if brand_name == "JioMart" and _w % 4 == 3:
                             blocked = _jiomart_unavailable_prompt(driver)
+                            if blocked and not getattr(engine, "_jm_unavailable_removed", False):
+                                # 29 Dec 2026 (owner OK): press JioMart's own 'Remove' for the item(s) it cannot sell
+                                # (the run already clears other cart lines before an order), then press again
+                                names = _jiomart_remove_unavailable(driver)
+                                if names is not None:
+                                    engine._jm_unavailable_removed = True
+                                    engine.log("JioMart asked to remove item(s) it cannot sell before payment ('"
+                                               + blocked[:80] + "'); pressed JioMart's 'Remove'"
+                                               + (": " + "; ".join(names[:3]) if names else "") + ".", "ACTION")
+                                    time.sleep(3)
+                                    try:  # one Remove per checkout: the flag is cleared for the next order
+                                        return continue_from_bulk_cart(driver, engine, brand_name)
+                                    finally:
+                                        engine._jm_unavailable_removed = False
                             if blocked:
                                 raise RuntimeError(
-                                    f"JioMart will not go on to payment: it says '{blocked}'. The cart holds item(s) "
-                                    "JioMart cannot sell now (out of stock). Remove them in the JioMart cart (or use "
-                                    "another profile) and start again. Nothing was removed and nothing was ordered.")
+                                    f"JioMart will not go on to payment: it says '{blocked}' (its own "
+                                    "'Remove' could not clear it). Remove the item(s) in the JioMart cart (or use another "
+                                    "profile) and start again. Nothing was ordered.")
                         if left_cart(driver):
                             engine.log(f"Advanced from the {brand_name} cart to checkout.", "SUCCESS")
                             time.sleep(1)

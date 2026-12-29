@@ -11,7 +11,9 @@ import unified_automation as ua  # noqa: E402
 
 BOX = """<html><body><div class="cart"><button>Proceed to pay</button></div>
 <div class="j-modal__container" role="dialog"><h3>Remove 1 unavailable item</h3>
-<p>Try alternatives or remove the unavailable items from cart to place the order.</p><button>Remove</button></div></body></html>"""
+<p>Try alternatives or remove the unavailable items from cart to place the order.</p>
+<button onclick="window.__removed=1;this.closest('[role=dialog]').remove()">Remove</button></div>
+<div class="cart__outOfStockItem"><div class="cart__outOfStockItemName">Apple iPhone 13 128 GB, Blue</div></div></body></html>"""
 NO_BOX = """<html><body><div class="cart"><button>Proceed to pay</button></div>
 <div class="j-modal__container" role="dialog"><h3>Apply coupon</h3></div></body></html>"""
 
@@ -41,6 +43,17 @@ class UnavailablePromptTests(unittest.TestCase):
     def test_other_dialogs_are_not_taken_for_it(self):
         self.load(NO_BOX)
         self.assertEqual(ua._jiomart_unavailable_prompt(self.d), "")
+
+    def test_remove_presses_jiomart_own_button_once(self):
+        self.load(BOX)
+        names = ua._jiomart_remove_unavailable(self.d)
+        self.assertEqual(names, ["Apple iPhone 13 128 GB, Blue"])
+        self.assertEqual(self.d.execute_script("return window.__removed"), 1)
+        self.assertEqual(ua._jiomart_unavailable_prompt(self.d), "")
+
+    def test_remove_presses_nothing_without_the_box(self):
+        self.load(NO_BOX)
+        self.assertIsNone(ua._jiomart_remove_unavailable(self.d))
 
     def test_broken_page_reads_as_nothing(self):
         drv = mock.MagicMock()
