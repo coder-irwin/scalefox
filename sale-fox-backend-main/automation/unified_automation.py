@@ -201,6 +201,44 @@ def _is_test_card(card: dict) -> bool:
     return bool(re.search(r"\b(synthetic|dummy|test (?:card|number|only))\b", str(card.get("label") or ""), re.I))
 
 
+def recover_lost_window(driver, log=None) -> bool:
+    """29 Dec 2026 (client's Windows logs, order tracking 28 Dec 20:22 / 21:22): Chrome starts with
+    --restore-last-session and the restored tabs can replace the tab chromedriver was steering; every command then
+    fails "no such window: target window already closed" while another tab of the window is open. Move to an open
+    tab (or open one). True when it had to move; False when the current tab is fine or nothing could be done."""
+    from selenium.common.exceptions import NoSuchWindowException, WebDriverException
+    try:
+        driver.current_window_handle  # noqa: B018
+        driver.execute_script("return 1")
+        return False
+    except NoSuchWindowException:
+        pass
+    except WebDriverException as exc:
+        if "no such window" not in str(exc).lower() and "web view not found" not in str(exc).lower():
+            return False
+    try:
+        handles = list(driver.window_handles or [])
+    except Exception:  # noqa: BLE001
+        handles = []
+    for handle in reversed(handles):
+        try:
+            driver.switch_to.window(handle)
+            driver.execute_script("return 1")
+            if log:
+                log("The tab the app was using had been closed (Chrome restored its earlier tabs); "
+                    "continuing in the open tab.", "INFO")
+            return True
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        driver.switch_to.new_window("tab")
+        if log:
+            log("The tab the app was using had been closed; opened a new tab in the same window.", "INFO")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class AutomationEngine:
     """Manages automation state, detached browser sessions, and live mirror."""
 
@@ -739,6 +777,12 @@ class AutomationEngine:
         and every profile failed 'no Buy Now button'. Any window smaller than 1200x700 is set to 1440x900."""
         try:
             rect = driver.get_window_rect()
+            if not isinstance(rect, dict):  # 29 Dec 2026: the client's chromedriver answered nothing (closed tab)
+                recover_lost_window(driver, log=self.log)
+                rect = driver.get_window_rect()
+            if not isinstance(rect, dict):
+                self.log("Chrome did not report the store window size; leaving the window as it is.", "INFO")
+                return
             if rect.get("width", 0) < 1200 or rect.get("height", 0) < 700:
                 try:
                     driver.execute_cdp_cmd("Browser.setWindowBounds", {
@@ -790,6 +834,7 @@ class AutomationEngine:
         if self.driver_is_alive() and self.driver_account == account:
             self.log("Using the Chrome window already open for this profile.", "INFO")
             self.close_stale_tabs(self.driver)
+            recover_lost_window(self.driver, log=self.log)
             self.ensure_usable_window(self.driver)
             review_guard.install(self.driver)
             if url_to_open:
@@ -913,6 +958,7 @@ class AutomationEngine:
         if not applied.get("command_timeout"):
             self.log("Could not set the Chrome command timeout (selenium internals changed); a hung command may block "
                      "for up to 120 s.", "WARNING")
+        recover_lost_window(driver, log=self.log)  # 29 Dec 2026: restored tabs may have closed the steered one
         self.ensure_usable_window(driver)
         review_guard.install(driver)
         self.driver = driver
