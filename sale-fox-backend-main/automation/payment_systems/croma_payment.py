@@ -115,6 +115,10 @@ const b = el.closest('button, [role=button], input[type=submit]') || el;
 return !b.disabled && b.getAttribute('aria-disabled') !== 'true';
 """
 # The offers pop-up's close control when its class name changes ('paymentOffer-closeButton-hotfix' is a hotfix class).
+# 29 Dec 2026 (live): seconds to wait for Croma's Juspay payment frame (its page can stay blank ~30 s, then an offers
+# pop-up covers it); the pop-up is closed whenever it shows during this wait.
+CROMA_JUSPAY_WAIT = 75.0
+
 _OFFERS_CLOSE_JS = r"""
 const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
   return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none'; };
@@ -239,19 +243,25 @@ class CromaPaymentSystem(BasePaymentSystem):
         return False
 
     def _open_juspay(self, driver, engine):
-        """Close the offers pop-up, wait for the Juspay payment frame and switch into it."""
-        for _ in range(10):
-            if self._juspay_frame(driver):
-                break
-            if self._close_offers(driver):
-                engine.log("Closed Croma's 'Additional Offers' pop-up.", "INFO")
-                time.sleep(1.5)
-                break
-            time.sleep(1)
+        """Close the offers pop-up, wait for the Juspay payment frame and switch into it.
+
+        29 Dec 2026 (live, profile 4): Croma's payment page stayed blank ~30 s, THEN drew the 'Applied Offers' pop-up
+        (button.paymentOffer-closeButton-hotfix) over the Juspay frame. The old code looked for the pop-up only in the
+        first 10 s, so the frame wait ran out behind it. Now the pop-up is closed whenever it shows during the wait,
+        and the wait (real time) is longer."""
         frame = None
-        for _ in range(30):
+        closed = 0
+        deadline = time.monotonic() + CROMA_JUSPAY_WAIT
+        while True:
             frame = self._juspay_frame(driver)
             if frame:
+                break
+            if closed < 5 and self._close_offers(driver):
+                closed += 1
+                engine.log("Closed Croma's 'Additional Offers' pop-up.", "INFO")
+                time.sleep(1.5)
+                continue
+            if time.monotonic() >= deadline:
                 break
             time.sleep(1)
         if not frame:

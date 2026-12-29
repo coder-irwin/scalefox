@@ -2025,7 +2025,10 @@ const skeleton = marked.some(e => /(^|\s|__)(sk|skeleton|shimmer)(\s|$|-|_)/i.te
 const loader = marked.some(e => /loader|spinner|loading/i.test(cls(e)) && vis(e)) || /(^|\n)\s*loading\s*\.{0,3}\s*(\n|$)/i.test(text);
 const badgeEl = [...document.querySelectorAll('[class*=cartBadge], [class*=cart-badge], a[href$="/cart/bag"] span')]
   .find(e => vis(e) && /^\d+$/.test((e.innerText || '').trim()));
-return {items, empty: /your cart is empty/i.test(text), skeleton, loader,
+// 29 Dec 2026 (live, profile 3): JioMart draws out-of-stock lines in their own block, not as item cards
+const outOfStock = [...document.querySelectorAll('div.cart__outOfStockItem')].filter(vis)
+  .map(e => (((e.querySelector('.cart__outOfStockItemName') || e).innerText) || '').trim().slice(0, 80));
+return {items, outOfStock, empty: /your cart is empty/i.test(text), skeleton, loader,
         badge: badgeEl ? parseInt(badgeEl.innerText.trim(), 10) : null, textLength: text.trim().length,
         headerCart: [...document.querySelectorAll('a[href$="/cart/bag"], a[href$="/cart"]')].some(vis)};
 """
@@ -2081,6 +2084,16 @@ def _jiomart_wait_cart(driver, engine, seconds: float) -> dict:
             return state
         if state.get("empty"):
             state["status"] = "empty"
+            return state
+        if state.get("outOfStock"):
+            # 29 Dec 2026 (live, profile 3): the cart drew ONLY an '1 item is out of stock' block (To pay Rs 0). The old
+            # check waited for item cards, reloaded for 90+ s and called the store down. Out-of-stock lines are not
+            # ordered by JioMart, so for the run the cart holds nothing to order; they are left as they are.
+            state["status"] = "empty"
+            state["out_of_stock_only"] = True
+            if hasattr(engine, "log"):
+                engine.log("JioMart's cart shows only out-of-stock item(s), which JioMart does not order ("
+                           + "; ".join(state["outOfStock"][:3]) + "); left as they are.", "INFO")
             return state
         if time.time() >= end:
             break
