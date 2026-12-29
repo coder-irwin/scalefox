@@ -65,7 +65,8 @@ class ReleaseRepo:
         (r / "frontend-dist" / "index.html").write_text('<script src="/a.js"></script>', encoding="utf-8")
         (r / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")  # importing the copy writes .pyc files
         if changelog is not None:
-            (r / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+            # bytes: a text-mode write on Windows turns a CRLF test changelog into \r\r\n (GitHub run 52528537926)
+            (r / "CHANGELOG.md").write_bytes(changelog.encode("utf-8"))
         _git(r, "init", "-q", "-b", "main")
         # 29 Dec 2026 (GitHub run 52516117510): runners have no global git identity; release.py's own
         # `git commit` runs in this repo, so the repo carries one (else: exit 128)
