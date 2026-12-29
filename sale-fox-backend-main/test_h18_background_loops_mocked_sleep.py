@@ -21,6 +21,27 @@ def _sleep_spy():
     return mock.Mock(side_effect=record), callers
 
 
+def _stop_queue_runner(thread: threading.Thread, timeout: float = 10.0) -> None:
+    """End a real queue runner thread this test started. 29 Dec 2026 (v1.0.4 release run, Linux unit shard 1:
+    test_multi_user_queue `[] != ['Q-...']`): the runner loops forever (daemon), so it outlived this test and, once a
+    later test in the same process set SALEFOX_MULTI_USER=1, popped and started that test's queued Buy between its
+    enqueue and its GET (reproduced: the leaked runner emptied a queue within one 3 s pause). Which tests share a
+    process depends on the size-balanced shard split, so the failure came and went. The runner asks
+    run_queue.enabled() after every pause; raising SystemExit there, in that thread only, ends it (the loop catches
+    Exception, not SystemExit)."""
+    import run_queue
+    real = run_queue.enabled
+
+    def enabled_or_stop():
+        if threading.current_thread() is thread:
+            raise SystemExit
+        return real()
+    with mock.patch.object(run_queue, "enabled", enabled_or_stop):
+        thread.join(timeout)
+    if thread.is_alive():
+        raise AssertionError(f"queue runner thread {thread.name} did not stop within {timeout}s")
+
+
 class QueueRunnerIgnoresMockedSleepTests(unittest.TestCase):
     def test_queue_runner_thread_never_calls_time_sleep(self):
         import flask
@@ -32,6 +53,7 @@ class QueueRunnerIgnoresMockedSleepTests(unittest.TestCase):
             ua.attach_flask_automation_routes(app, "flipkart")
         started = [t for t in threading.enumerate() if t.ident not in before and t.name == "queue-flipkart"]
         self.assertEqual(len(started), 1, "the store's queue runner thread should start")
+        self.addCleanup(_stop_queue_runner, started[0])  # never leak it into later tests of this process
         spy, callers = _sleep_spy()
         with mock.patch.object(ua.time, "sleep", spy):
             threading.Event().wait(1.0)  # real wall-clock wait while time.sleep is the Mock

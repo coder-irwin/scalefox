@@ -80,6 +80,13 @@ class QueueRoutesTests(unittest.TestCase):
         c.post("/login", base_url="http://127.0.0.1:5077", data={"username": username, "password": username + "-pass-1"})
         return c
 
+    def setUp(self):
+        # 29 Dec 2026 (v1.0.4 flake): a real queue runner left running by an earlier test of this process pops the
+        # Buy these tests queue. Say so plainly instead of failing now and then with `[] != ['Q-...']`.
+        import threading
+        leaked = [t.name for t in threading.enumerate() if t.name.startswith("queue-") and t.is_alive()]
+        self.assertEqual(leaked, [], "an earlier test left a background queue runner running (stop it in that test)")
+
     def test_view_and_cancel_routes_are_own_only(self):
         import run_queue
         run_queue.clear()

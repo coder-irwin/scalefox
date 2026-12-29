@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -134,8 +135,39 @@ class ChromeInstalledWhenMissingTests(unittest.TestCase):
                 self.assertEqual(inst.chrome_signed_by_google(Path("ChromeSetup.exe")), ok, (valid, subject))
 
 
+def setup_powershell(bat_text: str) -> str:
+    """The PowerShell program inside Scalefox-Setup.bat (the -Command "..." text)."""
+    return bat_text.split('-Command "', 1)[1].split('"\r\n', 1)[0]
+
+
+def unbalanced(ps: str) -> str:
+    """'' when (), {} and [] pair up outside PowerShell's single-quoted strings ('' is a quote inside one)."""
+    pairs, stack, i, in_str = {")": "(", "}": "{", "]": "["}, [], 0, False
+    while i < len(ps):
+        c = ps[i]
+        if in_str:
+            if c == "'" and ps[i + 1:i + 2] == "'":
+                i += 1
+            elif c == "'":
+                in_str = False
+        elif c == "'":
+            in_str = True
+        elif c in "({[":
+            stack.append((c, i))
+        elif c in ")}]":
+            if not stack or stack[-1][0] != pairs[c]:
+                return f"unexpected {c!r} at {i}: ...{ps[max(0, i - 60):i + 1]}"
+            stack.pop()
+        i += 1
+    if in_str:
+        return "a single-quoted string is not closed"
+    return f"not closed: {stack[-1][0]!r} at {stack[-1][1]}" if stack else ""
+
+
 class OneFileSetupTests(unittest.TestCase):
     BAT = (REPO / "Scalefox-Setup.bat").read_bytes()
+    TEXT = BAT.decode("ascii", "replace")
+    PS = setup_powershell(TEXT)
 
     def test_windows_line_endings_and_ascii(self):
         self.assertIn(b"\r\n", self.BAT)
@@ -143,17 +175,189 @@ class OneFileSetupTests(unittest.TestCase):
         self.BAT.decode("ascii")
 
     def test_downloads_the_newest_published_release_and_runs_the_one_click_installer(self):
-        text = self.BAT.decode("ascii")
-        self.assertIn("https://api.github.com/repos/coder-irwin/scalefox/releases/latest", text)
-        self.assertIn("/archive/refs/tags/", text)
-        self.assertIn(r'call "%LOCALAPPDATA%\ScalefoxSetup\scalefox\INSTALL_WINDOWS.bat" %*', text)
-        ps = text.split('-Command "', 1)[1].split('"\r\n', 1)[0]
-        self.assertNotIn("%", ps)   # cmd would expand it
-        self.assertNotIn('"', ps)   # the PowerShell text sits inside cmd's double quotes
+        self.assertIn("$repo='coder-irwin/scalefox'", self.PS)
+        self.assertIn("$api='https://api.github.com/repos/'+$repo", self.PS)
+        self.assertIn("$web='https://github.com/'+$repo", self.PS)
+        self.assertIn("($api+'/releases/latest')", self.PS)
+        self.assertIn("/archive/refs/tags/", self.PS)
+        self.assertIn(r'call "%LOCALAPPDATA%\ScalefoxSetup\scalefox\INSTALL_WINDOWS.bat" %*', self.TEXT)
+        self.assertNotIn("%", self.PS)   # cmd would expand it
+        self.assertNotIn('"', self.PS)   # the PowerShell text sits inside cmd's double quotes
+        self.assertEqual(unbalanced(self.PS), "")
+        self.assertLess(len(self.TEXT.split("\r\n")[[i for i, l in enumerate(self.TEXT.split("\r\n"))
+                                                     if l.startswith("powershell ")][0]]), 8000)  # cmd line limit
+
+    def test_balance_checker_finds_a_typo(self):
+        self.assertEqual(unbalanced("if ($a) { 'x)' }"), "")
+        self.assertEqual(unbalanced("Write-Host 'it''s ok'"), "")
+        self.assertIn("not closed", unbalanced("if ($a) { 'x' "))
+        self.assertIn("unexpected", unbalanced("if ($a)) { }"))
+
+    def test_zip_is_checked_against_sha256sums_when_the_release_has_one(self):
+        # 29 Dec 2026 (pipeline audit G5): only a 404 (a release from before SHA256SUMS) falls back to GitHub's source
+        # zip; any other error, an unlisted zip or a different hash stops before anything is installed
+        ps = self.PS
+        self.assertIn("/releases/download/'+$t+'/SHA256SUMS'", ps)
+        self.assertIn("if ((Get-Code $_) -ne 404) { throw }", ps)
+        self.assertIn("$n='Scalefox-'+$t+'.zip'", ps)
+        self.assertIn("Get-FileHash -Algorithm SHA256 -LiteralPath $z", ps)
+        self.assertIn("if ($got -ne $want) { Remove-Item -LiteralPath $z -Force; throw ('checksum mismatch", ps)
+        self.assertIn("does not list ' + $n", ps)
+        self.assertLess(ps.index("checksum mismatch"), ps.index("ExtractToDirectory"))
+
+    def test_test_download_address_only_inside_github_actions_and_only_localhost(self):
+        ps = self.PS
+        self.assertIn("if ($test -and ($env:GITHUB_ACTIONS -ne 'true')) {", ps)
+        self.assertIn("$test=''", ps)  # ignored on a client
+        self.assertIn("$test -notmatch '^http://127[.]0[.]0[.]1:[0-9]+$'", ps)
+        self.assertLess(ps.index("GITHUB_ACTIONS"), ps.index("$api=$test"))
+
+    def test_version_pin_argument_or_environment(self):
+        lines = self.TEXT.split("\r\n")
+        self.assertIn('set "SCALEFOX_SETUP_PIN=%SCALEFOX_VERSION%"', lines)
+        self.assertIn('if /i not "%ARG1:~0,1%"=="v" goto download', lines)
+        self.assertIn('call set "PINNED_ARGS=%%PINNED_ARGS:*%ARG1%=%%"', lines)
+        self.assertIn(r'call "%LOCALAPPDATA%\ScalefoxSetup\scalefox\INSTALL_WINDOWS.bat" %PINNED_ARGS%', lines)
+        self.assertIn("$pin=[string]$env:SCALEFOX_SETUP_PIN", self.PS)
+        self.assertIn("($api+'/releases/tags/'+$pin)", self.PS)
+        self.assertIn("is not a published release", self.PS)
 
     def test_release_workflow_attaches_it(self):
         wf = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn("Scalefox-Setup.bat", wf.split("gh release create", 1)[1])
+        create = wf.split("gh release create", 1)[1]
+        for name in ("Scalefox-Setup.bat", "Scalefox-$TAG.zip", "Scalefox-$TAG.tar.gz", "SHA256SUMS"):
+            self.assertIn(name, create)
+
+
+@unittest.skipUnless(os.name == "nt", "needs Windows (runs the real Scalefox-Setup.bat)")
+class SetupBatRunsOnWindowsTests(unittest.TestCase):
+    """The real Scalefox-Setup.bat from a folder with a space, LOCALAPPDATA under "First Last", against a local fake
+    GitHub (windows_setup_e2e.FakeGitHub). The downloaded zip holds a stand-in INSTALL_WINDOWS.bat that only writes
+    the arguments it got, so this checks the download, checksum, pin and argument handling in seconds."""
+    TAG = "v1.2.3"
+
+    def setUp(self):
+        sys.path.insert(0, str(REPO / ".github" / "workflows" / "support"))
+        self.addCleanup(sys.path.remove, str(REPO / ".github" / "workflows" / "support"))
+        import windows_setup_e2e as W
+        self.W = W
+        self.root = S.make_tmp("setup bat ")
+        self.addCleanup(S.cleanup_tmp, self.root)
+        self.local = self.root / "First Last" / "AppData" / "Local"
+        self.local.mkdir(parents=True)
+        self.bat = self.root / "Down loads" / "Scalefox-Setup.bat"
+        self.bat.parent.mkdir()
+        self.bat.write_bytes((REPO / "Scalefox-Setup.bat").read_bytes())
+        self.args_file = self.root / "installer-args.txt"
+        self.gh = W.FakeGitHub()
+        self.addCleanup(self.gh.server.server_close)
+        self.addCleanup(self.gh.server.shutdown)
+        self.zip = self.make_zip()
+        self.publish(self.TAG, sums=True)
+
+    def make_zip(self) -> bytes:
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("scalefox-1.2.3/INSTALL_WINDOWS.bat",
+                        '@echo off\r\n>"%SETUP_TEST_ARGS%" echo(%*\r\nexit /b 0\r\n')
+            zf.writestr("scalefox-1.2.3/VERSION", "1.2.3\n")
+        return buf.getvalue()
+
+    def publish(self, tag, sums=True, sums_hash=None):
+        import hashlib
+        name = f"Scalefox-{tag}.zip"
+        assets = {name: self.zip}
+        if sums:
+            assets["SHA256SUMS"] = f"{sums_hash or hashlib.sha256(self.zip).hexdigest()}  {name}\n".encode()
+        self.gh.assets[tag] = assets
+        self.gh.zips[tag] = self.zip
+        self.gh.released.add(tag)
+        self.gh.latest = tag
+
+    def run_setup(self, *args, env_extra=None, drop=()):
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("SCALEFOX_", "SALEFOX_"))}
+        env.update({"LOCALAPPDATA": str(self.local), "SCALEFOX_NO_PAUSE": "1", "GITHUB_ACTIONS": "true",
+                    "SCALEFOX_SETUP_TEST_BASE": self.gh.base, "SETUP_TEST_ARGS": str(self.args_file)})
+        env.update(env_extra or {})
+        for k in drop:
+            env.pop(k, None)
+        proc = subprocess.run(self.W.cmd_line(self.bat, *args), env=env, capture_output=True, text=True,
+                              errors="replace", timeout=300, stdin=subprocess.DEVNULL)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def installer_args(self):
+        return self.args_file.read_text(errors="replace").strip() if self.args_file.exists() else None
+
+    def test_newest_release_checksum_ok_and_options_passed_on(self):
+        code, out = self.run_setup("--port", "5080", "--no-browser")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Checksum OK", out)
+        self.assertEqual(self.installer_args(), "--port 5080 --no-browser")
+        self.assertTrue(any(p.endswith("/releases/latest") for p in self.gh.requests), self.gh.requests)
+        self.assertTrue(any(p.endswith(f"/releases/download/{self.TAG}/Scalefox-{self.TAG}.zip")
+                            for p in self.gh.requests))
+        self.assertTrue((self.local / "ScalefoxSetup" / "scalefox" / "INSTALL_WINDOWS.bat").is_file())
+
+    def test_checksum_mismatch_installs_nothing(self):
+        self.publish(self.TAG, sums_hash="0" * 64)
+        code, out = self.run_setup("--port", "5080")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("checksum mismatch", out)
+        self.assertIsNone(self.installer_args())
+
+    def test_release_without_sha256sums_uses_the_github_source_zip(self):
+        self.publish(self.TAG, sums=False)
+        code, out = self.run_setup()
+        self.assertEqual(code, 0, out)
+        self.assertIn("released before checksums were published", out)
+        self.assertTrue(any(p.endswith(f"/archive/refs/tags/{self.TAG}.zip") for p in self.gh.requests))
+
+    def test_version_argument_pins_and_the_rest_goes_to_the_installer(self):
+        self.publish("v1.2.4")  # newer "latest": must NOT be used
+        code, out = self.run_setup(self.TAG, "--port", "5080")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Scalefox version chosen: {self.TAG}", out)
+        self.assertEqual(self.installer_args(), "--port 5080")
+        self.assertFalse(any(p.endswith("/releases/latest") for p in self.gh.requests), self.gh.requests)
+        self.assertTrue(any(p.endswith(f"/releases/tags/{self.TAG}") for p in self.gh.requests))
+
+    def test_version_from_the_environment(self):
+        self.publish("v1.2.4")
+        code, out = self.run_setup("--port", "5080", env_extra={"SCALEFOX_VERSION": self.TAG})
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Scalefox version chosen: {self.TAG}", out)
+        self.assertEqual(self.installer_args(), "--port 5080")
+
+    def test_unpublished_version_is_refused(self):
+        code, out = self.run_setup("v9.9.9")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("is not a published release", out)
+        self.assertIsNone(self.installer_args())
+
+    def test_test_address_is_ignored_outside_github_actions(self):
+        # a bad pin makes it stop before any download, so nothing reaches the real GitHub here
+        code, out = self.run_setup(env_extra={"SCALEFOX_VERSION": "v1"}, drop=("GITHUB_ACTIONS",))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("SCALEFOX_SETUP_TEST_BASE is ignored", out)
+        self.assertIn("not a Scalefox version", out)
+        self.assertEqual(self.gh.requests, [])
+
+    def test_test_address_must_be_localhost(self):
+        code, out = self.run_setup(env_extra={"SCALEFOX_SETUP_TEST_BASE": "http://example.com:80"})
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("must be http://127.0.0.1:PORT", out)
+
+    def test_powershell_parses_the_program(self):
+        ps1 = self.root / "setup-program.ps1"
+        ps1.write_text(setup_powershell((REPO / "Scalefox-Setup.bat").read_text(encoding="ascii")),
+                       encoding="utf-8-sig")
+        check = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:PS1, "
+                 "[ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.Message }; exit 1 }")
+        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", check], capture_output=True,
+                              text=True, timeout=120, env={**os.environ, "PS1": str(ps1), "PSModulePath": ""})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 @unittest.skipUnless(os.name == "nt", "needs Windows")

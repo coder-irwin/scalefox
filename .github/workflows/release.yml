@@ -8,10 +8,21 @@
 #      keeps the data, three broken updates are refused or rolled back the intended way with the data intact, a
 #      manual `update.py --rollback` works, macOS: the in-app Update button under the real LaunchAgent, and
 #      --uninstall removes code + autostart and keeps the data (.github/workflows/support/release_e2e.py)
-#   4. on windows-latest: the published-release install path end to end (.github/workflows/support/windows_e2e.py):
-#      bootstrap_windows.ps1 into a path with spaces + non-ASCII letters, API-seeded data, replica checkout tests
-#      with the INSTALLED interpreter, in-app update from the previous release, two broken releases refused /
-#      rolled back with the data intact, install_windows.bat repair and --uninstall (data kept)
+#   4. on windows-latest (windows-e2e, one runner per leg):
+#      e2e    the published-release install path end to end (.github/workflows/support/windows_e2e.py):
+#             bootstrap_windows.ps1 into a path with spaces + non-ASCII letters, API-seeded data, replica checkout
+#             tests with the INSTALLED interpreter, in-app update from the previous release, two broken releases
+#             refused / rolled back with the data intact, install_windows.bat repair and --uninstall (data kept)
+#      setup  the client's one-click path with THIS run's release files (support/windows_setup_e2e.py), as a Windows
+#             user "First Last" (TEMP, LOCALAPPDATA, Desktop with a space, default folders): the real
+#             Scalefox-Setup.bat checks the zip against SHA256SUMS and installs; /health, scheduled task "Scalefox"
+#             running and pointing to the install, desktop link; a tampered download and an unpublished version
+#             pin are refused; a version pin and INSTALL_WINDOWS.bat from the unzipped ZIP repair it, data kept
+#      from-vX.Y.Z  one leg per PUBLISHED release older than the tag: that release's GitHub source zip installed
+#             with its own installer (task on), then ITS OWN installed update.py --apply to this release
+#             (the code the Update button runs) -> healthy on the tag, data intact, task still right
+# The release files (Scalefox-vX.Y.Z.zip / .tar.gz, Scalefox-Setup.bat, SHA256SUMS) are built once in verify-tag
+# (support/release_assets.py), installed by windows-e2e, and published unchanged.
 # Nothing in this workflow opens a browser or a store; all installs live in the runner's temp folder.
 #
 # Manual run (Actions -> Release -> Run workflow, on any branch): the SAME jobs 1-4 validate the branch head WITHOUT
@@ -52,6 +63,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       prev: ${{ steps.prev.outputs.prev }}
+      windows_legs: ${{ steps.legs.outputs.legs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,8 +110,30 @@ jobs:
           if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
             echo "::error::$TAG ($GITHUB_SHA) is not on $DEFAULT_BRANCH - push the branch with the tag"; exit 1
           fi
-      - name: VERSION matches the tag; requirements.lock and frontend-dist present
+      - name: VERSION matches the tag; CHANGELOG.md has its section; requirements.lock and frontend-dist present
         run: python scripts/release.py --check --strict --tag "$TAG"
+      - name: Windows legs - one update-from leg per published release older than the tag
+        id: legs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # an API error fails this job (an empty list would silently drop every update-from test)
+          published=$(gh api --paginate "repos/$GH_REPO/releases" \
+                        --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' | tr '\n' ' ')
+          legs=$(python .github/workflows/support/windows_setup_e2e.py legs --tag "$TAG" --published "$published")
+          echo "published releases: ${published:-none}"
+          echo "windows-e2e legs: $legs"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
+      - name: Release files (zip, tar.gz, Scalefox-Setup.bat, SHA256SUMS) - built once, tested, then published
+        run: python .github/workflows/support/release_assets.py build --repo . --ref "$GITHUB_SHA" --tag "$TAG" --out "$RUNNER_TEMP/release-assets"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+          retention-days: 30
 
   ci:
     name: CI matrix
@@ -185,13 +219,20 @@ jobs:
     steps: *gate-steps
 
   windows-e2e:
-    name: Windows E2E (installed app, replica checkout, in-app update, rollback, uninstall)
+    # One Windows runner per leg (verify-tag's windows_legs: "e2e", "setup", "from-<each published older release>").
+    # publish needs this job, i.e. EVERY leg; a leg that fails, is cancelled or is skipped blocks publishing.
+    name: Windows E2E ${{ matrix.leg }}
     needs: verify-tag
     runs-on: windows-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.verify-tag.outputs.windows_legs) }}
     env:
       TAG: ${{ needs.verify-tag.outputs.tag }}
       PREV_TAG: ${{ needs.verify-tag.outputs.prev }}
+      LEG: ${{ matrix.leg }}
     defaults:
       run:
         shell: bash
@@ -206,18 +247,46 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Release files of this run (exactly what publish uploads)
+        if: matrix.leg != 'e2e'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+      - name: Release files match their SHA256SUMS
+        if: matrix.leg != 'e2e'
+        run: python .github/workflows/support/release_assets.py verify --dir "$RUNNER_TEMP/release-assets" --tag "$TAG"
       - name: Install, seed, replica checkout, in-app update, broken updates, uninstall
+        if: matrix.leg == 'e2e'
         timeout-minutes: 85
         run: >-
           python .github/workflows/support/windows_e2e.py
           --repo . --tag "$TAG" --prev-tag "$PREV_TAG" --port 5199
           --work "$RUNNER_TEMP/Rāj Kumar Tëst"
+      - name: Client path - Scalefox-Setup.bat, checksum, version pin, ZIP install (user "First Last")
+        if: matrix.leg == 'setup'
+        timeout-minutes: 85
+        run: >-
+          python .github/workflows/support/windows_setup_e2e.py setup
+          --repo . --tag "$TAG" --assets "$RUNNER_TEMP/release-assets" --port 5199
+          --work "$RUNNER_TEMP/client gate"
+          --profile "C:/Users/First Last"
+      - name: Update from a published release with its own installed updater (scheduled task on)
+        if: startsWith(matrix.leg, 'from-')
+        timeout-minutes: 85
+        run: >-
+          python .github/workflows/support/windows_setup_e2e.py update-from --from-tag "${LEG#from-}"
+          --repo . --tag "$TAG" --assets "$RUNNER_TEMP/release-assets" --port 5199
+          --work "$RUNNER_TEMP/client gate"
+          --profile "C:/Users/First Last"
       - name: Upload Windows E2E logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-e2e
-          path: ${{ runner.temp }}/Rāj Kumar Tëst/artifacts
+          name: windows-e2e-${{ matrix.leg }}
+          path: |
+            ${{ runner.temp }}/Rāj Kumar Tëst/artifacts
+            ${{ runner.temp }}/client gate/artifacts
           if-no-files-found: warn
           retention-days: 30
 
@@ -236,6 +305,7 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       PUBLISHED_PREV: ${{ needs.verify-tag.outputs.prev }}
+      WINDOWS_LEGS: ${{ needs.verify-tag.outputs.windows_legs }}
     steps:
       - name: Every required job succeeded (none failed, cancelled or skipped)
         env:
@@ -248,8 +318,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Release files that windows-e2e installed (built once in verify-tag)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+      - name: Release files match their SHA256SUMS; the setup file is this commit's
+        run: |
+          python .github/workflows/support/release_assets.py verify --dir "$RUNNER_TEMP/release-assets" --tag "$TAG"
+          cmp Scalefox-Setup.bat "$RUNNER_TEMP/release-assets/Scalefox-Setup.bat" \
+            || { echo "::error::Scalefox-Setup.bat in the release files differs from the tag's"; exit 1; }
       - name: Release notes
         run: |
+          UPDATED_FROM=$(printf '%s' "$WINDOWS_LEGS" | jq -r '[.[] | select(startswith("from-")) | ltrimstr("from-")] | join(", ")')
           prev=$(git tag --list 'v*.*.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG" \
                  | while read -r t; do if [ "$(printf '%s\n%s\n' "$t" "$TAG" | sort -V | tail -1)" = "$TAG" ]; then echo "$t"; break; fi; done)
           {
@@ -273,6 +354,10 @@ jobs:
             echo "- Full test suite on Windows and Linux; installer and updater tests on Windows and Linux (macOS checks run too, report only)"
             echo "- Clean install on Windows and Linux, app healthy"
             echo "- Windows: installed from the published release into a folder with spaces and non-English letters, replica checkout tests run with the installed app, broken in-app updates refused or rolled back with data intact, uninstall keeps the data"
+            echo "- Windows, as a user named \"First Last\": Scalefox-Setup.bat installs these exact release files (checksum checked; a tampered download is refused), the start-at-login task and desktop link are set up, and INSTALL_WINDOWS.bat from the ZIP repairs it with the data kept"
+            if [ -n "$UPDATED_FROM" ]; then
+              echo "- Windows: updated to $TAG with the installed updater of each earlier published version ($UPDATED_FROM), start-at-login task on, data intact"
+            fi
             # the update scenario starts from the newest PUBLISHED release (verify-tag), not from an unpublished tag
             if [ "$PUBLISHED_PREV" != "none" ] && [ -n "$PUBLISHED_PREV" ]; then
               echo "- Update from $PUBLISHED_PREV to $TAG with existing data: data intact"
@@ -283,6 +368,8 @@ jobs:
             echo "**New Windows laptop:** download [Scalefox-Setup.bat](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/Scalefox-Setup.bat) and double-click it (no admin rights, no Python; Chrome is installed when missing)."
             echo
             echo "Installed apps show **Update available**; the update backs up your data first and switches back on any problem."
+            echo
+            echo "**A specific version:** \`Scalefox-Setup.bat $TAG\` installs exactly this version. Files: \`Scalefox-$TAG.zip\` (the app), \`SHA256SUMS\` (their checksums; Scalefox-Setup.bat checks the zip against it)."
           } > release-notes.md
           cat release-notes.md
       - name: Publish
@@ -294,7 +381,12 @@ jobs:
             echo "::error::a GitHub Release for $TAG already exists - not overwriting it"; exit 1
           fi
           # 28 Dec 2026 (owner: one-click Windows setup): the one-file setup is attached to every release, so
-          # https://github.com/<repo>/releases/latest/download/Scalefox-Setup.bat always gives the newest one
-          test -f Scalefox-Setup.bat || { echo "::error::Scalefox-Setup.bat is missing"; exit 1; }
+          # https://github.com/<repo>/releases/latest/download/Scalefox-Setup.bat always gives the newest one.
+          # 29 Dec 2026 (pipeline audit G5): plus the app as a fixed zip / tar.gz and SHA256SUMS - the files
+          # windows-e2e installed. Scalefox-Setup.bat checks the zip against SHA256SUMS.
+          a="$RUNNER_TEMP/release-assets"
+          for f in Scalefox-Setup.bat "Scalefox-$TAG.zip" "Scalefox-$TAG.tar.gz" SHA256SUMS; do
+            test -f "$a/$f" || { echo "::error::release file $f is missing"; exit 1; }
+          done
           gh release create "$TAG" --verify-tag --title "Scalefox $TAG" --notes-file release-notes.md --latest \
-            Scalefox-Setup.bat
+            "$a/Scalefox-Setup.bat" "$a/Scalefox-$TAG.zip" "$a/Scalefox-$TAG.tar.gz" "$a/SHA256SUMS"

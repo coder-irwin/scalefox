@@ -45,9 +45,33 @@ env:
   RUN_TESTS: .github/workflows/support/run_tests.py
 
 jobs:
+  # 29 Dec 2026 (pipeline audit G7): `git push --atomic origin main vX.Y.Z` started this workflow twice on one commit:
+  # here for the push to main, and inside release.yml for the tag. The main-branch run is skipped ONLY for the exact
+  # "Release vX.Y.Z" commit whose tag vX.Y.Z already points at it on GitHub (release.yml tests that commit in full);
+  # every other push runs everything. Any doubt or error = CI runs (support/release_commit_check.py). The jobs below
+  # use `!cancelled()` so they still run when this job is skipped (pull requests, manual runs, release.yml's call).
+  release-commit:
+    name: Release commit already tested by the release run?
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/support
+      - name: Head commit is "Release vX.Y.Z" and its tag points here
+        id: check
+        env:
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: python3 .github/workflows/support/release_commit_check.py
+
   repo-checks:
     name: Secret scan + version/lock checks
-    if: inputs.only_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && inputs.only_macos != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -76,7 +100,8 @@ jobs:
 
   frontend:
     name: Frontend lint + build + frontend-dist check
-    if: inputs.only_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && inputs.only_macos != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -110,7 +135,8 @@ jobs:
 
   backend-unit:
     name: Backend unit tests (shard ${{ matrix.shard }}/4)
-    if: inputs.only_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && inputs.only_macos != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 45          # whole suite: 1624 tests in 2156 s in one process on the owner's Mac (26 Dec)
     strategy:
@@ -158,7 +184,8 @@ jobs:
     # release.yml runs this file in release mode, so these shards gate every release.
     # Windows here (6 shards); macOS in backend-macos below with the SAME steps (YAML anchor backend-shard-steps).
     name: Backend full (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.total }})
-    if: inputs.only_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && inputs.only_macos != true }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -228,7 +255,8 @@ jobs:
     # even after multiple attempts", release run 52159737977: 2 jobs after ~35 min). With this cap a release run asks
     # for at most 4 macOS runners at once (2 shards + cross-os + install gate) instead of 6. Coverage is unchanged.
     name: Backend full (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.total }})
-    if: inputs.skip_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && inputs.skip_macos != true }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -246,7 +274,8 @@ jobs:
 
   dashboard-e2e:
     name: Dashboard E2E (headless Chrome, mocked stores)
-    if: inputs.only_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && inputs.only_macos != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -290,6 +319,8 @@ jobs:
     # Without UTF-8 mode on purpose: install_windows.bat sets it, but a console `update.py --apply` (and older
     # installs) run with the ANSI code page, and the updater self-test runs the smoke modules in that state.
     name: Smoke + installer + updater tests, no UTF-8 mode (${{ matrix.os }})
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -358,7 +389,8 @@ jobs:
     # Report only (never gates): does `schtasks /End` kill the task's child processes? (Windows audit P1-16)
     # Runs in release mode and on manual runs; the answer is in the job summary.
     name: Probe - schtasks /End and child processes (report only)
-    if: (inputs.release || github.event_name == 'workflow_dispatch') && inputs.only_macos != true
+    needs: release-commit
+    if: ${{ !cancelled() && needs.release-commit.outputs.skip != 'true' && (inputs.release || github.event_name == 'workflow_dispatch') && inputs.only_macos != true }}
     runs-on: windows-latest
     timeout-minutes: 10
     continue-on-error: true
