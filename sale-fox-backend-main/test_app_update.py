@@ -186,6 +186,22 @@ class ApplyTests(InstalledCase):
         self.assertIn("ValueError", long["details"])
         self.assertEqual(S({**base, "state": "failed", "result": {}})["headline"], "Update failed - your data was kept")
 
+    def test_plain_advice_is_shown_unfolded(self):
+        """29 Dec 2026 (client, self-test failure v1.0.3 -> v1.0.6): the updater's plain words (not installed, running
+        version unchanged, Send logs, Setup link) are shown as `advice`, outside the folded Details; never a
+        traceback or a home folder."""
+        base = {"updated_at": "2026-12-29 14:42:01", "state": "failed"}
+        plain = ("The update to v1.0.7 was not installed: it failed its safety check (self-test) on this computer. "
+                 "Scalefox v1.0.6 is still running, unchanged, and your data was not touched.")
+        res = app_update.summarize({**base, "result": {"to": "v1.0.7", "from": "v1.0.6", "user_message": plain,
+                                                       "reason": plain + "\n\nTechnical detail: Traceback ..."}})
+        self.assertEqual(res["advice"], plain)
+        self.assertEqual(res["headline"], "Update to v1.0.7 failed - your data was kept")
+        bad = app_update.summarize({**base, "result": {"to": "v1.0.7", "user_message":
+                                                       'Traceback (most recent call last):\n  File "/Users/a/x.py"'}})
+        self.assertEqual(bad["advice"], "")
+        self.assertEqual(app_update.summarize({**base, "result": {"to": "v1.0.7"}})["advice"], "")
+
     def test_progress_tail_is_bounded(self):
         logs = self.data / "logs"
         logs.mkdir()

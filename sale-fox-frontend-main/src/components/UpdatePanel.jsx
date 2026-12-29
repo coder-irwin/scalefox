@@ -35,6 +35,7 @@ export default function UpdatePanel({ user = null }) {
   const [lightMsg, setLightMsg] = useState("");
   const [seen, setSeen] = useState(() => { try { return localStorage.getItem(SEEN_KEY) || ""; } catch { return ""; } });
   const startedAt = useRef(0);
+  const sawRunning = useRef(false);  // 29 Dec 2026: the updater was seen running after our press
   const isAdmin = !user || user.role === "admin";
 
   const refresh = useCallback(async (force = false) => {
@@ -65,14 +66,21 @@ export default function UpdatePanel({ user = null }) {
         setOffline(false);
       } catch { setOffline(true); }
       const data = await refresh();
+      if (data?.update_running) sawRunning.current = true;
       if (!updating || !data || data.update_running) return;
       // finished: the updater is no longer running and wrote a result after our press (its clock = this computer's)
       const done = Date.parse(String(data.result?.finished_at || "").replace(" ", "T"));
       if (Number.isFinite(done) && done >= startedAt.current - 2000) {
         setUpdating(false);
-      } else if (Date.now() - startedAt.current > 90000) {
+      } else if (!sawRunning.current && Date.now() - startedAt.current > 90000) {
+        // never seen running in 90 s: it did not start
         setUpdating(false);
         setError("The update did not start (nothing was changed). Details: logs/update-run.log in the data folder.");
+      } else if (sawRunning.current && Date.now() - startedAt.current > 15 * 60000) {
+        // 29 Dec 2026: it ran (slow PCs wait up to 4 min for the new version) but wrote no result in 15 min
+        setUpdating(false);
+        setError("The update is taking much longer than expected. Scalefox finishes or undoes it by itself at the "
+          + "next start; then press \"Send logs to developer\". Details: logs/update.log in the data folder.");
       }
     }, running ? UPDATE_POLL_MS : IDLE_POLL_MS);
     return () => clearInterval(t);
@@ -86,6 +94,7 @@ export default function UpdatePanel({ user = null }) {
     try {
       await getJson(`${API}/apply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       startedAt.current = Date.now();
+      sawRunning.current = false;
       setUpdating(true);
       setProg({ message: "Starting the update…", log: [] });
     } catch (err) { setError(err.message); }
@@ -166,6 +175,11 @@ export default function UpdatePanel({ user = null }) {
             <strong data-testid="update-result-headline" style={{ display: "block", overflowWrap: "anywhere" }}>{result.headline}</strong>
             {result.subline && <div>{result.subline}</div>}
             {result.state !== "ok" && <div>Running {st.current}.</div>}
+            {result.advice && (
+              <div data-testid="update-result-advice" style={{ marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                {result.advice}
+              </div>
+            )}
             {result.details && (
               <details data-testid="update-result-details" style={{ marginTop: 4 }}>
                 <summary style={{ cursor: "pointer", fontSize: 11.5 }}>Details</summary>

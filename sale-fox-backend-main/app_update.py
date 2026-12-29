@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import os
 import sys
 import threading
@@ -167,12 +168,17 @@ def summarize(last: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     to, frm = result.get("to"), result.get("from")
     out = {"state": last["state"], "from": frm, "to": to, "changed": bool(result.get("changed")),
            "rolled_back": bool(result.get("rolled_back")), "action": result.get("action") or "update",
-           "finished_at": str(last.get("updated_at") or ""), "details": "", "subline": ""}
+           "finished_at": str(last.get("updated_at") or ""), "details": "", "subline": "", "advice": ""}
     if last["state"] == "ok":
         out["headline"] = f"Updated to {to}" if result.get("changed") and to else "Up to date"
         out["message"] = out["headline"]
         return out
     out["details"] = _details(raw)
+    # 29 Dec 2026 (client): the updater's plain words for the person (what happened, what to do) shown unfolded;
+    # never a traceback or a path-heavy text (that stays in the folded Details)
+    advice = str(result.get("user_message") or "").strip()
+    if advice and "Traceback" not in advice and not re.search(r"[A-Za-z]:\\Users\\|/Users/|/home/", advice):
+        out["advice"] = advice[:600]
     if last["state"] == "refused":
         short = _short_reason(result.get("reason") or last.get("message"))
         out["headline"] = f"Update not started: {short}" if short else "Update not started - nothing was changed"
