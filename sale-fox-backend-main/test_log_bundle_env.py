@@ -139,6 +139,8 @@ class EnvBase(unittest.TestCase):
             self.addCleanup(p.stop)
         return fake
 
+    # 29 Dec 2026 (GitHub Windows): bytes, never text mode - Windows text mode writes \r\n and the sha256
+    # checks below compare exact bytes
     def plant_install(self, update_differs=True):
         rel = self.home / "releases" / "v1.0.6"
         (rel / "installer").mkdir(parents=True)
@@ -146,13 +148,12 @@ class EnvBase(unittest.TestCase):
         (self.home / "releases" / "v1.0.5").mkdir()
         for name in ("venv-v1.0.5", "venv-v1.0.6", "launcher-venv"):
             (self.home / name).mkdir()
-        (rel / "installer" / "launcher.py").write_text("launcher 1.0.6\n", encoding="utf-8")
-        (rel / "updater" / "update.py").write_text("update 1.0.6\n", encoding="utf-8")
-        (self.home / "launcher.py").write_text("launcher 1.0.6\n", encoding="utf-8")
-        (self.home / "update.py").write_text("update 1.0.0 locally patched\n" if update_differs else "update 1.0.6\n",
-                                             encoding="utf-8")
-        (self.home / "current.txt").write_text("v1.0.6\n", encoding="utf-8")
-        (self.home / "VERSION").write_text("v1.0.6\n", encoding="utf-8")
+        (rel / "installer" / "launcher.py").write_bytes(b"launcher 1.0.6\n")
+        (rel / "updater" / "update.py").write_bytes(b"update 1.0.6\n")
+        (self.home / "launcher.py").write_bytes(b"launcher 1.0.6\n")
+        (self.home / "update.py").write_bytes(b"update 1.0.0 locally patched\n" if update_differs else b"update 1.0.6\n")
+        (self.home / "current.txt").write_bytes(b"v1.0.6\n")
+        (self.home / "VERSION").write_bytes(b"v1.0.6\n")
 
 
 class WindowsFacts(EnvBase):
@@ -294,7 +295,9 @@ class PosixFacts(EnvBase):
             if cmd[0] == "sw_vers":
                 return done(cmd, 0, "ProductName:\t\tmacOS\nProductVersion:\t\t15.2\nBuildVersion:\t\t24C101\n")
             raise FileNotFoundError(cmd[0])
-        with patch.object(lb.oscompat, "system", return_value="Darwin"), patch.object(lb, "_run", side_effect=run):
+        # os.getuid exists on every real Mac; a Windows host running this simulated-macOS test has none
+        with patch.object(lb.oscompat, "system", return_value="Darwin"), patch.object(lb, "_run", side_effect=run), \
+                patch.object(lb.os, "getuid", create=True, return_value=501):
             facts = lb.environment_facts()
         self.assertEqual(facts["os_name"], "macOS")
         self.assertEqual(facts["macos"]["version"], "15.2")

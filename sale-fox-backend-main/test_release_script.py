@@ -67,6 +67,10 @@ class ReleaseRepo:
         if changelog is not None:
             (r / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
         _git(r, "init", "-q", "-b", "main")
+        # 29 Dec 2026 (GitHub run 52516117510): runners have no global git identity; release.py's own
+        # `git commit` runs in this repo, so the repo carries one (else: exit 128)
+        _git(r, "config", "user.name", "release test")
+        _git(r, "config", "user.email", "release@localhost")
         _git(r, "add", "-A")
         _git(r, "commit", "-q", "-m", "base")
         if branch != "main":

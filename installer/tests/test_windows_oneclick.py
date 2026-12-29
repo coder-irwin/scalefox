@@ -136,8 +136,9 @@ class ChromeInstalledWhenMissingTests(unittest.TestCase):
 
 
 def setup_powershell(bat_text: str) -> str:
-    """The PowerShell program inside Scalefox-Setup.bat (the -Command "..." text)."""
-    return bat_text.split('-Command "', 1)[1].split('"\r\n', 1)[0]
+    """The PowerShell program inside Scalefox-Setup.bat (the -Command "..." text). The file has CRLF line ends; a
+    text-mode read turns them into LF (29 Dec 2026, GitHub Windows: the parse test then took the rest of the .bat)."""
+    return bat_text.replace("\r\n", "\n").split('-Command "', 1)[1].split('"\n', 1)[0]
 
 
 def unbalanced(ps: str) -> str:
