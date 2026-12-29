@@ -2264,6 +2264,30 @@ def _jiomart_cart_down_message(state: dict, pdp: dict | None = None) -> str:
             f"{' ' + said[:1].upper() + said[1:] + '.' if said else ''} Nothing was ordered; try again later.")
 
 
+# 29 Dec 2026 (live, profile 3, probe): after 'Proceed to pay' JioMart kept the cart open with a box 'Remove 1
+# unavailable item / Try alternatives or remove the unavailable items from cart to place the order. [Remove]' (an
+# out-of-stock line already in the account's cart). The run waited 45 s and said only 'Could not find a checkout button'.
+_JIOMART_UNAVAILABLE_JS = r"""
+const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+  return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none'; };
+for (const e of document.querySelectorAll('[role=dialog], [class*=modal i], [class*=popup i], [class*=sheet i], [class*=drawer i]')) {
+  if (!vis(e)) continue;
+  const t = (e.innerText || '').replace(/\s+/g, ' ').trim();
+  const m = t.match(/remove \d+ unavailable items?[^]*?(?:place the order\.?|$)/i);
+  if (m) return m[0].slice(0, 200);
+}
+return '';
+"""
+
+
+def _jiomart_unavailable_prompt(driver) -> str:
+    """JioMart's 'Remove N unavailable item(s)' box after 'Proceed to pay' (its words), or ''. Read-only."""
+    try:
+        return str(driver.execute_script(_JIOMART_UNAVAILABLE_JS) or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _jiomart_require_cart(driver, engine, cart_url: str, when: str) -> dict:
     """_jiomart_load_cart, but a cart that never draws stops the run: nothing about it may be claimed (14:04:42 the
     clean-up said 'verified empty' about a skeleton page whose header counted 2 items)."""
@@ -2630,6 +2654,13 @@ def continue_from_bulk_cart(driver, engine: AutomationEngine, brand_name: str) -
                     # give it up to 45 s (other stores 8 s as before)
                     for _w in range(90 if brand_name == "JioMart" else 16):
                         time.sleep(0.5)
+                        if brand_name == "JioMart" and _w % 4 == 3:
+                            blocked = _jiomart_unavailable_prompt(driver)
+                            if blocked:
+                                raise RuntimeError(
+                                    f"JioMart will not go on to payment: it says '{blocked}'. The cart holds item(s) "
+                                    "JioMart cannot sell now (out of stock). Remove them in the JioMart cart (or use "
+                                    "another profile) and start again. Nothing was removed and nothing was ordered.")
                         if left_cart(driver):
                             engine.log(f"Advanced from the {brand_name} cart to checkout.", "SUCCESS")
                             time.sleep(1)
