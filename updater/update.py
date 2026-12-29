@@ -945,7 +945,10 @@ def wait_health(port: int, timeout: float, expect_version: Optional[str] = None,
         except (urllib.error.URLError, OSError) as exc:
             last = f"/health not reachable ({getattr(exc, 'reason', exc)})"
         time.sleep(interval)
-    waited = int(time.time() - start) if extended else int(timeout)
+    elapsed = time.time() - start
+    # 29 Dec 2026 (GitHub Windows): Windows refuses a connection to a closed port only after ~2 s, so one probe can
+    # outlast the planned wait; say the time really waited
+    waited = int(elapsed) if extended or elapsed > timeout + 1 else int(timeout)
     return False, f"no healthy answer on port {port} within {waited} s (last: {last})"
 
 

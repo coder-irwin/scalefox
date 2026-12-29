@@ -55,6 +55,8 @@ class FolderSource:
         return {"commit": "", "files": sum(1 for p in Path(dest).rglob("*") if p.is_file())}
 
 
+# 29 Dec 2026 (GitHub Windows run 52528537926): the release's updater / launcher / installer are written as bytes,
+# as a real release delivers them (Windows text mode added \r and the byte-for-byte copy checks failed)
 def make_release(root: Path, tag: str, mode: str = "ok", updater_text=None, launcher_text=None,
                  install_text=None) -> Path:
     rel = root / tag
@@ -65,13 +67,13 @@ def make_release(root: Path, tag: str, mode: str = "ok", updater_text=None, laun
     (rel / "requirements.lock").write_text(f"# none for the stub {tag}\n", encoding="utf-8")
     if updater_text is not None:
         (rel / "updater").mkdir()
-        (rel / "updater" / "update.py").write_text(updater_text, encoding="utf-8")
+        (rel / "updater" / "update.py").write_bytes(updater_text.encode("utf-8"))
     if launcher_text is not None or install_text is not None:
         (rel / "installer").mkdir()
         if launcher_text is not None:
-            (rel / "installer" / "launcher.py").write_text(launcher_text, encoding="utf-8")
+            (rel / "installer" / "launcher.py").write_bytes(launcher_text.encode("utf-8"))
         if install_text is not None:
-            (rel / "installer" / "install.py").write_text(install_text, encoding="utf-8")
+            (rel / "installer" / "install.py").write_bytes(install_text.encode("utf-8"))
     return rel
 
 
@@ -528,6 +530,8 @@ class PlainSelftestMessageTests(UpdaterTestCase):
         return plain
 
     def test_mac_message(self):
+        if self.windows:  # this host's real layout is Windows (base class); the Windows subclass checks that wording
+            self.skipTest("Windows layout on this host: WindowsPlainSelftestMessageTests covers the message")
         self.assertIn("running the Scalefox installer again", self.check())
 
 
@@ -595,6 +599,17 @@ class AdaptiveHealthTests(unittest.TestCase):
         ok, detail = update.wait_health(self.port, 0.5, still_starting=lambda: True, max_timeout=2, interval=0.1)
         self.assertFalse(ok)
         self.assertLess(time.time() - t0, 6)
+        self.assertIn("within 2 s", detail)
+
+    def test_message_says_the_time_really_waited_when_one_probe_is_slow(self):
+        """Windows refuses a connection to a closed port only after ~2 s: the first probe alone outlasted the wait,
+        and the message said 'within 0 s' (GitHub Windows run 52528537926)."""
+        def slow_refusal(*a, **k):
+            time.sleep(2.2)
+            raise OSError("[WinError 10061] No connection could be made")
+        with mock.patch.object(update, "local_get", side_effect=slow_refusal):
+            ok, detail = update.wait_health(self.port, 0.5, still_starting=lambda: True, max_timeout=2, interval=0.1)
+        self.assertFalse(ok)
         self.assertIn("within 2 s", detail)
 
     def test_dead_app_is_not_waited_for(self):
