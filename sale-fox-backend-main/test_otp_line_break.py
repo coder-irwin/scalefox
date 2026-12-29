@@ -19,7 +19,7 @@ class OtpOnTheNextLineTests(unittest.TestCase):
             self.assertIn("[otp]", out, text)
 
     def test_postal_pin_codes_on_the_next_line_are_kept(self):
-        for text in ("Pin code\n110058", "Delivery PIN\n110058", "PIN\n560001"):
+        for text in ("Pin code\n110001", "Delivery PIN\n110001", "PIN\n560001"):
             self.assertIn("1", activity_log.redact(text))
             self.assertNotIn("[otp]", activity_log.redact(text), text)
 

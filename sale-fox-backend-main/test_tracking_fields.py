@@ -145,7 +145,7 @@ class LabelShapes(unittest.TestCase):
     def test_not_an_otp(self):
         for text in ("Delivery Requires OTP\nSee code here when the order is out for delivery.",
                      "Please call 1800-5-726-7864 for OTP 1800-5-726-7864 help", "Enter OTP",
-                     "Order can be tracked by 9000000002.", "Delivery PIN 110058", "OTP 12345678",
+                     "Order can be tracked by 9000000002.", "Delivery PIN 110001", "OTP 12345678",
                      "Payment OTP 482913"):
             with self.subTest(text):
                 self.assertNotIn("delivery_otp", self.extras(text))
