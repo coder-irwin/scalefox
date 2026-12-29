@@ -1,8 +1,8 @@
 """The client's order sheet (29 Dec 2026, owner): a second Excel download in the client's own format.
 
 The client's sheet (client_format_1229/in/format.xlsx, Sheet1) has 24 columns in a fixed order; their example row is
-1 | NOV | 14 | TESTRAJ | TESTRAJ | 9876500001 | OD200000000000000001 | 1111 | 1111 | ACME FUND | FLIPKART | IPHONE 17 256 |
-GREEN | 88730 | | | 16 Nov 2026 | DELIVERED | FMPP1000000001 | 135790 | 9876500001 | DONE | | MEERA.
+1 | NOV | 14 | TESTRAJ | TESTRAJ | 9123456789 | OD200000000000000001 | 1111 | 1111 | ACME FUND | FLIPKART | IPHONE 17 256 |
+GREEN | 88730 | | | 16 Nov 2026 | DELIVERED | FMPP1000000001 | 135790 | 9123456789 | DONE | | MEERA.
 Made-up people, phones and order ids only (the example row's shape, not a real order); nothing is contacted.
 """
 import io
@@ -24,12 +24,12 @@ CLIENT_HEADER = ["SNO", "MONTH", "DATE", "SHIP TO", "BILL TO", "ACCOUNT ID", "OR
 CLIENT_WIDTHS = {"D": 14.7, "E": 11.3, "F": 28.8, "G": 22.6, "J": 12.8, "K": 12.4, "L": 20.4, "R": 14.1, "S": 23.2,
                  "U": 11.0, "W": 10.8}
 
-ADDRESS = str({"id": "a1", "label": "Home", "name": "Testraj", "mobile": "9876500001", "house": "Flat 1, Test Tower",
+ADDRESS = str({"id": "a1", "label": "Home", "name": "Testraj", "mobile": "9123456789", "house": "Flat 1, Test Tower",
                "area": "Test Road", "city": "New Delhi", "state": "Delhi", "pincode": "110001", "type": "Home"})
 
 
 def example_row(**extra):
-    row = {"recorded_at": "2026-11-14 10:12:00", "store": "Flipkart", "account": "3", "login_email": "9876500001",
+    row = {"recorded_at": "2026-11-14 10:12:00", "store": "Flipkart", "account": "3", "login_email": "9123456789",
            "delivery_address": ADDRESS, "product_name": "Apple iPhone 17 (Green, 256 GB)",
            "order_id": "OD200000000000000001", "status": "Confirmed", "card_last4": "1111", "quantity": "1",
            "unit_price": 88730.0, "total_amount": 88730.0, "owner": ""}
@@ -66,9 +66,9 @@ class ClientSheetLayoutTests(unittest.TestCase):
     def test_example_row_comes_out_like_the_clients(self):
         ws = self.build([example_row()]).worksheets[0]
         got = [c.value for c in ws[2]]
-        self.assertEqual(got, [1, "NOV", 14, "TESTRAJ", "TESTRAJ", "9876500001", "OD200000000000000001", 1111, 1111,
+        self.assertEqual(got, [1, "NOV", 14, "TESTRAJ", "TESTRAJ", "9123456789", "OD200000000000000001", 1111, 1111,
                                "ACME FUND", "FLIPKART", "IPHONE 17 256", "GREEN", 88730, None, None,
-                               datetime(2026, 11, 16), "DELIVERED", "FMPP1000000001", 135790, 9876500001, None, None,
+                               datetime(2026, 11, 16), "DELIVERED", "FMPP1000000001", 135790, 9123456789, None, None,
                                "MEERA"])
         cells = {h: c for h, c in zip(CLIENT_HEADER, ws[2])}
         self.assertEqual(cells["ACCOUNT ID"].data_type, "s")   # text: Excel never turns it into 7.83E+09
