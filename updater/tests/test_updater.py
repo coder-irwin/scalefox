@@ -805,7 +805,9 @@ class GitHubSourceTests(unittest.TestCase):
         src = update.GitHubSource("acme/scalefox")
         with self.gh({"/tarball/v1.1.0": tar}):
             info = src.fetch("v1.1.0", self.dest, lambda *a, **k: None)
-        self.assertEqual(self.urls, ["https://api.github.com/repos/acme/scalefox/tarball/v1.1.0"])
+        # 29 Dec 2026: the release JSON is asked first (SHA256SUMS assets); this release has none -> source tarball
+        self.assertEqual(self.urls, ["https://api.github.com/repos/acme/scalefox/releases/tags/v1.1.0",
+                                     "https://api.github.com/repos/acme/scalefox/tarball/v1.1.0"])
         self.assertEqual((self.dest / "sale-fox-backend-main" / "app.py").read_text(), "app = None\n")
         self.assertEqual(update.find_app_dir(self.dest), self.dest / "sale-fox-backend-main")
         self.assertTrue((self.dest / "requirements.lock").exists())

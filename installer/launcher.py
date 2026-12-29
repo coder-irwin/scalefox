@@ -824,6 +824,151 @@ def wait_for_display(timeout: float, poll: float = 2.0, runner=None, should_stop
         time.sleep(poll)
 
 
+# --------------------------------------------------------------------------- interrupted update (G3)
+
+# updater/update.py writes <install>/update-pending.json before it stops the app for a switch and removes it when the
+# update has finished or was rolled back. A marker found at launcher start, while no updater holds <install>/update.lock
+# and its writer is gone, means the update was killed half way: the launcher finishes it (the new version starts and
+# answers /health -> `update.py --finish-pending`) or undoes it (`update.py --restore-pending`: old version back, data
+# restored from the update's backup) before it starts the app. update.py does the file work; the launcher only decides.
+PENDING_FILE = "update-pending.json"
+PENDING_FAILED_FILE = "update-pending.failed.json"
+UPDATE_LOCK_FILE = "update.lock"
+PENDING_RESTORE_TIMEOUT = 900.0
+PENDING_FINISH_TIMEOUT = 120.0
+
+
+def read_pending_update(install_root: Path) -> Optional[dict]:
+    try:
+        with open(Path(install_root) / PENDING_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("to") else None
+
+
+def update_lock_free(install_root: Path) -> bool:
+    """True when no updater holds <install>/update.lock (the same OS lock update.py's FileLock takes; it is released
+    by the OS when the updater dies). Only probes: the lock is released again at once."""
+    path = Path(install_root) / UPDATE_LOCK_FILE
+    if not path.exists():
+        return True
+    try:
+        fh = open(path, "a+")
+    except OSError:
+        return False
+    try:
+        if system_name() == "Windows":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+    finally:
+        fh.close()
+
+
+def pending_writer_alive(pending: dict) -> bool:
+    """The process that wrote the marker still runs update.py (e.g. the new release's updater whose parent died)."""
+    try:
+        pid = int(pending.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    return bool(pid) and pid != os.getpid() and pid_alive(pid) and "update.py" in process_cmdline(pid).lower()
+
+
+def current_tag(install_root: Path) -> Optional[str]:
+    """The tag `current` names (macOS / Linux symlink target name, Windows current.txt), even if its folder is gone."""
+    link = Path(install_root) / "current"
+    if link.is_symlink():
+        try:
+            return Path(os.readlink(str(link))).name or None
+        except OSError:
+            return None
+    try:
+        tag = (Path(install_root) / "current.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return tag if SAFE_NAME_RE.match(tag) else None
+
+
+def pending_action(pending: dict, current: Optional[str], marker_mtime: float = 0.0,
+                   install_state_mtime: float = 0.0):
+    """(action, why) for an interrupted update. action: "trial" (the new version is in place: start it; healthy ->
+    finish, else undo), "restore" (undo before starting), "drop" (nothing to do: remove the marker). Pure function."""
+    frm, to, phase = pending.get("from"), pending.get("to"), pending.get("phase")
+    if install_state_mtime and marker_mtime and install_state_mtime > marker_mtime + 1:
+        return "drop", "the installer ran after the interrupted update; its result is kept"
+    if current == to:
+        if phase == "switched":
+            return "trial", f"{to} is in place; starting it to see whether it is healthy"
+        return "restore", f"the update to {to} was being rolled back"
+    if current is not None and current == frm:
+        if phase == "stopping":
+            return "drop", f"the update stopped before the switch; {frm} was not changed"
+        return "restore", f"{frm} is current again; putting back what the update had changed"
+    return "drop", f"the current version ({current}) is neither {frm} nor {to}"
+
+
+def updater_command(install_root: Path, mode: str) -> List[str]:
+    """`<python> <install>/update.py <mode> --json --quiet` with this launcher's interpreter (python.exe rather than
+    pythonw.exe on Windows, so the updater's output can be read; Smart App Control allows python.exe)."""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").is_file():
+        exe = exe.parent / "python.exe"
+    return [str(exe), str(Path(install_root) / "update.py"), mode, "--json", "--quiet"]
+
+
+def run_updater(install_root: Path, data_root: Path, port: int, mode: str, timeout: float):
+    """(exit code, message) of update.py <mode>. 127 when update.py is missing or cannot run."""
+    if not (Path(install_root) / "update.py").is_file():
+        return 127, f"{Path(install_root) / 'update.py'} is missing"
+    env = {k: v for k, v in os.environ.items() if k not in SCRUB_ENV}
+    env.update({"SCALEFOX_HOME": str(install_root), "SCALEFOX_DATA_DIR": str(data_root), "SCALEFOX_PORT": str(port),
+                "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"})
+    kw = {"creationflags": 0x08000000} if system_name() == "Windows" else {}  # CREATE_NO_WINDOW
+    try:
+        out = subprocess.run(updater_command(install_root, mode), capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=timeout, cwd=str(install_root), env=env,
+                             stdin=subprocess.DEVNULL, **kw)
+    except subprocess.TimeoutExpired:
+        return 124, f"update.py {mode} did not finish within {timeout:.0f}s"
+    except OSError as exc:
+        return 127, f"update.py {mode} could not start: {exc}"
+    message = ""
+    try:
+        message = str((json.loads((out.stdout or "").strip() or "{}") or {}).get("message") or "")
+    except ValueError:
+        pass
+    tail = "\n".join(((out.stderr or "") + (out.stdout or "")).strip().splitlines()[-6:])
+    return out.returncode, message or tail
+
+
+def point_current_at(install_root: Path, tag: str) -> None:
+    """Fallback when update.py cannot undo: `current` back to `tag` (same file rules as the updater)."""
+    root = Path(install_root)
+    link = root / "current"
+    if link.is_symlink() or (system_name() != "Windows" and not (root / "current.txt").exists()):
+        tmp = root / f".current.launcher.{os.getpid()}"
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        os.symlink(os.path.join("releases", tag), str(tmp))
+        os.replace(str(tmp), str(link))
+        return
+    tmp = root / f".current.txt.launcher.{os.getpid()}"
+    tmp.write_text(tag + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(root / "current.txt"))
+
+
 # --------------------------------------------------------------------------- supervisor
 
 def _env_float(name: str, default: float) -> float:
@@ -865,6 +1010,80 @@ class Supervisor:
         self.stable_after = _env_float("SCALEFOX_STABLE_AFTER", STABLE_AFTER)
         self.keep_awake = KeepAwake(enabled=os.environ.get("SCALEFOX_KEEP_AWAKE", "1") != "0")
         self.restarts = 0
+        self.pending_trial: Optional[dict] = None  # G3: interrupted update whose new version is being tried
+
+    # -- interrupted update (G3)
+    def handle_pending_update(self) -> Optional[str]:
+        """Called once before the first app start. Returns the action taken (None = no marker)."""
+        pending = read_pending_update(self.install_root)
+        if pending is None:
+            return None
+        frm, to, phase = pending.get("from"), pending.get("to"), pending.get("phase")
+        if not update_lock_free(self.install_root) or pending_writer_alive(pending):
+            log.info("update %s -> %s in progress (update.lock held or its updater still runs); leaving it to the "
+                     "updater", frm, to)
+            return "busy"
+        marker = self.install_root / PENDING_FILE
+        try:
+            marker_mtime = marker.stat().st_mtime
+        except OSError:
+            marker_mtime = 0.0
+        try:
+            state_mtime = (self.install_root / "install-state.json").stat().st_mtime
+        except OSError:
+            state_mtime = 0.0
+        current = current_tag(self.install_root)
+        action, why = pending_action(pending, current, marker_mtime, state_mtime)
+        log.warning("interrupted update found: %s -> %s, stopped at '%s' (current: %s): %s", frm, to, phase, current,
+                    why)
+        if action == "drop":
+            try:
+                marker.unlink()
+                log.info("removed the interrupted-update marker (nothing to finish or undo)")
+            except OSError as exc:
+                log.warning("could not remove %s: %s", marker, exc)
+        elif action == "restore":
+            self.undo_pending(pending, why)
+        elif action == "trial":
+            self.pending_trial = pending
+        return action
+
+    def undo_pending(self, pending: dict, why: str) -> bool:
+        frm, to = pending.get("from"), pending.get("to")
+        log.warning("undoing the interrupted update %s -> %s (%s)", frm, to, why)
+        code, message = run_updater(self.install_root, self.data_root, self.port, "--restore-pending",
+                                    PENDING_RESTORE_TIMEOUT)
+        if code == 0:
+            log.info("interrupted update undone: %s", message)
+            return True
+        log.error("update.py --restore-pending failed (exit %s): %s", code, message)
+        marker = self.install_root / PENDING_FILE
+        if frm and SAFE_NAME_RE.match(str(frm)) and (self.install_root / "releases" / frm).is_dir() \
+                and update_lock_free(self.install_root):
+            try:
+                point_current_at(self.install_root, frm)
+                log.error("switched back to %s myself; the data backup %s was NOT restored automatically (restore "
+                          "it with update.py --restore-pending, or send the logs to the developer)", frm,
+                          pending.get("backup"))
+            except OSError as exc:
+                log.error("could not switch back to %s: %s", frm, exc)
+        try:
+            os.replace(str(marker), str(self.install_root / PENDING_FAILED_FILE))  # never retried at every start
+        except OSError:
+            pass
+        return False
+
+    def finish_pending_trial(self) -> None:
+        pending, self.pending_trial = self.pending_trial, None
+        if pending is None:
+            return
+        code, message = run_updater(self.install_root, self.data_root, self.port, "--finish-pending",
+                                    PENDING_FINISH_TIMEOUT)
+        if code == 0:
+            log.info("interrupted update to %s finished: %s", pending.get("to"), message)
+        else:
+            log.warning("could not record the finished update to %s (exit %s: %s); tried again at the next start",
+                        pending.get("to"), code, message)
 
     # -- helpers
     def request_stop(self, *_args) -> None:
@@ -992,6 +1211,10 @@ class Supervisor:
     # -- main loop
     def run_forever(self) -> int:
         self.kill_stale_app()
+        try:
+            self.handle_pending_update()
+        except Exception:  # noqa: BLE001 - the app must start anyway
+            log.exception("checking for an interrupted update failed")
         wait_for_display(_env_float("SCALEFOX_DISPLAY_WAIT", DISPLAY_WAIT), should_stop=self._should_stop)
         attempt = 0
         last_awake = 0.0
@@ -1020,6 +1243,8 @@ class Supervisor:
                             healthy_since = time.monotonic()
                             log.info("app healthy after %.1fs (GET %s)", healthy_since - started,
                                      health_url(self.port))
+                            if self.pending_trial is not None:
+                                self.finish_pending_trial()
                         if fails:
                             log.info("health recovered after %d failed check(s)", fails)
                         fails = 0
@@ -1044,6 +1269,11 @@ class Supervisor:
                 time.sleep(0.5)
             if self.stopping:
                 break
+            if self.pending_trial is not None and healthy_since is None:
+                # the new version of an interrupted update did not start: undo it, then the old version starts
+                pending, self.pending_trial = self.pending_trial, None
+                self.stop_child("undoing the interrupted update")
+                self.undo_pending(pending, f"{pending.get('to')} did not start ({reason})")
             attempt += 1
             self.restarts += 1
             delay = backoff_delay(attempt, self.backoff_base, self.backoff_max)

@@ -18,8 +18,21 @@ Flow of --apply (see README.md):
     latest tag -> compare with VERSION -> refuse while any store run is busy -> back up the data folder
     (everything except chrome-profiles, logs, backups, run, *.tmp; verified file by file) -> fetch the tag into
     releases/<tag> -> new venv-<tag> with uv -> self-test on a spare port with a throwaway copy of the data
-    -> busy re-check -> switch `current` -> restart the launcher -> /health on the live port within 90 s.
+    -> busy re-check -> switch `current` -> restart the launcher -> /health on the live port within 90 s
+    (longer, up to LIVE_HEALTH_MAX, while the new app's process is alive and simply has not answered yet).
     Any failure after the switch: stop the app, switch back, restore the data backup, start the old version.
+
+Two stages (29 Dec 2026, G1): once the new release is fetched, the INSTALLED updater hands the rest (venv, self-test,
+switch, health, rollback) to the NEW release's own updater/update.py (`--continue-update`, same Python), so a fix to
+the updater ships through the Update button. A release whose updater cannot start (missing, does not compile, no
+HANDOVER_API, exits without taking over) is installed by the installed updater as before. In the switch window (old
+app stopped) launcher.py, install.py and the start-at-login entry (Windows task XML / macOS LaunchAgent plist) are
+refreshed from the new release; a rollback puts the old ones back.
+
+Switch-pending marker (G3): <install>/update-pending.json is written before the live app is stopped and removed when
+the update has finished or was rolled back. If the update is killed half way, the launcher (at its next start) or the
+next update finishes it (new version healthy) or undoes it (old version back, data restored from the backup):
+`--finish-pending` / `--restore-pending`.
 
 Data root rule: this file only ever writes inside <data>/backups and <data>/logs, except when restoring a
 backup after a failed update (and then only files that the backup holds; files the new version created are
@@ -31,9 +44,11 @@ import argparse
 import contextlib
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import signal
@@ -45,6 +60,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
@@ -65,6 +81,11 @@ DEFAULT_PORT = 5077
 KEEP_RELEASES = 2
 KEEP_BACKUPS = 5
 LIVE_HEALTH_TIMEOUT = 90
+# G5 (29 Dec 2026): a slow PC (Defender scanning a fresh venv) can need longer for the first start. After the base wait
+# (LIVE_HEALTH_TIMEOUT, or 3x the self-test's start time when that is longer) the wait goes on, up to LIVE_HEALTH_MAX,
+# ONLY while the app process named by <data>/run/app.pid is alive and /health has given no HTTP answer at all. A dead
+# app, or one that answers with an error or another version, fails at the base wait as before.
+LIVE_HEALTH_MAX = 240
 SELFTEST_HEALTH_TIMEOUT = 60
 STOP_TIMEOUT = 30
 # Top-level names in the data root that are never backed up or restored: chrome-profiles (listed only), our own
@@ -102,6 +123,14 @@ TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$")
 # Folders searched for app.py, first match wins. MUST stay identical to APP_DIR_CANDIDATES in installer/launcher.py
 # (a test compares them) so the self-test checks exactly the app the launcher will run.
 APP_DIR_CANDIDATES = ("", "backend", "sale-fox-backend-main")
+# Two-stage update (G1). The installed updater runs the new release's updater only if that file has this line with
+# the same number (`--continue-update` protocol below). Bump it only together with an incompatible protocol change.
+HANDOVER_API = 1
+HANDOVER_ENV = "SCALEFOX_UPDATE_HANDOVER"  # "0": never hand over (escape hatch; the installed updater does it all)
+# Files the installer copies into the install root (installer/README.md step 7), refreshed by an update in the switch
+# window: (name in the install root, path in the release). update.py itself is replaced only after a successful update.
+SUPPORT_FILES = (("launcher.py", "installer/launcher.py"), ("install.py", "installer/install.py"))
+SETUP_BAT_URL = f"https://github.com/{REPO}/releases/latest/download/Scalefox-Setup.bat"
 
 # Started with the NEW venv's python inside the release's app folder: imports app and serves its WSGI object
 # without running app.py's __main__ block (no schedulers, no browsers during the self-test).
@@ -150,6 +179,36 @@ class Refused(UpdateError):
     """Nothing was changed: busy run, another update running, nothing kept to roll back to."""
 
 
+class ChecksumError(UpdateError):
+    """The downloaded release does not match the SHA256SUMS published with it (or is not listed there)."""
+
+
+# Release assets (29 Dec 2026, pipeline audit G5; built by .github/workflows/support/release_assets.py from v1.0.7 on):
+# Scalefox-vX.Y.Z.tar.gz (the code, one top folder) + SHA256SUMS ("<sha256>  <file name>" per line). A release that
+# lists SHA256SUMS is installed ONLY from its verified tarball asset; one without it (older releases) from GitHub's
+# source tarball as before.
+SUMS_ASSET = "SHA256SUMS"
+_SUMS_LINE = re.compile(r"^([0-9a-fA-F]{64}) [ *](\S.*)$")
+
+
+def release_tarball_name(tag: str) -> str:
+    return f"Scalefox-{tag}.tar.gz"
+
+
+def parse_sums(text: str) -> Dict[str, str]:
+    """{file name: sha256} from SHA256SUMS (same rule as release_assets.py: a malformed line is an error)."""
+    out: Dict[str, str] = {}
+    for n, line in enumerate((text or "").splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        m = _SUMS_LINE.match(line)
+        if not m:
+            raise ChecksumError("fetch", f"{SUMS_ASSET} line {n} is not '<sha256>  <name>': {line[:80]!r}")
+        out[m.group(2).strip()] = m.group(1).lower()
+    return out
+
+
 # ------------------------------------------------------------------------------------------------- layout
 def _abs(p) -> str:
     return os.path.normcase(os.path.abspath(str(p)))
@@ -188,6 +247,8 @@ class Layout:
     lock_file = property(lambda self: self.home / "update.lock")
     current_link = property(lambda self: self.home / "current")
     current_txt = property(lambda self: self.home / "current.txt")
+    pending_file = property(lambda self: self.home / "update-pending.json")  # G3 switch-pending marker
+    handover_file = property(lambda self: self.home / "update-handover.json")  # G1: the new updater took over
 
     def release_dir(self, tag: str) -> Path:
         return self.releases / tag
@@ -477,6 +538,7 @@ class GitHubSource:
 
     def __init__(self, repo: str = REPO, api: str = GITHUB_API, timeout: int = 30):
         self.repo, self.api, self.timeout = repo, api.rstrip("/"), timeout
+        self._releases: Dict[str, dict] = {}  # release JSON seen by latest() / is_published(): fetch() reuses it
 
     def describe(self) -> str:
         return f"github:{self.repo}"
@@ -485,9 +547,8 @@ class GitHubSource:
         if not re.match(r"^[\w.-]+/[\w.-]+$", self.repo) or self.repo.startswith("OWNER/"):
             raise UpdateError("check", f"update source is not configured (REPO = {self.repo!r})")
 
-    def _get(self, url: str, none_on_404: bool = False) -> Optional[bytes]:
-        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
-                                                   "User-Agent": "scalefox-updater"})
+    def _get(self, url: str, none_on_404: bool = False, accept: str = "application/vnd.github+json") -> Optional[bytes]:
+        req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "scalefox-updater"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return resp.read()
@@ -526,21 +587,72 @@ class GitHubSource:
             rel = self._get_json("/releases/latest", none_on_404=True)
             rels = [rel] if rel else []
         tags = [r["tag_name"] for r in rels if self._offerable(r, allow_prerelease)]
+        for r in rels:
+            if self._offerable(r, allow_prerelease):
+                self._releases[r["tag_name"]] = r
         return pick_latest(tags, allow_prerelease)
 
     def is_published(self, tag: str, allow_prerelease: bool = False) -> bool:
         rel = self._get_json(f"/releases/tags/{tag}", none_on_404=True)
-        return bool(rel) and rel.get("tag_name") == tag and self._offerable(rel, allow_prerelease)
+        ok = bool(rel) and rel.get("tag_name") == tag and self._offerable(rel, allow_prerelease)
+        if ok:
+            self._releases[tag] = rel
+        return ok
+
+    def _release(self, tag: str) -> Optional[dict]:
+        rel = self._releases.get(tag)
+        if rel is None:
+            try:
+                rel = self._get_json(f"/releases/tags/{tag}", none_on_404=True)
+            except UpdateError as exc:
+                raise UpdateError("fetch", exc.reason) from exc
+        return rel if isinstance(rel, dict) and rel.get("tag_name") == tag else None
+
+    def _asset(self, asset: dict, what: str) -> bytes:
+        url = str(asset.get("browser_download_url") or "")
+        if not url.startswith(("https://", "http://")):
+            raise ChecksumError("fetch", f"the release lists {what} without a download address")
+        try:
+            body = self._get(url, accept="application/octet-stream")
+        except UpdateError as exc:
+            raise UpdateError("fetch", f"{what} could not be downloaded: {exc.reason}") from exc
+        return body or b""
 
     def fetch(self, tag: str, dest: Path, log: Callable) -> dict:
+        """The release's Scalefox-<tag>.tar.gz, verified against its SHA256SUMS (and GitHub's per-asset digest when
+        given). Only a release WITHOUT SHA256SUMS (made before v1.0.7) is fetched as GitHub's source tarball."""
         self._check_repo()
-        try:
-            body = self._get(f"{self.api}/repos/{self.repo}/tarball/{tag}")
-        except UpdateError as exc:
-            raise UpdateError("fetch", exc.reason) from exc
         import io
+        rel = self._release(tag)
+        assets = {str(a.get("name")): a for a in ((rel or {}).get("assets") or []) if isinstance(a, dict)}
+        if SUMS_ASSET not in assets:
+            log(f"{tag} publishes no {SUMS_ASSET} (a release from before v1.0.7): using GitHub's source tarball "
+                "(checked by HTTPS only)")
+            try:
+                body = self._get(f"{self.api}/repos/{self.repo}/tarball/{tag}")
+            except UpdateError as exc:
+                raise UpdateError("fetch", exc.reason) from exc
+            info = _safe_extract_tar(io.BytesIO(body), dest, log)
+            info["source"] = self.describe()
+            return info
+        name = release_tarball_name(tag)
+        sums = parse_sums(self._asset(assets[SUMS_ASSET], SUMS_ASSET).decode("utf-8", errors="replace"))
+        if name not in sums:
+            raise ChecksumError("fetch", f"{name} is not listed in the release's {SUMS_ASSET}; refusing to install it")
+        if name not in assets:
+            raise ChecksumError("fetch", f"{SUMS_ASSET} lists {name} but the release has no such file")
+        body = self._asset(assets[name], name)
+        digest = hashlib.sha256(body).hexdigest()
+        if digest != sums[name]:
+            raise ChecksumError("fetch", f"{name} does not match the release's {SUMS_ASSET} (downloaded sha256 "
+                                         f"{digest}, published {sums[name]}); refusing to install it")
+        given = str(assets[name].get("digest") or "")
+        if given.lower().startswith("sha256:") and given[7:].lower() != digest:
+            raise ChecksumError("fetch", f"{name} does not match GitHub's digest for it ({given}); refusing to "
+                                         "install it")
+        log(f"{name}: sha256 {digest} matches the release's {SUMS_ASSET}")
         info = _safe_extract_tar(io.BytesIO(body), dest, log)
-        info["source"] = self.describe()
+        info.update(source=f"{self.describe()} asset {name}", sha256=digest)
         return info
 
 
@@ -775,21 +887,51 @@ def selftest_port(live_port: int, tries: int = SELFTEST_PORT_TRIES,
     raise UpdateError("selftest", f"no free port for the self-test near {live_port + SELFTEST_PORT_OFFSET}")
 
 
+def _same_version(a: str, b: str) -> bool:
+    """'v1.0.7' and '1.0.7' are the same version (the app's /health and a tag may differ in the leading v)."""
+    return str(a or "").strip().lstrip("vV") == str(b or "").strip().lstrip("vV")
+
+
 def wait_health(port: int, timeout: float, expect_version: Optional[str] = None,
-                proc: Optional[subprocess.Popen] = None, interval: float = 0.4) -> Tuple[bool, str]:
-    """(True, version) once GET /health is 200 (and, if the app reports a version, it is the expected one)."""
-    deadline, last = time.time() + timeout, "no answer yet"
-    while time.time() < deadline:
+                proc: Optional[subprocess.Popen] = None, interval: float = 0.4,
+                still_starting: Optional[Callable[[], bool]] = None, max_timeout: Optional[float] = None,
+                log: Optional[Callable[..., None]] = None) -> Tuple[bool, str]:
+    """(True, version) once GET /health is 200 (and, if the app reports a version, it is the expected one).
+
+    G5: after `timeout`, the wait goes on in 10 s steps up to `max_timeout` while `still_starting()` is True AND
+    /health never gave an HTTP answer (connection refused / timed out only). An app that answers with an error or with
+    another version, or whose process is gone, fails at `timeout` as before."""
+    start = time.time()
+    deadline, last = start + timeout, "no answer yet"
+    hard = start + max(timeout, max_timeout or 0)
+    answered = extended = False
+    while True:
+        now = time.time()
+        if now >= deadline:
+            if still_starting is None or answered or now >= hard:
+                break
+            try:
+                alive = bool(still_starting())
+            except Exception:  # noqa: BLE001 - a probe problem never extends the wait
+                alive = False
+            if not alive:
+                break
+            if not extended and log is not None:
+                log(f"/health on port {port} has not answered after {int(now - start)} s, but the app process is "
+                    f"alive (still starting, slow computer?); waiting up to {int(hard - start)} s in total")
+            extended = True
+            deadline = min(hard, now + 10)
         if proc is not None and proc.poll() is not None:
             return False, f"the app exited with code {proc.returncode} before /health answered"
         try:
             code, body = local_get(port, "/health", timeout=3)
+            answered = True
             if code == 200:
                 try:
                     version = (json.loads(body.decode("utf-8") or "{}") or {}).get("version") or ""
                 except (ValueError, AttributeError):
                     version = ""
-                if expect_version and version and version != expect_version:
+                if expect_version and version and not _same_version(version, expect_version):
                     last = f"/health is answered by version {version}, expected {expect_version}"
                 else:
                     return True, version
@@ -798,7 +940,8 @@ def wait_health(port: int, timeout: float, expect_version: Optional[str] = None,
         except (urllib.error.URLError, OSError) as exc:
             last = f"/health not reachable ({getattr(exc, 'reason', exc)})"
         time.sleep(interval)
-    return False, f"no healthy answer on port {port} within {int(timeout)} s (last: {last})"
+    waited = int(time.time() - start) if extended else int(timeout)
+    return False, f"no healthy answer on port {port} within {waited} s (last: {last})"
 
 
 def wait_port_free(port: int, timeout: float) -> bool:
@@ -1028,6 +1171,142 @@ def _read_pid(path: Path) -> int:
         return int(path.read_text(encoding="utf-8").strip() or "0")
     except (OSError, ValueError):
         return 0
+
+
+def _pid_alive(pid: int) -> bool:
+    """Is process `pid` running? Windows: tasklist (never os.kill: that terminates it); POSIX: kill(pid, 0)."""
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        return _win_pid_alive(pid, run_cmd)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _pid_cmdline(pid: int) -> str:
+    """Full command line of `pid` ('' when unknown)."""
+    if os.name == "nt":
+        return _win_cmdline(pid, run_cmd)
+    try:
+        out = run_cmd(["ps", "-o", "command=", "-p", str(int(pid))], timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (out.stdout or "").strip() if out.returncode == 0 else ""
+
+
+def app_process_alive(layout: "Layout") -> bool:
+    """G5: the live app process named by <data>/run/app.pid (written by the launcher when it starts the app) is alive
+    and its command line is this install's app.py. Used only to decide whether a slow /health may wait longer."""
+    pid = _read_pid(layout.data / "run" / "app.pid")
+    if pid <= 0 or pid == os.getpid() or not _pid_alive(pid):
+        return False
+    return _is_app_cmdline(_pid_cmdline(pid), layout.home, windows=(os.name == "nt"))
+
+
+def _pid_runs_updater(pid: int) -> bool:
+    """A live process whose command line runs update.py (the writer of a switch-pending marker / hand-over file)."""
+    return bool(pid) and pid != os.getpid() and _pid_alive(pid) and "update.py" in _pid_cmdline(pid).lower()
+
+
+def _parent_alive(pid: Optional[int]) -> bool:
+    """Stage 2: is `pid` (the installed updater that holds update.lock) still our parent and running?"""
+    if not pid:
+        return False
+    try:
+        if os.getppid() != int(pid):
+            return False
+    except (OSError, ValueError):
+        return False
+    return os.name != "nt" or _pid_alive(int(pid))  # Windows keeps reporting a dead parent's pid
+
+
+def _run_handover(cmd: List[str], env: Dict[str, str], cwd: str) -> subprocess.CompletedProcess:
+    """G1: run the new release's updater and wait for it (it has its own time limit on every step). List arguments,
+    never one joined string: install folders with spaces / non-ASCII letters stay intact on Windows."""
+    return subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          cwd=cwd, env=env, stdin=subprocess.DEVNULL, **_no_window_kw())
+
+
+def _parse_json_result(text: str) -> Optional[dict]:
+    """The JSON object a `--json` run printed (the whole stdout, or its last {...} block)."""
+    text = (text or "").strip()
+    for cand in (text, text[text.find("{"):] if "{" in text else ""):
+        if not cand:
+            continue
+        try:
+            obj = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+def _decode_xml(raw: Optional[bytes]) -> Optional[str]:
+    """Text of a task XML file (install.py writes UTF-16 with a BOM; a hand-made copy may be UTF-8)."""
+    if raw is None:
+        return None
+    for enc in (("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ()) + ("utf-8-sig", "utf-16"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _norm_xml(text: str) -> str:
+    """Task XML compared without line-ending / trailing-space differences (Windows writes CRLF)."""
+    return "\n".join(line.rstrip() for line in (text or "").replace("\r\n", "\n").strip().split("\n"))
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode_from: Optional[Path] = None) -> None:
+    """Write bytes exactly (no newline translation) via a temp file + replace (retried while a reader holds it)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode_from is not None:
+            with contextlib.suppress(OSError):
+                shutil.copymode(str(mode_from), tmp)
+        else:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, 0o644)
+        _retry_os(os.replace, tmp, str(path), attempts=20, delay=0.1)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _load_module_isolated(path: Path, name: str):
+    """Import a release's installer/install.py (stdlib only; it imports its sibling launcher.py) without leaving its
+    `launcher` module, sys.path entry or a __pycache__ folder behind in this process / the release."""
+    saved_path, saved_launcher, saved_nobc = list(sys.path), sys.modules.get("launcher"), sys.dont_write_bytecode
+    try:
+        sys.modules.pop("launcher", None)
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location(name, str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        return module
+    finally:
+        sys.path[:] = saved_path
+        sys.dont_write_bytecode = saved_nobc
+        if saved_launcher is not None:
+            sys.modules["launcher"] = saved_launcher
+        else:
+            sys.modules.pop("launcher", None)
 
 
 def _win_stop_pid(pid: int, runner, grace: float = 3.0) -> bool:
@@ -1652,7 +1931,9 @@ class Updater:
                  live_health_timeout: float = LIVE_HEALTH_TIMEOUT,
                  selftest_health_timeout: float = SELFTEST_HEALTH_TIMEOUT,
                  stop_timeout: float = STOP_TIMEOUT, http_timeout: float = 5,
-                 keep_backups: int = KEEP_BACKUPS, keep_releases: int = KEEP_RELEASES):
+                 keep_backups: int = KEEP_BACKUPS, keep_releases: int = KEEP_RELEASES,
+                 live_health_max: float = LIVE_HEALTH_MAX, handover: Optional[bool] = None,
+                 handover_runner: Optional[Callable] = None, handover_python: Optional[str] = None):
         self.layout = layout or Layout()
         self.source = source or make_source()
         self.installer = installer or UvInstaller()
@@ -1663,7 +1944,18 @@ class Updater:
         self.selftest_health_timeout = selftest_health_timeout
         self.stop_timeout, self.http_timeout = stop_timeout, http_timeout
         self.keep_backups, self.keep_releases = keep_backups, keep_releases
+        self.live_health_max = live_health_max
+        # G1 hand-over to the new release's updater: None = on unless SCALEFOX_UPDATE_HANDOVER=0. runner/python are
+        # test hooks (the real updater runs the new update.py as a child process with this same Python).
+        self.handover = handover
+        self.handover_runner = handover_runner or _run_handover
+        self.handover_python = handover_python
         self._status: dict = {}
+        self._ctx: dict = {}              # what the running update has done so far (phase, from, to, backup)
+        self._support_backups: dict = {}  # launcher.py / install.py / autostart entry kept for a rollback
+        self._selftest_start_s = 0.0      # how long the self-test app took to answer /health (G5 hint)
+        self._lock_owner: Optional[int] = None  # stage 2: the installed updater (our parent) holds update.lock
+        self._own_lock: Optional[FileLock] = None
 
     @property
     def restarter(self):
@@ -1688,6 +1980,9 @@ class Updater:
             _atomic_write(self.layout.status_file, json.dumps(self._status, indent=1))
 
     def _finish(self, result: dict) -> dict:
+        if result.pop("_adopted", False):  # the new release's updater wrote the final status and RESULT line itself
+            self.log(f"hand-over finished: the new updater's result is '{'ok' if result.get('ok') else 'failed'}'")
+            return result
         result["duration_s"] = round(time.time() - getattr(self, "_t0", time.time()), 1)
         state = "ok" if result.get("ok") else ("refused" if result.get("refused") else "failed")
         self._status.update({"state": state, "percent": 100 if result.get("ok") else self._status.get("percent", 0),
@@ -1797,9 +2092,20 @@ class Updater:
             raise UpdateError("restart", f"the running app did not stop within {int(self.stop_timeout)} s "
                                          f"(port {self.layout.port} still in use)")
 
+    def _health_timeouts(self) -> Tuple[float, float]:
+        """(base, max) seconds for the live /health wait (G5): base = the configured wait, or 3x the self-test start
+        time when that is longer; max = LIVE_HEALTH_MAX (never below base)."""
+        base = max(float(self.live_health_timeout), 3.0 * float(self._selftest_start_s or 0))
+        return base, max(base, float(self.live_health_max))
+
+    def _app_still_starting(self) -> bool:
+        return app_process_alive(self.layout)
+
     def _start_live(self, tag: str) -> None:
         self.restarter.start()
-        ok, detail = wait_health(self.layout.port, self.live_health_timeout, expect_version=tag)
+        base, hard = self._health_timeouts()
+        ok, detail = wait_health(self.layout.port, base, expect_version=tag, still_starting=self._app_still_starting,
+                                 max_timeout=hard, log=self.log)
         if not ok:
             raise UpdateError("health", detail)
         if not detail:
@@ -1850,10 +2156,13 @@ class Updater:
             with open(log_path, "wb") as out_fh:
                 proc = _popen_group([python, "-c", SERVE_SNIPPET], cwd=str(app_dir), env=env,
                                     stdout=out_fh, stderr=subprocess.STDOUT)
+                started = time.time()
                 try:
                     ok, detail = wait_health(port, self.selftest_health_timeout, proc=proc)
                 finally:
                     kill_tree(proc)
+                if ok:
+                    self._selftest_start_s = time.time() - started
             if not ok:
                 tail = _tail(log_path.read_text(encoding="utf-8", errors="replace"))
                 raise UpdateError("selftest", f"{detail}" + (f"; app output: {tail}" if tail else ""))
@@ -1937,25 +2246,437 @@ class Updater:
         _atomic_write(self.layout.home / "update.py", text)
         self.log(f"update.py replaced with the copy from {tag}")
 
+    # ---------------------------------------------------------------- support files (G1)
+    def _swap_support_files(self, tag: str) -> None:
+        """Switch window (old app stopped): put the new release's launcher.py / install.py into the install root and
+        refresh the start-at-login entry when its definition changed. The old copies are kept for _recover. Never
+        raises: a file that cannot be replaced keeps the old one (the old launcher runs any release)."""
+        lay = self.layout
+        release = lay.release_dir(tag)
+        self._support_backups = {"files": {}}
+        for name, rel in SUPPORT_FILES:
+            src, dst = release / rel, lay.home / name
+            try:
+                if not src.is_file():
+                    continue
+                new = src.read_bytes()
+                compile(new, str(src), "exec")
+                if dst.is_file() and dst.read_bytes() == new:
+                    continue
+                bak = lay.home / f"{name}.pre-update"
+                if dst.is_file():
+                    shutil.copy2(str(dst), str(bak))
+                    self._support_backups["files"][name] = str(bak)
+                else:
+                    self._support_backups["files"][name] = ""  # did not exist: a rollback removes it
+                _atomic_write_bytes(dst, new, mode_from=src)
+                self.log(f"{name} refreshed from {tag}")
+            except (OSError, SyntaxError, ValueError) as exc:
+                self.log(f"{name} of {tag} not installed ({exc}); the current one is kept", "WARN")
+        try:
+            self._refresh_autostart(tag)
+        except Exception as exc:  # noqa: BLE001 - the old start-at-login entry still starts the launcher
+            self.log(f"start-at-login entry not refreshed ({type(exc).__name__}: {exc}); the current one is kept",
+                     "WARN")
+        with contextlib.suppress(OSError):
+            self._write_pending("switched")  # the marker now names the kept copies (a rollback puts them back)
+
+    def _restore_support_files(self, control: bool = True) -> List[str]:
+        """Put back what _swap_support_files replaced. control=False (called by the launcher through
+        --restore-pending): the task definition file is put back but not re-registered while the task runs."""
+        done: List[str] = []
+        info = self._support_backups or {}
+        for name, bak in (info.get("files") or {}).items():
+            dst = self.layout.home / name
+            try:
+                if bak and Path(bak).is_file():
+                    _retry_os(os.replace, str(bak), str(dst))
+                    done.append(name)
+                elif not bak:
+                    with contextlib.suppress(FileNotFoundError):
+                        dst.unlink()
+                    done.append(name)
+            except OSError as exc:
+                self.log(f"could not put back the previous {name} ({exc})", "WARN")
+        auto = info.get("autostart") or {}
+        if auto.get("file"):
+            try:
+                target, bak = Path(auto["file"]), Path(auto.get("backup") or "")
+                if auto.get("backup") and bak.is_file():
+                    _atomic_write_bytes(target, bak.read_bytes())
+                    bak.unlink()
+                    done.append("start-at-login entry")
+                    if auto.get("kind") == "schtasks" and control:
+                        runner = getattr(self._restarter, "runner", run_cmd)
+                        out = runner(["schtasks", "/Create", "/TN", auto.get("task") or WINDOWS_TASK, "/XML",
+                                      str(target), "/F"], timeout=60)
+                        if out.returncode != 0:
+                            self.log(f"previous scheduled task not registered again: {_tail(out.stderr or out.stdout)}",
+                                     "WARN")
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.log(f"could not put back the previous start-at-login entry ({exc})", "WARN")
+        if done:
+            self.log(f"previous {', '.join(done)} put back")
+        self._support_backups = {}
+        return done
+
+    def _drop_support_backups(self) -> None:
+        info = self._support_backups or {}
+        for bak in list((info.get("files") or {}).values()) + [(info.get("autostart") or {}).get("backup") or ""]:
+            if bak:
+                with contextlib.suppress(OSError):
+                    Path(bak).unlink()
+        self._support_backups = {}
+
+    def _release_installer(self, tag: str):
+        path = self.layout.release_dir(tag) / "installer" / "install.py"
+        if not path.is_file():
+            self.log(f"{tag} has no installer/install.py; the start-at-login entry is left as it is")
+            return None
+        try:
+            return _load_module_isolated(path, f"scalefox_release_installer_{re.sub(r'[^0-9A-Za-z]', '_', tag)}")
+        except Exception as exc:  # noqa: BLE001 - a broken installer file must not stop the update
+            self.log(f"{tag}'s install.py could not be loaded ({type(exc).__name__}: {exc}); the start-at-login "
+                     "entry is left as it is", "WARN")
+            return None
+
+    def _refresh_autostart(self, tag: str) -> None:
+        """Re-register the start-at-login entry when the new release's installer would write a different one (the
+        same functions install.py uses). Only for the entry this update restarts the launcher through."""
+        restarter = self._restarter
+        if isinstance(restarter, TaskSchedulerRestarter):
+            self._refresh_task(tag, restarter)
+        elif isinstance(restarter, LaunchAgentRestarter):
+            self._refresh_plist(tag, restarter)
+
+    def _task_python(self, old_xml: str) -> Path:
+        """Interpreter for the task: python.exe when Smart App Control is on (it blocks pythonw.exe), else the one
+        the registered task already uses when it is the launcher-venv's, else the installer's probe rule."""
+        scripts = self.layout.home / "launcher-venv" / "Scripts"
+        if _smart_app_control_on():
+            return scripts / "python.exe"
+        m = re.search(r"<Command>\s*\"?([^<\"]+?)\"?\s*</Command>", old_xml or "")
+        if m:
+            from xml.sax.saxutils import unescape
+            cmd = unescape(m.group(1).strip())
+            norm = lambda p: str(p).replace("\\", "/").lower().rstrip("/")  # noqa: E731
+            name = cmd.replace("\\", "/").rsplit("/", 1)[-1].lower()
+            if name in ("python.exe", "pythonw.exe") and norm(cmd).rsplit("/", 1)[0] == norm(scripts):
+                return scripts / name
+        return DirectLauncherRestarter(self.layout, log=self.log)._launcher_python_for_start()
+
+    def _refresh_task(self, tag: str, restarter: "TaskSchedulerRestarter") -> None:
+        inst = self._release_installer(tag)
+        if inst is None:
+            return
+        lay = self.layout
+        xml_path = lay.home / "scalefox-task.xml"  # what install.py registered last (UTF-16)
+        old_raw = xml_path.read_bytes() if xml_path.is_file() else None
+        old_text = _decode_xml(old_raw)
+        want = inst.windows_task_xml(str(self._task_python(old_text)), str(lay.home / "launcher.py"), str(lay.home),
+                                     inst.windows_user(), data_root=str(lay.data))
+        if old_text is not None and _norm_xml(old_text) == _norm_xml(want):
+            self.log("start-at-login task unchanged")
+            return
+        bak = lay.home / "scalefox-task.xml.pre-update"
+        if old_raw is not None:
+            _atomic_write_bytes(bak, old_raw)
+        else:  # no copy on disk: keep what Task Scheduler has now, so a rollback can register it again
+            q = restarter.runner(["schtasks", "/Query", "/TN", restarter.task, "/XML"], timeout=60)
+            if q.returncode == 0 and "<Task" in (q.stdout or ""):
+                _atomic_write_bytes(bak, (q.stdout or "").encode("utf-16"))
+        _atomic_write_bytes(xml_path, want.encode("utf-16"))
+        out = restarter.runner(["schtasks", "/Create", "/TN", restarter.task, "/XML", str(xml_path), "/F"], timeout=60)
+        if out.returncode != 0:
+            self.log(f"scheduled task {restarter.task} not re-registered ({_tail(out.stderr or out.stdout)}); the "
+                     "current one is kept", "WARN")
+            if old_raw is not None:
+                _atomic_write_bytes(xml_path, old_raw)
+            with contextlib.suppress(OSError):
+                bak.unlink()
+            return
+        self._support_backups["autostart"] = {"kind": "schtasks", "task": restarter.task, "file": str(xml_path),
+                                              "backup": str(bak) if bak.is_file() else ""}
+        self.log(f"start-at-login task {restarter.task} registered again from {tag} (its definition changed)")
+
+    def _refresh_plist(self, tag: str, restarter: "LaunchAgentRestarter") -> None:
+        plist = Path(restarter.plist)
+        if not plist.is_file():
+            return
+        inst = self._release_installer(tag)
+        if inst is None:
+            return
+        lay = self.layout
+        want = plistlib.dumps(inst.launchagent_plist(str(lay._python_in(lay.home / "launcher-venv")),
+                                                     str(lay.home / "launcher.py"), str(lay.home), str(lay.data),
+                                                     label=restarter.label))
+        old = plist.read_bytes()
+        if old == want:
+            self.log("start-at-login LaunchAgent unchanged")
+            return
+        bak = lay.home / "launchagent.plist.pre-update"  # not in LaunchAgents/: launchd must never load it
+        _atomic_write_bytes(bak, old)
+        _atomic_write_bytes(plist, want)
+        self._support_backups["autostart"] = {"kind": "launchd", "file": str(plist), "backup": str(bak)}
+        self.log(f"start-at-login LaunchAgent {restarter.label} rewritten from {tag} (its definition changed)")
+
+    # ---------------------------------------------------------------- switch-pending marker (G3)
+    def read_pending(self) -> Optional[dict]:
+        data = _read_json(self.layout.pending_file, None)
+        return data if isinstance(data, dict) and data.get("to") else None
+
+    def _write_pending(self, phase: str, **extra) -> None:
+        ctx = self._ctx
+        data = {"schema": 1, "action": "update", "from": ctx.get("from"), "to": ctx.get("to"),
+                "previous": ctx.get("previous"), "backup": str(ctx.get("backup") or ""), "phase": phase,
+                "pid": os.getpid(), "updater": str(Path(__file__).resolve()), "port": self.layout.port,
+                "support_backups": self._support_backups or {},
+                "started_at": self._status.get("started_at"), "updated_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        data.update(extra)
+        _atomic_write(self.layout.pending_file, json.dumps(data, indent=1))
+
+    def _clear_pending(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            _retry_os(self.layout.pending_file.unlink)
+
+    def _pending_finish(self, pending: dict) -> str:
+        """The new version runs and is healthy: record it as installed (as a successful update does)."""
+        to, frm = pending.get("to"), pending.get("from")
+        self._support_backups = pending.get("support_backups") or {}
+        self._save_state(to, frm)
+        self._clear_pending()
+        self._drop_support_backups()
+        with contextlib.suppress(Exception):
+            self._self_update_updater(to)
+        with contextlib.suppress(Exception):
+            self.prune_releases(keep=(to, frm))
+        self.log(f"finished the interrupted update {frm} -> {to}: {to} is running and healthy")
+        return f"{to} is running and healthy; the update was finished"
+
+    def _pending_restore(self, pending: dict, control: bool) -> List[str]:
+        """Undo an interrupted update. The app must be stopped. Old version back in `current`, old launcher/autostart
+        files back, and the data backup restored when the new version may have run on the data."""
+        lay = self.layout
+        frm, to, phase = pending.get("from"), pending.get("to"), pending.get("phase")
+        cur = lay.current_tag()
+        notes: List[str] = []
+        new_may_have_run = cur == to or phase == "recovering"
+        if frm and cur != frm:
+            if not lay.release_dir(frm).is_dir():
+                raise UpdateError("pending", f"the files of {frm} are no longer on this computer; run the installer "
+                                             "again to repair")
+            lay.set_current(frm)
+            notes.append(f"switched back to {frm}")
+        if frm:
+            _atomic_write(lay.version_file, frm + "\n")
+        self._support_backups = pending.get("support_backups") or {}
+        if self._restore_support_files(control=control):
+            notes.append("previous launcher files put back")
+        backup = Path(pending.get("backup") or "")
+        if new_may_have_run and pending.get("backup") and backup.is_dir():
+            info = restore_backup(lay, backup, self.log)
+            notes.append(f"data restored from {backup.name}" + (
+                f" ({len(info['moved_aside'])} files the new version wrote kept in {Path(info['quarantine']).name})"
+                if info["moved_aside"] else ""))
+        elif new_may_have_run:
+            notes.append(f"data NOT restored: the backup {pending.get('backup') or '(none)'} is missing")
+        self._clear_pending()
+        if to and to not in (frm, pending.get("previous")):
+            self._discard(to, keep=(frm, pending.get("previous")))
+        self.log(f"interrupted update {frm} -> {to} undone: " + "; ".join(notes or ["nothing had changed"]))
+        return notes
+
+    def _resolve_pending_controlled(self, pending: dict) -> Tuple[bool, str]:
+        """An updater that holds the lock found a marker left by an update that was killed half way (or by the new
+        release's updater that stopped without a result). Finish it when the new version runs healthy, else undo it:
+        stop the app, old version + data back, start the old version. Returns (ok, what was done)."""
+        lay = self.layout
+        frm, to, phase = pending.get("from"), pending.get("to"), pending.get("phase")
+        cur = lay.current_tag()
+        self.log(f"unfinished update found: {frm} -> {to}, stopped at '{phase}' (pid {pending.get('pid')}); "
+                 f"running now: {cur}", "WARN")
+        if cur == to and phase == "switched":
+            ok, _detail = wait_health(lay.port, 15, expect_version=to)
+            if ok:
+                return True, self._pending_finish(pending)
+        if phase == "stopping" and cur != to:
+            self._clear_pending()
+            note = f"the update to {to} had stopped before the switch; {cur} was not changed"
+            if cur and not port_open(lay.port):
+                try:
+                    self._start_live(cur)
+                    note += f"; {cur} is running again"
+                except UpdateError as exc:
+                    return False, note + f"; {cur} did not start: {exc.reason}"
+            return True, note
+        notes, ok = [], True
+        try:
+            self._stop_live()
+        except UpdateError as exc:
+            return False, f"could not stop the running app to undo the update to {to}: {exc.reason}"
+        try:
+            notes += self._pending_restore(pending, control=True)
+        except (UpdateError, OSError) as exc:
+            ok = False
+            notes.append(f"undo FAILED: {getattr(exc, 'reason', exc)}")
+        back = lay.current_tag()
+        if back:
+            try:
+                self._start_live(back)
+                notes.append(f"{back} is running again")
+            except UpdateError as exc:
+                ok = False
+                notes.append(f"{back} did not come back: {exc.reason}")
+        return ok, "; ".join(notes)
+
+    def _resolve_stale_pending(self) -> None:
+        """Start of an update (lock held): an earlier update that was killed half way is finished or undone first."""
+        pending = self.read_pending()
+        if pending is None:
+            return
+        if _pid_runs_updater(int(pending.get("pid") or 0)):
+            raise Refused("pending", f"an earlier update (pid {pending.get('pid')}) is still finishing; wait for it")
+        ok, what = self._resolve_pending_controlled(pending)
+        self.log(f"earlier unfinished update: {what}", "INFO" if ok else "ERROR")
+        if not ok:
+            raise UpdateError("pending", f"an earlier update did not finish and could not be undone ({what})")
+
+    # ---------------------------------------------------------------- plain words for the client (G4)
+    @staticmethod
+    def _repair_hint(windows: bool) -> str:
+        if windows:
+            return f"repair it with Scalefox-Setup.bat from {SETUP_BAT_URL}"
+        return "repair it by running the Scalefox installer again"
+
+    def _not_installed(self, exc: UpdateError, current: Optional[str], target: str) -> UpdateError:
+        """A failure before the switch, as the person reads it: not installed, running version unchanged, data not
+        touched, what to do. The exact technical cause stays in `reason` after the plain text (and in update.log)."""
+        technical = exc.reason + "; the running version was not touched"
+        running = f"Scalefox {current}" if current else "The installed Scalefox"
+        unchanged = (f"{running} is still running, unchanged, and your data was not touched.")
+        if exc.step == "selftest":
+            plain = (f"The update to {target} was not installed: it failed its safety check (self-test) on this "
+                     f"computer. {unchanged} This is a problem on our side, not on your computer. Please press "
+                     f"\"Send logs to developer\" so we can fix it. If Scalefox does not work, "
+                     f"{self._repair_hint(self.layout.windows)}.")
+        elif exc.step == "install":
+            plain = (f"The update to {target} was not installed: its Python packages could not be installed. "
+                     f"{unchanged} Check the internet connection and press Update again later; if it keeps failing, "
+                     "press \"Send logs to developer\".")
+        elif exc.step == "fetch" and isinstance(exc, ChecksumError):
+            plain = (f"The update to {target} was not installed: the downloaded file did not match the checksum "
+                     f"published with the release (a damaged or changed download). {unchanged} Press Update again "
+                     "later; if it keeps failing, press \"Send logs to developer\".")
+        elif exc.step == "fetch":
+            plain = (f"The update to {target} was not installed: it could not be downloaded. {unchanged} Press "
+                     "Update again later.")
+        else:
+            plain = f"The update to {target} was not installed. {unchanged}"
+        self.log(f"{exc.step} of {target} failed: {technical}", "ERROR")
+        err = UpdateError(exc.step, f"{plain}\n\nTechnical detail (for the developer): {technical}")
+        err.user_message, err.detail = plain, technical  # type: ignore[attr-defined]
+        return err
+
     # ---------------------------------------------------------------- apply
     def apply(self, target_tag: Optional[str] = None, allow_prerelease: bool = False) -> dict:
         self._t0 = time.time()
         self._status = {"action": "update", "pid": os.getpid(), "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        self._ctx = {"phase": "prepare"}
         result = {"ok": False, "action": "update", "changed": False, "refused": False, "rolled_back": False,
                   "from": None, "to": target_tag, "step": "", "reason": "", "backup": "", "recovery": ""}
+        return self._locked_run(lambda: self._apply_locked(target_tag, allow_prerelease, result), result, "Update")
+
+    def _locked_run(self, fn: Callable[[], dict], result: dict, what: str, lock_held: bool = False) -> dict:
+        """Run `fn` under update.lock and ALWAYS end with a final status + RESULT line (G2): an unexpected error
+        (antivirus holding a folder, disk full, a bug) is logged with its traceback and, if the switch had already
+        happened, rolled back like a failed health check."""
+        lock = None
         try:
-            with FileLock(self.layout.lock_file):
-                return self._finish(self._apply_locked(target_tag, allow_prerelease, result))
+            if not lock_held:
+                lock = FileLock(self.layout.lock_file).acquire(wait=2.0)
+            return self._finish(fn())
         except Refused as exc:
             result.update(refused=True, step=exc.step, reason=exc.reason,
-                          message=f"Update not started: {exc.reason}.")
+                          message=f"{what} not started: {exc.reason}.")
             return self._finish(result)
         except UpdateError as exc:
-            result.update(step=exc.step, reason=exc.reason, message=f"Update failed at {exc.step}: {exc.reason}.")
+            result.update(step=exc.step, reason=exc.reason, message=getattr(exc, "user_message", "") or
+                          f"{what} failed at {exc.step}: {exc.reason}.")
+            if getattr(exc, "detail", ""):
+                result.update(detail=exc.detail, user_message=exc.user_message)  # type: ignore[attr-defined]
             return self._finish(result)
+        except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - G2: never end without a final status
+            self._unexpected(exc, result, what)
+            return self._finish(result)
+        finally:
+            for held in (lock, self._own_lock):
+                if held is not None:
+                    with contextlib.suppress(Exception):
+                        held.release()
+            self._own_lock = None
+
+    def _unexpected(self, exc: BaseException, result: dict, what: str) -> None:
+        tb = traceback.format_exc()
+        step = self._status.get("step") or "unexpected"
+        reason = f"unexpected error {type(exc).__name__}: {exc}"
+        self.log(f"{what.lower()} stopped by an unexpected error at step '{step}': {type(exc).__name__}: {exc}\n{tb}",
+                 "ERROR")
+        result.update(step=step, reason=reason, detail=tb[-4000:])
+        ctx = self._ctx or {}
+        phase, frm, to, backup = ctx.get("phase"), ctx.get("from"), ctx.get("to"), ctx.get("backup")
+        keep = (frm, ctx.get("previous"))
+        try:
+            if what != "Update":
+                result["message"] = f"{what} failed at {step}: {reason}. Details are in update.log."
+                if self.layout.current_tag() and not port_open(self.layout.port):
+                    self._start_live(self.layout.current_tag())
+                return
+            if phase == "switched":
+                self._recover(frm, Path(backup) if backup else None, result)
+                with contextlib.suppress(Exception):
+                    self._discard(to, keep=keep)
+            elif phase == "stopping":
+                notes = []
+                if frm:
+                    try:
+                        self._start_live(frm)
+                        notes.append(f"{frm} is running")
+                    except (UpdateError, OSError) as exc2:
+                        notes.append(f"{frm} is not answering: {getattr(exc2, 'reason', exc2)}")
+                with contextlib.suppress(Exception):
+                    self._clear_pending()
+                with contextlib.suppress(Exception):
+                    self._discard(to, keep=keep)
+                result.update(rolled_back=True, recovery="; ".join(notes),
+                              message=f"Update to {to} not done ({reason}). Nothing was switched and the data was "
+                                      "not touched; " + "; ".join(notes) + ". Details are in update.log.")
+            elif phase == "done":
+                result.update(ok=True, changed=True, message=f"Updated {frm or 'nothing'} -> {to}; a clean-up step "
+                                                             f"afterwards failed ({reason}). Details are in update.log.")
+            elif phase in ("fetch", "install", "handover"):
+                pending = self.read_pending() if phase == "handover" else None
+                if pending is not None:
+                    ok, note = self._resolve_pending_controlled(pending)
+                    result.update(rolled_back=ok, recovery=note,
+                                  message=f"Update to {to} failed ({reason}): " + note + ". Details are in update.log.")
+                else:
+                    with contextlib.suppress(Exception):
+                        self._discard(to, keep=keep)
+                    running = f"Scalefox {frm}" if frm else "The installed Scalefox"
+                    result.update(message=f"The update to {to} was not installed ({reason}). {running} is still "
+                                          "running, unchanged, and your data was not touched. Details are in "
+                                          "update.log.")
+            else:
+                result["message"] = (f"{what} failed at {step} ({reason}). Nothing was changed. Details are in "
+                                     "update.log.")
+        except BaseException as exc2:  # noqa: BLE001 - the final status must still be written
+            self.log(f"handling the unexpected error failed too: {type(exc2).__name__}: {exc2}", "ERROR")
+            result.setdefault("message", f"{what} failed at {step}: {reason}. Details are in update.log.")
+        result.setdefault("message", f"{what} failed at {step}: {reason}. Details are in update.log.")
 
     def _apply_locked(self, target_tag, allow_prerelease, result) -> dict:
         lay = self.layout
+        self._resolve_stale_pending()  # G3: an earlier update killed half way is finished or undone first
         current = self.running_version() if lay.current_tag() else None
         previous = self._state().get("previous")
         result["from"] = current
@@ -1985,18 +2706,164 @@ class Updater:
         backup = make_backup(lay, current, target, self.log)
         result["backup"] = str(backup)
         prune_backups(lay, self.keep_backups, self.log)
+        self._ctx.update({"phase": "fetch", "from": current, "to": target, "previous": previous, "backup": backup})
         try:
             self._progress("fetch", 35, f"downloading {target}")
             self._fetch(target)
+        except UpdateError as exc:
+            self._discard(target, keep=(current, previous))
+            raise self._not_installed(exc, current, target) from exc
+        handed = self._handover(target, current, previous, backup, result)
+        if handed is not None:
+            return handed
+        return self._install_and_switch(target, current, previous, backup, result)
+
+    # ---------------------------------------------------------------- hand-over to the new updater (G1)
+    def _handover_refusal(self, script: Path) -> str:
+        """'' when the new release's updater can take over, else why it is not used."""
+        if self.handover is False or (self.handover is None and os.environ.get(HANDOVER_ENV, "1") == "0"):
+            return "hand-over switched off"
+        if not script.is_file():
+            return "the release has no updater/update.py"
+        try:
+            text = script.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            return f"its update.py cannot be read ({exc})"
+        if not re.search(rf"^HANDOVER_API\s*=\s*{HANDOVER_API}\b", text, re.M):
+            return f"its update.py does not speak hand-over API {HANDOVER_API}"
+        try:
+            compile(text, str(script), "exec")
+        except (SyntaxError, ValueError) as exc:
+            return f"its update.py does not compile ({exc})"
+        return ""
+
+    def _handover(self, target: str, current: Optional[str], previous: Optional[str], backup: Path,
+                  result: dict) -> Optional[dict]:
+        """Run the NEW release's updater for install -> self-test -> switch -> health (-> rollback). None = it did not
+        take over (missing / incompatible / could not start): the caller installs with this updater instead."""
+        lay = self.layout
+        script = lay.release_dir(target) / "updater" / "update.py"
+        why = self._handover_refusal(script)
+        if why:
+            self.log(f"{target}: {why}; this updater installs it")
+            return None
+        hfile = lay.handover_file
+        with contextlib.suppress(OSError):
+            hfile.unlink()
+        python = self.handover_python or sys.executable
+        cmd = [python, str(script), "--continue-update", "--tag", target, "--backup", str(backup),
+               "--from-tag", current or "", "--previous", previous or "", "--lock-held-by", str(os.getpid()),
+               "--handover-file", str(hfile), "--port", str(lay.port), "--json", "--quiet"]
+        env = _clean_env({"SCALEFOX_HOME": str(lay.home), "SCALEFOX_DATA_DIR": str(lay.data),
+                          "SCALEFOX_PORT": str(lay.port), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+                          "PYTHONDONTWRITEBYTECODE": "1"})
+        self._ctx["phase"] = "handover"
+        self._progress("install", 45, f"handing over to the updater of {target}")
+        try:
+            out = self.handover_runner(cmd, env=env, cwd=str(lay.home))
+            rc, stdout, stderr = out.returncode, out.stdout or "", out.stderr or ""
+        except Exception as exc:  # noqa: BLE001 - e.g. the interpreter cannot be started
+            rc, stdout, stderr = None, "", f"{type(exc).__name__}: {exc}"
+        accepted = _read_json(hfile, {}) or {}
+        took_over = isinstance(accepted, dict) and accepted.get("tag") == target and \
+            accepted.get("api") == HANDOVER_API
+        with contextlib.suppress(OSError):
+            hfile.unlink()
+        child = _parse_json_result(stdout)
+        if child and child.get("action") == "update" and "ok" in child:
+            self.log(f"the updater of {target} did the update (exit {rc})")
+            child.setdefault("backup", str(backup))
+            result.clear()
+            result.update(child, _adopted=True)
+            return result
+        if not took_over:
+            self.log(f"the updater of {target} did not start (exit {rc}: {_tail(stderr, 6) or 'no output'}); "
+                     f"this updater installs {target} itself", "WARN")
+            self._ctx["phase"] = "fetch"
+            return None
+        self.log(f"the updater of {target} stopped without a result (exit {rc}): {_tail(stderr, 20)}", "ERROR")
+        result.update(step="handover", reason=f"the updater of {target} stopped unexpectedly (exit {rc})")
+        pending = self.read_pending()
+        if pending is not None and pending.get("to") == target:
+            ok, note = self._resolve_pending_controlled(pending)
+            result.update(rolled_back=ok, recovery=note,
+                          message=f"Update to {target} failed: its updater stopped unexpectedly. " + note + ".")
+        elif lay.current_tag() == target and self._state().get("current") == target:
+            result.update(ok=True, changed=True, step="", reason="",
+                          message=f"Updated {current or 'nothing'} -> {target}. Your data was backed up to "
+                                  f"{Path(backup).name}.")
+        else:
+            self._discard(target, keep=(current, previous))
+            running = f"Scalefox {current}" if current else "The installed Scalefox"
+            result.update(message=f"The update to {target} was not installed: its updater stopped unexpectedly. "
+                                  f"{running} is still running, unchanged, and your data was not touched. Details "
+                                  "are in update.log.")
+        self._ctx["phase"] = "recovered"
+        return result
+
+    def continue_update(self, tag: str, current: Optional[str], previous: Optional[str], backup,
+                        lock_owner: Optional[int] = None, handover_file: Optional[str] = None) -> dict:
+        """Stage 2, run by the NEW release's update.py (`--continue-update`): the installed updater has checked,
+        backed up and fetched `tag` and holds update.lock (pid `lock_owner`); do the rest."""
+        self._t0 = time.time()
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        self._status = {"action": "update", "pid": os.getpid(), "started_at": now, "from": current, "to": tag,
+                        "stage": "new-updater"}
+        self._ctx = {"phase": "install", "from": current, "to": tag, "previous": previous,
+                     "backup": Path(backup) if backup else None}
+        result = {"ok": False, "action": "update", "changed": False, "refused": False, "rolled_back": False,
+                  "from": current, "to": tag, "step": "", "reason": "", "backup": str(backup or ""), "recovery": "",
+                  "updater": "new"}
+        if handover_file:
+            with contextlib.suppress(OSError):
+                _atomic_write(Path(handover_file), json.dumps({"api": HANDOVER_API, "tag": tag, "pid": os.getpid(),
+                                                               "accepted_at": now}))
+        self.log(f"the updater of {tag} takes over the update {current or 'nothing'} -> {tag} (from pid {lock_owner})")
+        self._lock_owner = lock_owner
+        held = _parent_alive(lock_owner)
+        return self._locked_run(lambda: self._continue_locked(tag, current, previous, backup, result), result,
+                                "Update", lock_held=held)
+
+    def _continue_locked(self, tag, current, previous, backup, result) -> dict:
+        if parse_tag(tag or "") is None:
+            raise UpdateError("check", f"{tag!r} is not a release tag (expected vX.Y.Z)")
+        if not self.layout.release_dir(tag).is_dir():
+            raise UpdateError("fetch", f"{tag} was not fetched into {self.layout.releases}")
+        backup = Path(backup) if backup else None
+        man = _read_json(backup / "manifest.json", {}) if backup else {}
+        if not isinstance(man, dict) or man.get("created_by") != BACKUP_MARK:
+            raise UpdateError("backup", f"the data backup {backup} is missing")
+        return self._install_and_switch(tag, current, previous, backup, result)
+
+    def _check_parent_lock(self) -> None:
+        """Stage 2, just before stopping the app: the installed updater that holds update.lock must still be there;
+        if it is gone, take the lock ourselves (never switch while another update may run)."""
+        if self._lock_owner is None or self._own_lock is not None or _parent_alive(self._lock_owner):
+            return
+        self.log(f"the updater that started this one (pid {self._lock_owner}) is gone; taking update.lock", "WARN")
+        self._own_lock = FileLock(self.layout.lock_file).acquire(wait=0.0)
+
+    # ---------------------------------------------------------------- install, self-test, switch
+    def _install_and_switch(self, target: str, current: Optional[str], previous: Optional[str], backup: Path,
+                            result: dict) -> dict:
+        lay = self.layout
+        self._ctx.update({"phase": "install", "from": current, "to": target, "previous": previous, "backup": backup})
+        try:
             self._progress("install", 50, f"creating venv-{target} and installing pinned packages")
             python = self._install(target)
             self._progress("selftest", 65, f"self-testing {target}")
             self.self_test(target, python, backup)
             self._progress("busy", 85, "checking again that no order started meanwhile")
             self._ensure_idle()
+            self._check_parent_lock()
         except UpdateError as exc:
             self._discard(target, keep=(current, previous))
-            raise type(exc)(exc.step, exc.reason + "; the running version was not touched") from exc
+            if isinstance(exc, Refused):
+                raise type(exc)(exc.step, exc.reason + "; the running version was not touched") from exc
+            raise self._not_installed(exc, current, target) from exc
+        self._support_backups = {}
+        self._write_pending("stopping")  # G3: from here on an interrupted update is finished or undone later
+        self._ctx["phase"] = "stopping"
         try:
             self._progress("switch", 88, f"switching to {target} and restarting")
             self._stop_live()
@@ -2010,20 +2877,31 @@ class Updater:
             except UpdateError as exc2:
                 notes.append(f"{current} is not answering: {exc2.reason}")
             self._discard(target, keep=(current, previous))
+            self._clear_pending()
+            self._ctx["phase"] = "recovered"
             result.update(rolled_back=True, recovery="; ".join(notes),
                           message=f"Update to {target} not done: {exc.reason}. Nothing was switched and the data "
                                   f"was not touched; " + "; ".join(notes) + ".")
             return result
+        self._write_pending("switched")
+        self._ctx["phase"] = "switched"
         try:
+            self._swap_support_files(target)
             lay.set_current(target)
-            self._progress("health", 92, f"waiting up to {int(self.live_health_timeout)} s for /health on port {lay.port}")
+            base, hard = self._health_timeouts()
+            self._progress("health", 92, f"waiting up to {int(base)} s (up to {int(hard)} s while the app is still "
+                                         f"starting) for /health on port {lay.port}")
             self._start_live(target)
         except UpdateError as exc:
             result.update(step=exc.step, reason=exc.reason)
             self._recover(current, backup, result)
             self._discard(target, keep=(current, previous))
+            self._ctx["phase"] = "recovered"
             return result
+        self._ctx["phase"] = "done"
         self._save_state(target, current)
+        self._clear_pending()
+        self._drop_support_backups()
         with contextlib.suppress(OSError, UpdateError):
             self._self_update_updater(target)
         self.prune_releases(keep=(target, current))
@@ -2039,54 +2917,111 @@ class Updater:
             if root.exists() and shutil.disk_usage(str(root)).free < need:
                 raise UpdateError("disk", f"not enough free disk space on {root} (need about {need // 2**20} MB)")
 
-    def _recover(self, old_tag: Optional[str], backup: Path, result: dict) -> None:
-        """After a failed switch: stop the new app, switch back, restore data, start the old version."""
+    def _recover(self, old_tag: Optional[str], backup: Optional[Path], result: dict) -> None:
+        """After a failed switch: stop the new app, switch back, old launcher files back, restore data, start the old
+        version. Every step is guarded (G2): an unexpected error in one step is noted and the next is still tried."""
         notes, ok = [], True
         self.log(f"RECOVERING: {result['step']}: {result['reason']}", "ERROR")
+        with contextlib.suppress(Exception):
+            self._write_pending("recovering")
         self._progress("recover", 95, f"update failed ({result['reason']}); going back to {old_tag}")
         try:
             self._stop_live()
-        except UpdateError as exc:
+        except Exception as exc:  # noqa: BLE001
             ok = False
-            notes.append(f"could not stop the new version: {exc.reason}")
-        self.layout.set_current(old_tag)
-        if ok:
+            notes.append(f"could not stop the new version: {getattr(exc, 'reason', exc)}")
+        try:
+            self.layout.set_current(old_tag)
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            notes.append(f"could not switch back to {old_tag}: {exc}")
+        with contextlib.suppress(Exception):
+            self._restore_support_files(control=True)
+        if ok and backup is not None:
             try:
                 info = restore_backup(self.layout, backup, self.log)
                 notes.append(f"data restored from {backup.name}" +
                              (f" ({len(info['moved_aside'])} new files kept in {Path(info['quarantine']).name})"
                               if info["moved_aside"] else ""))
-            except (UpdateError, OSError) as exc:
+            except Exception as exc:  # noqa: BLE001
                 ok = False
                 notes.append(f"data restore FAILED: {getattr(exc, 'reason', exc)} (backup kept at {backup})")
-        else:
+        elif backup is not None:
             notes.append(f"data NOT restored because the new version may still be running (backup at {backup})")
         if old_tag:
             try:
                 self._start_live(old_tag)
                 notes.append(f"{old_tag} is running again")
-            except UpdateError as exc:
+            except Exception as exc:  # noqa: BLE001
                 ok = False
-                notes.append(f"{old_tag} did not come back: {exc.reason}")
+                notes.append(f"{old_tag} did not come back: {getattr(exc, 'reason', exc)}")
+        if ok:
+            with contextlib.suppress(Exception):
+                self._clear_pending()
+        else:  # kept: the launcher's next start (or the next update) tries the undo again
+            with contextlib.suppress(Exception):
+                self._write_pending("recovering", recovery_notes=notes)
         result.update(rolled_back=ok, recovery="; ".join(notes),
                       message=f"Update to {result['to']} failed at {result['step']}: {result['reason']}. " +
                               ("Rolled back: " if ok else "ROLLBACK INCOMPLETE: ") + "; ".join(notes) + ".")
+
+    # ---------------------------------------------------------------- pending marker CLI (used by the launcher)
+    def finish_pending(self) -> dict:
+        """`--finish-pending`: the launcher started the new version after an interrupted update and it is healthy."""
+        return self._pending_cli("finish")
+
+    def restore_pending(self) -> dict:
+        """`--restore-pending`: the launcher found an interrupted update it cannot finish; it has NOT started the app.
+        Old version back, data restored when the new version may have run. Never starts or stops anything."""
+        return self._pending_cli("restore")
+
+    def _pending_cli(self, mode: str) -> dict:
+        self._t0 = time.time()
+        self._status = {"action": "update", "pid": os.getpid(), "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "stage": f"{mode}-pending"}
+        self._ctx = {"phase": "pending"}
+        result = {"ok": False, "action": "update", "changed": False, "refused": False, "rolled_back": False,
+                  "from": None, "to": None, "step": "pending", "reason": "", "recovery": ""}
+
+        def run() -> dict:
+            pending = self.read_pending()
+            if pending is None:
+                result.update(ok=True, message="No unfinished update.")
+                return result
+            frm, to = pending.get("from"), pending.get("to")
+            result.update({"from": frm, "to": to})
+            self._status.update({"from": frm, "to": to})
+            if _pid_runs_updater(int(pending.get("pid") or 0)):
+                raise Refused("pending", f"the update (pid {pending.get('pid')}) is still running")
+            if mode == "finish":
+                if self.layout.current_tag() != to:
+                    raise UpdateError("pending", f"{to} is not the current version; nothing to finish")
+                ok, detail = wait_health(self.layout.port, 30, expect_version=to)
+                if not ok:
+                    raise UpdateError("health", detail)
+                note = self._pending_finish(pending)
+                result.update(ok=True, changed=True, step="", recovery=note,
+                              message=f"Updated {frm or 'nothing'} -> {to} (finished after an interruption).")
+                return result
+            if port_open(self.layout.port):
+                raise Refused("pending", f"something answers on port {self.layout.port}; stop Scalefox first")
+            notes = self._pending_restore(pending, control=False)
+            back = self.layout.current_tag()
+            text = (f"The update to {to} was interrupted and has been undone: " +
+                    "; ".join(notes or ["nothing had changed"]) + f". Scalefox {back} starts again.")
+            result.update(rolled_back=True, recovery="; ".join(notes), reason=text, message=text)
+            return result
+
+        return self._locked_run(run, result, "Update")
 
     # ---------------------------------------------------------------- rollback
     def rollback(self) -> dict:
         self._t0 = time.time()
         self._status = {"action": "rollback", "pid": os.getpid(), "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        self._ctx = {"phase": "rollback"}
         result = {"ok": False, "action": "rollback", "changed": False, "refused": False, "rolled_back": False,
                   "from": None, "to": None, "step": "", "reason": "", "recovery": ""}
-        try:
-            with FileLock(self.layout.lock_file):
-                return self._finish(self._rollback_locked(result))
-        except Refused as exc:
-            result.update(refused=True, step=exc.step, reason=exc.reason, message=f"Rollback not started: {exc.reason}.")
-            return self._finish(result)
-        except UpdateError as exc:
-            result.update(step=exc.step, reason=exc.reason, message=f"Rollback failed at {exc.step}: {exc.reason}.")
-            return self._finish(result)
+        return self._locked_run(lambda: self._rollback_locked(result), result, "Rollback")
 
     def _rollback_locked(self, result: dict) -> dict:
         lay = self.layout
@@ -2201,6 +3136,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--apply", action="store_true", help="install the newest release safely")
     mode.add_argument("--rollback", action="store_true", help="go back to the previous version")
     mode.add_argument("--status", action="store_true", help="show installed versions and the last update")
+    # G1 stage 2 (run by the installed updater, never by hand) and G3 (run by the launcher at its start)
+    mode.add_argument("--continue-update", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--finish-pending", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--restore-pending", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--backup", help=argparse.SUPPRESS)
+    ap.add_argument("--from-tag", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--previous", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--handover-file", help=argparse.SUPPRESS)
+    ap.add_argument("--lock-held-by", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--repo", help="GitHub owner/name, or a local git repo path (tests / offline mirror)")
     ap.add_argument("--port", help="live app port (default: SCALEFOX_PORT, else settings.json \"port\", else 5077)")
     ap.add_argument("--tag", help="install this tag instead of the newest one (with --apply)")
@@ -2232,9 +3176,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         show(res, f"Update available: {res['current']} -> {res['latest']}" if res["update_available"]
              else f"Up to date ({res['current']}; latest {res['latest']}).")
         return EXIT_OK
-    res = up.apply(target_tag=a.tag, allow_prerelease=a.allow_prerelease) if a.apply else up.rollback()
+    if a.continue_update:
+        res = up.continue_update(a.tag, a.from_tag or None, a.previous or None, a.backup,
+                                 lock_owner=a.lock_held_by, handover_file=a.handover_file)
+    elif a.finish_pending:
+        res = up.finish_pending()
+    elif a.restore_pending:
+        res = up.restore_pending()
+    elif a.apply:
+        res = up.apply(target_tag=a.tag, allow_prerelease=a.allow_prerelease)
+    else:
+        res = up.rollback()
     show(res, res.get("message", ""))
-    if res["ok"]:
+    if res["ok"] or (a.restore_pending and res.get("rolled_back")):  # the launcher reads 0 as "undone"
         return EXIT_OK
     if res.get("refused"):
         return EXIT_REFUSED
