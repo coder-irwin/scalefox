@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+v1.0.7 and v1.0.8 were tagged but not published (release checks failed on two tests of the new scripts running
+on Windows, not on the app). v1.0.9 contains everything listed under v1.0.8 and v1.0.7.
+
 ## v1.0.8
 v1.0.7 was tagged but not published (one release check failed on a test of the new Windows scripts); v1.0.8
 contains everything listed under v1.0.7 plus:

@@ -139,7 +139,7 @@ $f = Find-ScalefoxInstall; 'FOUND=' + $f.Path; 'DATA=' + $f.Data; 'HOW=' + $f.Ho
 'INSTALLED=' + (Get-InstalledVersion $f.Path)
 'GOOD=[' + (Get-BadLocationReason '{good}' @('VERSION','installer\\install.py')) + ']'
 'ZIP=' + (Get-BadLocationReason 'C:\\Users\\x\\Downloads\\scalefox.zip\\scalefox-1.0.8' @())
-'TEMP=' + (Get-BadLocationReason (Join-Path $env:TEMP 'Temp1_scalefox.zip') @())
+'TEMP=' + (Get-BadLocationReason (Join-Path $env:TEMP 'scalefox-unzipped-here') @())
 'MISSING=' + (Get-BadLocationReason '{good}' @('updater\\update.py'))
 'NEWER=' + ((ConvertTo-Version '1.0.10') -gt (ConvertTo-Version 'v1.0.9'))
 'BADVER=' + ($null -eq (ConvertTo-Version 'banana'))

@@ -167,8 +167,10 @@ class ReleaseAssetsTests(unittest.TestCase):
         (self.repo / "app.py").write_text("print('x')\n", encoding="utf-8")
         _git(self.repo, "init", "-q", "-b", "main")
         _git(self.repo, "config", "core.autocrlf", "false")
-        _git(self.repo, "config", "core.fileMode", "true")
+        # Windows has no executable bit on disk: git records it only through update-index (GitHub run 52722552274)
+        _git(self.repo, "config", "core.fileMode", "false" if os.name == "nt" else "true")
         _git(self.repo, "add", "-A")
+        self.mark_exec()
         _git(self.repo, "commit", "-q", "-m", "base")
 
     def build(self, tag="v1.2.3"):
@@ -205,8 +207,17 @@ class ReleaseAssetsTests(unittest.TestCase):
         (out / "Scalefox-Setup.bat").unlink()
         self.assertIn("Scalefox-Setup.bat missing", self.m.verify(out, "v1.2.3"))
 
-    def commit(self, msg="change"):
+    MAC_SCRIPTS = ("Install (Mac).command", "Update (Mac).command", "mac/setup.sh", "mac/update.sh", "mac/common.sh")
+
+    def mark_exec(self, off=()):
+        """The Mac scripts executable in git (as in the real repo), except `off`."""
+        for rel in self.MAC_SCRIPTS:
+            if (self.repo / rel).exists():
+                _git(self.repo, "update-index", "--chmod=" + ("-x" if rel in off else "+x"), rel)
+
+    def commit(self, msg="change", exec_off=()):
         _git(self.repo, "add", "-A")
+        self.mark_exec(off=exec_off)
         _git(self.repo, "commit", "-q", "-m", msg)
 
     def test_audit_refuses_user_data_secrets_logs_and_profiles(self):
@@ -218,6 +229,7 @@ class ReleaseAssetsTests(unittest.TestCase):
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text("x", encoding="utf-8")
                 _git(self.repo, "add", "-f", "-A")
+                self.mark_exec()
                 _git(self.repo, "commit", "-q", "-m", f"add {rel}")
                 _, out = self.build()
                 self.assertTrue(any(f"must not contain {rel}" in p for p in self.m.verify(out, "v1.2.3")), rel)
@@ -241,7 +253,7 @@ class ReleaseAssetsTests(unittest.TestCase):
         (self.repo / "mac" / "setup.sh").write_bytes(b"#!/bin/bash\r\n")
         (self.repo / "mac" / "update.sh").chmod(0o644)
         (self.repo / "README-MAC.txt").unlink()
-        self.commit("break the rules")
+        self.commit("break the rules", exec_off=("mac/update.sh",))
         _, out = self.build()
         problems = "\n".join(self.m.verify(out, "v1.2.3"))
         for want in ("windows/setup.ps1 is not CRLF", "windows/update.ps1 has non-ASCII bytes",
