@@ -28,6 +28,16 @@ setup leg (the code of this commit, through a local fake github.com / api.github
   S3  Setup.bat v9.9.9 (not a published release) -> stops, nothing changed
   S4  Setup.bat <tag> --no-browser ... (the version pin): asks for that release only, repair keeps the data
   S5  INSTALL_WINDOWS.bat from the unzipped release ZIP (the manual download path): repair keeps the data
+  S6  "Setup (Windows).bat" from the unzipped ZIP (windows\\setup.ps1, 30 Dec 2026): repair, steps [1/7]..[7/7],
+      location note %LOCALAPPDATA%\\Scalefox\\install_path.txt, setup.log, data kept
+  S7  "Update (Windows).bat" in a NEWER unzipped folder (the same code, VERSION = next patch): finds the install by
+      the location note, updates offline (update.py --from-folder), /health = next, task still points to the install,
+      data intact
+  S8  the same "Update (Windows).bat" again: nothing to do, exit 0
+  S9  "Update (Windows).bat" in a BROKEN newer folder (app.py fails at import): exit 1, rolled back automatically,
+      /health = next again, data intact
+  S10 run from inside the ZIP: the .bat alone in %TEMP%\\Temp1_*.zip (Explorer's way) and a whole folder in %TEMP%
+      are refused with the "Extract All" fix, nothing changed
 update-from leg (every published release older than the tag, one leg each):
   U1  the old release's source zip from REAL GitHub (archive/refs/tags/<old>.zip), installed with ITS OWN installer
       (INSTALL_WINDOWS.bat; v1.0.1 has only installer\\install_windows.bat) with the scheduled task on
@@ -371,6 +381,12 @@ def step(name: str):
     return deco
 
 
+def bump_patch(tag: str, n: int) -> str:
+    """'v1.2.3', 2 -> '1.2.5'"""
+    a, b, c = tag_tuple(tag)
+    return f"{a}.{b}.{c + n}"
+
+
 # ------------------------------------------------------------------ setup leg
 class SetupLeg:
     def __init__(self, repo: Path, tag: str, assets: Path, work: Path, port: int, profile: Path | None = None):
@@ -492,6 +508,123 @@ class SetupLeg:
             raise Fail(f"data changed by the ZIP repair: {before} -> {digest(self.profile)}")
         return detail
 
+    # ---- the one-zip scripts (30 Dec 2026): Setup (Windows).bat / Update (Windows).bat
+    def unzipped(self) -> Path:
+        tops = sorted((self.profile.downloads / f"Scalefox-{self.tag}").glob("*/Setup (Windows).bat"))
+        if len(tops) != 1:
+            raise Fail(f"the release ZIP must hold one top folder with 'Setup (Windows).bat': {tops}")
+        return tops[0].parent
+
+    def newer_folder(self, version: str, broken: bool = False) -> Path:
+        """A newer release as a user unzips it: this release's files, VERSION = `version` (+ an import that fails)."""
+        dest = self.profile.downloads / f"Scalefox-v{version}" / f"scalefox-{version}"
+        shutil.rmtree(dest.parent, ignore_errors=True)
+        shutil.copytree(self.unzipped(), dest)
+        (dest / "VERSION").write_bytes(f"{version}\n".encode("ascii"))
+        if broken:
+            app = dest / "sale-fox-backend-main" / "app.py"
+            app.write_bytes(b"import scalefox_gate_missing_module  # broken on purpose (release gate S9)\n"
+                            + app.read_bytes())
+        return dest
+
+    def note(self) -> list:
+        f = self.profile.local / "Scalefox" / "install_path.txt"
+        return f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+
+    @step("S6 'Setup (Windows).bat' from the unzipped ZIP: repair with [n/7] steps, location note, data kept")
+    def s6_setup_script(self, before: dict) -> str:
+        src = self.unzipped()
+        proc = run(cmd_line(src / "Setup (Windows).bat", "-NoBrowser", "-Port", str(self.port)), env=self.profile.env(),
+                   cwd=src, log_to=self.logs / "s6-setup-script.log")
+        out = proc.stdout or ""
+        if proc.returncode:
+            raise Fail(f"'Setup (Windows).bat' exited {proc.returncode} (see s6-setup-script.log)")
+        missing = [n for n in range(1, 8) if f"[{n}/7]" not in out]
+        if missing or "DONE: Scalefox" not in out:
+            raise Fail(f"'Setup (Windows).bat' did not show steps {missing} / DONE (s6-setup-script.log)")
+        detail = self.check_install(out)
+        if self.note()[:1] != [str(self.profile.home)]:
+            raise Fail(f"location note {self.note()} does not name {self.profile.home}")
+        if not (self.profile.data / "logs" / "setup.log").is_file():
+            raise Fail("ScalefoxData\\logs\\setup.log missing")
+        if digest(self.profile) != before:
+            raise Fail(f"data changed by 'Setup (Windows).bat': {before} -> {digest(self.profile)}")
+        return detail + "; location note + setup.log written"
+
+    @step("S7 'Update (Windows).bat' in a newer unzipped folder: offline update via the location note, data intact")
+    def s7_update_script(self, before: dict) -> str:
+        nxt = "v" + bump_patch(self.tag, 1)
+        src = self.newer_folder(nxt[1:])
+        proc = run(cmd_line(src / "Update (Windows).bat", "-NoBrowser"), env=self.profile.env(), cwd=src,
+                   log_to=self.logs / "s7-update-script.log")
+        out = proc.stdout or ""
+        if proc.returncode:
+            raise Fail(f"'Update (Windows).bat' exited {proc.returncode} (see s7-update-script.log)")
+        if "Found by:       location note" not in out:
+            raise Fail("'Update (Windows).bat' did not find the install by the location note (s7-update-script.log)")
+        if f"{self.tag[1:]}  ->  {nxt[1:]}" not in out:
+            raise Fail("'Update (Windows).bat' did not show old -> new version (s7-update-script.log)")
+        wait_health(self.port, nxt)
+        if current(self.profile) != nxt:
+            raise Fail(f"current.txt is {current(self.profile)!r}, expected {nxt}")
+        problem = task_check(self.profile.home)
+        if problem:
+            raise Fail(problem)
+        if digest(self.profile) != before:
+            raise Fail(f"data changed by the update: {before} -> {digest(self.profile)}")
+        self.next_tag = nxt
+        return f"{self.tag} -> {nxt} healthy, task ok, data intact"
+
+    @step("S8 the same 'Update (Windows).bat' again: nothing to do")
+    def s8_update_again(self, before: dict) -> str:
+        src = self.profile.downloads / f"Scalefox-{self.next_tag}" / f"scalefox-{self.next_tag[1:]}"
+        proc = run(cmd_line(src / "Update (Windows).bat", "-NoBrowser"), env=self.profile.env(), cwd=src,
+                   log_to=self.logs / "s8-update-again.log")
+        if proc.returncode or "already installed. Nothing to do." not in (proc.stdout or ""):
+            raise Fail(f"second run exited {proc.returncode} without 'Nothing to do' (s8-update-again.log)")
+        wait_health(self.port, self.next_tag, timeout=60)
+        return f"exit 0, still {self.next_tag}"
+
+    @step("S9 'Update (Windows).bat' in a BROKEN newer folder: rolled back automatically, data intact")
+    def s9_broken_update(self, before: dict) -> str:
+        bad = "v" + bump_patch(self.tag, 2)
+        src = self.newer_folder(bad[1:], broken=True)
+        proc = run(cmd_line(src / "Update (Windows).bat", "-NoBrowser"), env=self.profile.env(), cwd=src,
+                   log_to=self.logs / "s9-broken-update.log")
+        out = proc.stdout or ""
+        if proc.returncode != 1 or "failed and was undone" not in out:
+            raise Fail(f"broken update: exit {proc.returncode}, expected 1 with 'failed and was undone' (s9)")
+        wait_health(self.port, self.next_tag, timeout=180)
+        if current(self.profile) != self.next_tag:
+            raise Fail(f"current.txt is {current(self.profile)!r} after the rollback, expected {self.next_tag}")
+        if digest(self.profile) != before:
+            raise Fail(f"data changed by the broken update: {before} -> {digest(self.profile)}")
+        status = json.loads((self.profile.home / "update_status.json").read_text(encoding="utf-8"))
+        if "scalefox_gate_missing_module" not in json.dumps(status):
+            raise Fail(f"the rollback was not caused by the broken import: {status.get('result')}")
+        return f"exit 1, back on {self.next_tag}, data intact, reason = the broken import"
+
+    @step("S10 run from inside the ZIP / a temp folder: refused with the 'Extract All' fix, nothing changed")
+    def s10_zip_and_temp(self, before: dict) -> str:
+        lone = self.profile.temp / "Temp1_Scalefox.zip" / "scalefox"
+        lone.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.unzipped() / "Setup (Windows).bat", lone / "Setup (Windows).bat")
+        p1 = run(cmd_line(lone / "Setup (Windows).bat"), env=self.profile.env(), cwd=lone,
+                 log_to=self.logs / "s10-inside-zip.log")
+        whole = self.profile.temp / "scalefox-unzipped-here" / "scalefox"
+        shutil.rmtree(whole.parent, ignore_errors=True)
+        shutil.copytree(self.unzipped(), whole)
+        p2 = run(cmd_line(whole / "Update (Windows).bat", "-NoBrowser"), env=self.profile.env(), cwd=whole,
+                 log_to=self.logs / "s10-temp-folder.log")
+        if p1.returncode == 0 or "Extract All" not in (p1.stdout or ""):
+            raise Fail(f"the lone .bat from the ZIP was not refused with 'Extract All' (exit {p1.returncode})")
+        if p2.returncode == 0 or "temporary folder" not in (p2.stdout or ""):
+            raise Fail(f"a folder in %TEMP% was not refused as a temporary folder (exit {p2.returncode})")
+        wait_health(self.port, self.next_tag, timeout=60)
+        if digest(self.profile) != before:
+            raise Fail("data changed")
+        return "both refused with the fix printed, nothing changed"
+
     def run_all(self) -> int:
         self.profile.make()
         self.gh.publish_assets(self.tag, self.assets)
@@ -501,10 +634,20 @@ class SetupLeg:
             return 1
         before = seed(self.profile)
         code = 0
-        for fn in (self.s2_tampered, self.s3_unpublished_pin, self.s4_pinned_repair, self.s5_zip_layout):
+        for fn in (self.s2_tampered, self.s3_unpublished_pin, self.s4_pinned_repair, self.s5_zip_layout,
+                   self.s6_setup_script):
             try:
                 fn(before)
             except Exception:  # noqa: BLE001 - recorded by @step; the next case is still judged
+                code = 1
+        try:  # S8-S10 need the newer version S7 installs
+            self.s7_update_script(before)
+        except Exception:  # noqa: BLE001
+            return 1
+        for fn in (self.s8_update_again, self.s9_broken_update, self.s10_zip_and_temp):
+            try:
+                fn(before)
+            except Exception:  # noqa: BLE001
                 code = 1
         return code
 
