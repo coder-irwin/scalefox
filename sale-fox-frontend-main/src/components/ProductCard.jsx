@@ -242,7 +242,11 @@ function ProductCard({
               <span style={{ opacity: 0.6 }}>No rating</span>
             )}
           </p>
-          {delivery && <p className="product-delivery">{delivery}</p>}
+          {delivery && (
+            <p className={`product-delivery${/currently unavailable|out of stock|sold out/i.test(String(delivery)) ? " product-delivery-oos" : ""}`}>
+              {delivery}
+            </p>
+          )}
         </div>
       </div>
 

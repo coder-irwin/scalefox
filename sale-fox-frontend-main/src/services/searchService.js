@@ -428,9 +428,12 @@ export function transformUniversalScrapedItem(item, scraper = {}, index = 0) {
     discount: discountText,
     rating: ratingStr,
     // Real delivery/seller text from the store when scraped; otherwise only what we actually know.
+    // 31 Dec 2026 (live, Reliance 'iphone 13'): an out-of-stock listing kept the store's delivery text ('Express
+    // Delivery Store') and its card never said out of stock; out of stock always wins now.
     delivery:
-      item.delivery ||
-      (priceNum <= 0 || item.in_stock === false ? "Currently unavailable" : "In stock"),
+      item.in_stock === false
+        ? "Currently unavailable (out of stock)"
+        : item.delivery || (priceNum <= 0 ? "Currently unavailable" : "In stock"),
     seller: item.seller || scraper.name || brandName,
     // "Amazon Prime" / "Flipkart Assured" are real per-listing programmes; only claim Prime when the
     // scraper says so, and show just the store name for other marketplace listings.

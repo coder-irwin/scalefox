@@ -54,9 +54,13 @@ export default function ModelGroupGrid({ products, onCompare, onShowListings, qu
     return [...map.values()]
       .map((g) => {
         const priced = g.items.filter((p) => p.priceNum > 0).sort((a, b) => a.priceNum - b.priceNum);
+        // 31 Dec 2026 (live, 'iphone 13'): 'from ₹39,990' came from an out-of-stock listing; the price shown is the
+        // cheapest listing a store can sell now, and a model no store has in stock says so.
+        const inStock = priced.filter((p) => p.inStock !== false);
         return {
           ...g,
-          cheapest: priced[0] || g.items[0],
+          cheapest: inStock[0] || priced[0] || g.items[0],
+          inStockCount: g.items.filter((p) => p.inStock !== false).length,
           stores: [...new Set(g.items.map((p) => p.sourceName || p.channel))],
           colours: new Set(g.items.map((p) => p.colour).filter(Boolean)).size,
           sizes: [...new Set(g.items.map((p) => p.storageGB).filter(Boolean))].sort((a, b) => a - b),
@@ -74,7 +78,11 @@ export default function ModelGroupGrid({ products, onCompare, onShowListings, qu
         <div key={g.key} className="mg-card" data-model-key={g.key}>
           {g.cheapest.image && <img src={g.cheapest.image} alt="" loading="lazy" />}
           <div className="mg-name">{g.name}</div>
-          {g.cheapest.priceNum > 0 && (
+          {g.inStockCount === 0 ? (
+            <div className="mg-price mg-oos" role="status">
+              Out of stock on every store{g.cheapest.priceNum > 0 ? ` (was ${inr(g.cheapest.priceNum)})` : ""}
+            </div>
+          ) : g.cheapest.priceNum > 0 && (
             <div className="mg-price">
               from {inr(g.cheapest.priceNum)} <span className="mg-meta">on {g.cheapest.sourceName}</span>
             </div>
@@ -84,6 +92,7 @@ export default function ModelGroupGrid({ products, onCompare, onShowListings, qu
             {g.colours ? ` · ${g.colours} colour${g.colours > 1 ? "s" : ""}` : ""}
             {g.sizes.length ? ` · ${g.sizes.map(gb).join(" / ")}` : ""}
             {g.related ? " · related (not the searched product)" : ""}
+            {g.inStockCount > 0 && g.inStockCount < g.items.length ? ` · ${g.items.length - g.inStockCount} out of stock` : ""}
           </div>
           <div className="mg-stores">{g.stores.map((s) => <span key={s}>{s}</span>)}</div>
           <button type="button" className="mg-compare" onClick={() => onCompare(g.cheapest)}>

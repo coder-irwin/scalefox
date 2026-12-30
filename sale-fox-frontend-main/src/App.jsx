@@ -458,8 +458,10 @@ function matchesPlatform(product, selectedPlatform) {
   // Lowest Price Comparison Banner across all returned products
   const bestDealProduct = useMemo(() => {
     if (!filteredSearchResults || filteredSearchResults.length === 0) return null;
+    // 31 Dec 2026 (live, 'iphone 13'): the lowest price was an OUT-OF-STOCK Reliance listing; only listings the store
+    // can sell now count (inStock false = out of stock / currently unavailable on that store).
     const valid = filteredSearchResults.filter(
-      (p) => p.matchType !== "related" && ((p.priceNum && p.priceNum > 0) || parsePriceNumber(p.price) > 0)
+      (p) => p.matchType !== "related" && p.inStock !== false && ((p.priceNum && p.priceNum > 0) || parsePriceNumber(p.price) > 0)
     );
     if (valid.length === 0) return null;
     return valid.reduce((lowest, curr) => {
@@ -467,6 +469,12 @@ function matchesPlatform(product, selectedPlatform) {
       const currVal = curr.priceNum || parsePriceNumber(curr.price);
       return currVal < lowestVal ? curr : lowest;
     }, valid[0]);
+  }, [filteredSearchResults]);
+
+  // 31 Dec 2026: every exact listing of the search is out of stock -> say so where the lowest price would be
+  const allExactOutOfStock = useMemo(() => {
+    const exact = (filteredSearchResults || []).filter((p) => p.matchType !== "related");
+    return exact.length > 0 && exact.every((p) => p.inStock === false);
   }, [filteredSearchResults]);
 
   // Store pills count the current search's results once a search has run (not the whole saved catalog).
@@ -819,6 +827,12 @@ function matchesPlatform(product, selectedPlatform) {
             </div>
 
             {/* Best Deal Comparison Callout */}
+            {!bestDealProduct && allExactOutOfStock && (
+              <div className="best-price-banner oos-banner" role="status">
+                <span className="best-price-icon">⛔</span>
+                <span>Out of stock on every store that lists it right now: nothing can be ordered. Try another model or search again later.</span>
+              </div>
+            )}
             {bestDealProduct && (
               <div className="best-price-banner">
                 <span className="best-price-icon">🏆</span>
@@ -978,6 +992,12 @@ function matchesPlatform(product, selectedPlatform) {
             </div>
 
             {/* Best Deal Callout */}
+            {!bestDealProduct && allExactOutOfStock && executedQuery && (
+              <div className="best-price-banner oos-banner" role="status">
+                <span className="best-price-icon">⛔</span>
+                <span>Out of stock on every store that lists it right now: nothing can be ordered. Try another model or search again later.</span>
+              </div>
+            )}
             {bestDealProduct && executedQuery && (
               <div className="best-price-banner">
                 <span className="best-price-icon">🏆</span>

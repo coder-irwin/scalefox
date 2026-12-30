@@ -209,6 +209,13 @@ background-color : transparent;
   font-size: 1.3rem;
 }
 
+/* 31 Dec 2026: every listing of the searched product is out of stock */
+.best-price-banner.oos-banner {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
 .best-price-link {
   margin-left: auto;
   background: #059669;
@@ -1598,3 +1605,6 @@ background-color : transparent;
   cursor: pointer;
 }
 .card-compare-all-btn:hover { background: #1d4ed8; }
+
+/* 31 Dec 2026: an out-of-stock listing's delivery line is red, never the green 'in stock' colour */
+.product-delivery.product-delivery-oos { color: #b91c1c; font-weight: 600; }
