@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- HAND-WRITTEN SYNTHETIC REPLICA (30 Dec 2026, client report): a JioMart product page that will not sell the item to
+     the delivery location: 'Out of Stock' + 'Notify Me' where 'Add to Cart' would be. Only the wordings / controls that
+     unified_automation._JIOMART_PDP_JS reads are kept; names and prices are made up.
+     Query: ?s=notify (default: 'Out of Stock' + 'Notify Me')  ?s=instock ('Add to Cart' enabled)
+            ?s=notifyonly ('Notify Me' only)   &late=<ms> the buy box is drawn after <ms> -->
+<html><head><meta charset="utf-8"><title>Product (synthetic replica)</title>
+<style>body{font-family:sans-serif} button{min-width:120px;min-height:32px}</style></head><body>
+<header style="height:56px"><a href="/">Store</a> <span>Deliver to 110001</span> <a href="/cart/bag"><span class="UtilitySection__cartBadge">0</span></a></header>
+<h1>Sample Phone 13 128 GB, Midnight (Black)</h1>
+<div>&#8377;49,999</div>
+<div id="buy"></div>
+<h3>Similar products</h3><div>Sample Phone 12 64 GB <button onclick="sessionStorage.similar=1">Add</button></div>
+<script>
+const Q = new URLSearchParams(location.search); const S = Q.get('s') || 'notify';
+function draw() {
+  document.getElementById('buy').innerHTML = S === 'instock'
+    ? '<button class="addToCartButton" onclick="sessionStorage.added=1">Add to Cart</button>'
+    : (S === 'notifyonly' ? '' : '<div class="oosLabel"><span>Out of Stock</span></div>') +
+      '<button class="notifyBtn" onclick="sessionStorage.notify=1">Notify Me</button>';
+}
+const late = +(Q.get('late') || 0); if (late) setTimeout(draw, late); else draw();
+</script></body></html>

@@ -6,7 +6,13 @@
      28 Dec 2026 (client report, Windows): an account with no delivery address selected shows 'Location ⌄ MUMBAI,
      MAHARASHTRA, 400001, INDIA' in the header (JioMart's default location, no Home/Work label) and 'Add Address' on
      the cart. Scenarios location_* start there: location_new (no saved address), location_saved (the chosen address is
-     saved but not selected), location_search (the panel shows only its search box, no 'Add new address'). -->
+     saved but not selected), location_search (the panel shows only its search box, no 'Add new address').
+     30 Dec 2026 (live, JioMart test profile, log 13:04:09; layout from the real screenshot, address made up): JioMart's
+     'Do you want this order at your current location?' modal (X close, 'Yes, deliver at my current location' with the
+     current address + PIN under it, 'No, at some other location'). &m=load shows it over the cart when the page opens
+     ('No' then opens the location panel); &m=add shows it when 'Add new address' is pressed ('No' then opens the map
+     search). &mcur=other|chosen|samepin is the current address it shows (samepin: another house in the chosen PIN).
+     Every answer is kept in window.modalAnswers; the X writes window.modalClosed. -->
 <body style="margin:0;font-family:sans-serif">
 <header style="height:60px;overflow:hidden"><div id=hdr onclick="openPanel()" style="cursor:pointer">
   <div><div id=lbl style="display:inline-block">Home</div> <div id=cur style="display:inline-block;font-size:12px;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom"></div></div></div></header>
@@ -16,7 +22,7 @@
   <input id=psearch placeholder="Search for building, area, street name" style="display:none;width:400px" oninput="psuggest(this.value)">
   <div id=psug style="margin-top:60px"></div>
   <div>Use current location</div>
-  <div id=addnew style="display:inline-block;width:160px" onclick="openMap()">Add new address</div>
+  <div id=addnew style="display:inline-block;width:160px" onclick="addNew()">Add new address</div>
   <h4>Saved addresses</h4><div id=rows></div></div>
 <div id=map style="display:none;padding-top:90px">
   <h3>Delivery location</h3>
@@ -34,8 +40,20 @@
    <span class=chip onclick="kind='Other'" style="display:inline-block;width:50px">Other</span></div>
   <div id=err style="color:#b00"></div>
   <button id=save onclick="save()" style="width:140px;height:30px">Save Address</button></div>
+<div id=lmodal style="display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.6);z-index:10">
+  <button id=lmx onclick="window.modalClosed = true; $('lmodal').style.display = 'none'" style="position:absolute;left:600px;top:60px;width:40px;height:40px;border-radius:20px">&times;</button>
+  <div style="position:absolute;left:400px;top:120px;width:480px;background:#fff;border-radius:16px;padding:16px">
+    <div style="height:120px">[map picture]</div>
+    <div style="font-weight:bold;font-size:20px;text-align:center">Do you want this order at your current location?</div>
+    <button id=lmyes onclick="modalYes()" style="display:block;width:100%;margin:12px 0;text-align:left;padding:10px">
+      <div style="font-weight:bold">Yes, deliver at my current location</div><div id=lmaddr style="font-size:12px"></div></button>
+    <button id=lmno onclick="modalNo()" style="display:block;width:100%;height:46px">No, at some other location</button>
+  </div></div>
 <script>
-const S = new URLSearchParams(location.search).get('s') || 'saved';
+const Q = new URLSearchParams(location.search);
+const M = Q.get('m') || '', MCUR = Q.get('mcur') || 'other';
+window.modalAnswers = []; window.modalClosed = false;
+const S = Q.get('s') || 'saved';
 const OTHER = {kind: 'Home', text: 'Flat 7, Demo Residency, Sample Nagar, MUMBAI, MAHARASHTRA, India, 400001'};
 const CHOSEN = {kind: 'Work', text: 'SECOND FLOOR, AB-12C, Samplepur Road, Testapuri, Near Sample Park, NEW DELHI, DELHI, India, 110001'};
 const FORMATTED = {kind: 'Work', text: '2nd flr ab 12-c samplepur rd testapuri new delhi delhi india 110001'};
@@ -74,5 +92,15 @@ function save() {
                      phone: v('phNumber'), kind: kind});
   const a = {kind: kind || 'Other', text: [v('towerNumber'), v('area'), v('landmark'), 'New Delhi', 'Delhi', 'India', '110001'].join(', ')};
   book.push(a); current = a; $('form').style.display = 'none'; show(); }
+const MODAL_AT = {other: {kind: 'Home', text: 'Flat 7, Demo Residency, Sample Nagar, MUMBAI, MAHARASHTRA, India, 400001'},
+                  chosen: {kind: 'Work', text: 'SECOND FLOOR, AB-12C, Samplepur Road, Testapuri, NEW DELHI, DELHI, India, 110001'},
+                  samepin: {kind: 'Home', text: 'Flat 9, Other Tower, Samplepur Road, Testapuri, NEW DELHI, DELHI, India, 110001'}}[MCUR];
+function askModal() { $('lmaddr').innerText = MODAL_AT.text; $('lmodal').style.display = 'block'; }
+function modalYes() { window.modalAnswers.push('yes'); $('lmodal').style.display = 'none'; $('panel').style.display = 'none';
+  current = MODAL_AT; show(); }
+function modalNo() { window.modalAnswers.push('no'); $('lmodal').style.display = 'none';
+  if (M === 'load') openPanel(); else openMap(); }
+function addNew() { if (M === 'add' && !window.modalAnswers.length) { askModal(); return; } openMap(); }
 show();
+if (M === 'load') askModal();
 </script></body>

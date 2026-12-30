@@ -32,7 +32,7 @@ class OosCartTests(unittest.TestCase):
                                    "skeleton": False, "loader": False})
         self.assertEqual(st["status"], "empty")
         self.assertTrue(st.get("out_of_stock_only"))
-        self.assertLess(took, 0.3)
+        self.assertLess(took, ua.JIOMART_OOS_SETTLE + 0.5)  # 30 Dec 2026: one second look, then believed
         self.assertTrue(any("out-of-stock" in m and "iPhone 13" in m for m in eng.logs))
 
     def test_grey_placeholders_still_loading(self):
