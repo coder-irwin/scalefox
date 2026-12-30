@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+v1.0.7 was tagged but not published (one release check failed on a test of the new Windows scripts); v1.0.8
+contains everything listed under v1.0.7 plus:
+- JioMart, an item that went out of stock in the cart: the order now stops within seconds with "Out of stock on
+  JioMart for this delivery address", instead of "the cart page did not finish loading" after 90 s per profile.
+  An out-of-stock product page ("Out of Stock" / "Notify Me") stops the same way, and an out-of-stock line left in
+  the cart is removed before the next order.
+- JioMart's new "Do you want this order at your current location?" question is answered: "Yes" only when it shows
+  the chosen address, otherwise "No, at some other location".
+
 ## v1.0.7
 Fixes from the client's Windows laptop (28-29 Dec) and the live store test (29 Dec), the Update button made able to
 deliver every fix, and the release checks made to test the client's real Windows path:
