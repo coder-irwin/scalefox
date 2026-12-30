@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased (v1.0.10)
+Fixes from the client's Windows laptop after the v1.0.9 update (30 Dec) and a live walk through every store
+(31 Dec, test profiles, nothing ordered):
+- JioMart, an out-of-stock item in the cart: v1.0.9 said "Could not remove ... (JioMart shows no remove control on
+  it)". JioMart's red "1 item is out of stock" box has one control, its header button "Remove all" (the red X); the
+  clean-up now presses it, waits while JioMart removes the items and checks they are gone.
+- Account Setup, Croma "Something went wrong please try again after sometime" when signing in: the sign-in window
+  is now a plain Chrome window (the app only watches it), not a window driven by the automation, which Croma's
+  sign-in refused. The same plain window is used for every store's sign-in.
+- Search: a phone that a store no longer sells is marked out of stock and offers no Buy. JioMart results are
+  checked with JioMart's own stock answer (the iPhone 13 showed as available in the search but was "Currently
+  unavailable" at checkout). An out-of-stock listing is never the lowest price; a model no store has in stock says
+  "Out of stock on every store", and a red line says nothing can be ordered.
+- Search: accessories (cases, covers, chargers, power banks, cables) are no longer shown as exact matches for a
+  phone search ("iphone 13" showed a ₹229 case on JioMart and a charger on Amazon as the iPhone 13).
+- Check sign-in: a slow store page no longer answers "Internal error." (and no longer leaves a hidden Chrome
+  running); the check reads the page as far as it loaded, or says to press Check again.
+- vivo: "vivo does not deliver this item to <PIN>" now adds that this is vivo's own pincode check and to choose an
+  address with another PIN for vivo (checked by hand: vivo refuses 110085 for every phone, delivers to 110058).
+
 ## v1.0.9
 v1.0.7 and v1.0.8 were tagged but not published (release checks failed on two tests of the new scripts running
 on Windows, not on the app). v1.0.9 contains everything listed under v1.0.8 and v1.0.7.
