@@ -14,7 +14,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 from product_query import (  # noqa: E402
-    any_product_mode, is_accessory_for_other, is_add_on_listing, is_non_phone_query, matches_query, normalize_query,
+    any_product_mode, is_accessory_for_other, is_accessory_listing, is_add_on_listing, is_non_phone_query, matches_query, normalize_query,
     related_score,
     same_model_series,
 )
@@ -291,6 +291,8 @@ def run_scraper(
         )
         # ...and not an accessory made FOR it ("Case for boAt Airdopes 141")
         and not is_accessory_for_other(query, str(product.get("title") or product.get("name") or ""))
+        # ...nor an accessory naming the phone on a phone search ("iPhone 13 Case Orange"; 31 Dec 2026)
+        and not is_accessory_listing(query, str(product.get("title") or product.get("name") or ""))
     ]
     match_type = "exact"
     if not relevant and slug in WIDER_RETRY_STORES and not is_non_phone_query(query):
@@ -315,6 +317,7 @@ def run_scraper(
                 if matches_query(query, str(product.get("title") or product.get("name") or ""),
                                  _text(product.get("brand")), _text(product.get("seller")) or store_name)
                 and not is_accessory_for_other(query, str(product.get("title") or product.get("name") or ""))
+                and not is_accessory_listing(query, str(product.get("title") or product.get("name") or ""))
                 and _price_num(product) > 0 and bool(product.get("url") or product.get("link"))  # same as the sanity gate
             ]
     if not relevant and results:

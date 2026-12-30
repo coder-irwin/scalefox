@@ -227,6 +227,29 @@ def is_accessory_for_other(query: str, title: str) -> bool:
     return bool(_ACCESSORY_RE.search(text) and re.search(r"\b(for|compatible\s+with|fits)\b", text, re.I))
 
 
+# 31 Dec 2026 (live, test app): the phone search 'iphone 13' listed a '₹229 Silicone Back Cover Case' (JioMart) and a
+# '20W Adapter Charger & Cable' / 'Magsafe Powerbank' (Amazon) as EXACT matches - their titles name the phone, and the
+# check above needs the word 'for'. A listing that names an accessory and no storage size (128 GB, 1 TB) is an
+# accessory on a phone search, whatever words it uses.
+_ACCESSORY_LISTING_RE = re.compile(
+    r"\b(case|cases|cover|covers|back cover|flip cover|tempered glass|screen guard|screen protector|protector|"
+    r"skin|skins|strap|straps|pouch|sleeve|charger|chargers|adapter|adaptor|power ?banks?|cables?|earphones?|"
+    r"earbuds|headphones?|holder|stand|mount|stylus|battery for)\b", re.I)
+_PHONE_SPEC_RE = re.compile(r"\b\d+\s*(gb|tb)\b", re.I)
+
+
+def is_accessory_listing(query: str, title: str) -> bool:
+    """True when a PHONE search ('iphone 13') got an accessory listing ('iPhone 13 Case Orange', 'Adapter Charger &
+    Cable for iPhone 13', '10000mAh Powerbank for iPhone 16'): accessory words and no storage size in the title.
+    False when the search itself asks for an accessory or is not a phone search."""
+    if _ADD_ON_RE.search(str(query or "")) or _ACCESSORY_LISTING_RE.search(str(query or "")):
+        return False
+    if non_phone_category(query) is not None:
+        return False
+    text = str(title or "")
+    return bool(_ACCESSORY_LISTING_RE.search(text) and not _PHONE_SPEC_RE.search(text))
+
+
 # ---------------------------------------------------------------------------
 # Phone vs. other products
 # ---------------------------------------------------------------------------
