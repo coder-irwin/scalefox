@@ -2463,4 +2463,7 @@ def main(argv=None) -> None:
 
 
 if __name__ == "__main__":
+    if "--version" in sys.argv[1:]:  # 30 Dec 2026: `python app.py --version` prints the release (same as /health)
+        print(app_paths.version())
+        sys.exit(0)
     main()

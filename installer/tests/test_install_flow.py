@@ -72,6 +72,10 @@ class InstallFlowTests(unittest.TestCase):
         state = json.loads((self.home / "install-state.json").read_text())
         self.assertEqual(state["tag"], "v1.1.0")
         self.assertIsNone(state["autostart"])
+        # 30 Dec 2026: the location note the update scripts read first (installer and launcher both write it)
+        note = Path(self.env["SCALEFOX_LOCATION_DIR"]) / "install_path.txt"
+        self.assertEqual(note.read_text(encoding="utf-8").splitlines(),
+                         [str(self.home), f"data={self.data}"])
 
         # data root
         for sub in ("db", "cards", "chrome-profiles", "logs", "backups", "run"):
@@ -230,6 +234,8 @@ class InstallFlowTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(self.home.exists())
         self.assertTrue((self.data / "api_token").is_file())
+        self.assertFalse((Path(self.env["SCALEFOX_LOCATION_DIR"]) / "install_path.txt").exists(),
+                         "uninstall removes the location note of this install")
         self.assertTrue((self.data / "accounts.json").is_file())
         self.assertTrue((self.data / "logs" / "uninstall.log").is_file())
         self.assertFalse(S.link_file(self.env).exists())

@@ -149,12 +149,25 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, True)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        (self.repo / ".gitattributes").write_text("* text=auto eol=lf\n*.bat text eol=crlf\n", encoding="utf-8")
+        (self.repo / ".gitattributes").write_text(
+            "* text=auto eol=lf\n*.bat text eol=crlf\n*.ps1 text eol=crlf\nREADME-WINDOWS.txt text eol=crlf\n"
+            "*.command text eol=lf\n*.sh text eol=lf\n", encoding="utf-8")
         (self.repo / "VERSION").write_text("1.2.3\n", encoding="utf-8")
+        # the one-zip package files (30 Dec 2026): verify audits that they are all there with the right line endings
+        for rel in self.m.PACKAGE_FILES:
+            f = self.repo / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            if rel.endswith((".command", ".sh")):
+                f.write_bytes(b"#!/bin/bash\necho hi\n")
+                f.chmod(0o755)
+            elif rel != "VERSION":
+                f.write_bytes(b"x\r\n")
         (self.repo / "Scalefox-Setup.bat").write_bytes(b"@echo off\r\necho hi\r\n")
         (self.repo / "INSTALL_WINDOWS.bat").write_bytes(b"@echo off\r\nexit /b 0\r\n")
         (self.repo / "app.py").write_text("print('x')\n", encoding="utf-8")
         _git(self.repo, "init", "-q", "-b", "main")
+        _git(self.repo, "config", "core.autocrlf", "false")
+        _git(self.repo, "config", "core.fileMode", "true")
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-q", "-m", "base")
 
@@ -191,6 +204,58 @@ class ReleaseAssetsTests(unittest.TestCase):
         _, out = self.build()
         (out / "Scalefox-Setup.bat").unlink()
         self.assertIn("Scalefox-Setup.bat missing", self.m.verify(out, "v1.2.3"))
+
+    def commit(self, msg="change"):
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", msg)
+
+    def test_audit_refuses_user_data_secrets_logs_and_profiles(self):
+        for rel in ("ScalefoxData/accounts.json", "sale-fox-backend-main/.env", "logs/app.log", "x/api_token",
+                    "amazon_profiles/p1/Cookies", "chrome-profiles/a/b", "sale-fox-backend-main/__pycache__/a.pyc",
+                    "data.sqlite3", "node_modules/a/b.js", "cards_live.json", ".local-data/settings.json"):
+            with self.subTest(rel=rel):
+                f = self.repo / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("x", encoding="utf-8")
+                _git(self.repo, "add", "-f", "-A")
+                _git(self.repo, "commit", "-q", "-m", f"add {rel}")
+                _, out = self.build()
+                self.assertTrue(any(f"must not contain {rel}" in p for p in self.m.verify(out, "v1.2.3")), rel)
+                _git(self.repo, "rm", "-q", "-r", "--cached", rel)
+                f.unlink()
+                self.commit(f"drop {rel}")
+                shutil.rmtree(out)
+        _, out = self.build()
+        self.assertEqual(self.m.verify(out, "v1.2.3"), [])
+        (self.repo / "sale-fox-backend-main").mkdir(exist_ok=True)
+        (self.repo / "sale-fox-backend-main" / ".env.example").write_text("PORT=5077\n", encoding="utf-8")
+        self.commit("example env is fine")
+        shutil.rmtree(out)
+        _, out = self.build()
+        self.assertEqual(self.m.verify(out, "v1.2.3"), [])
+
+    def test_audit_checks_line_endings_ascii_exec_bit_and_missing_files(self):
+        (self.repo / ".gitattributes").write_text("* -text\n", encoding="utf-8")  # no conversion: bytes as written
+        (self.repo / "windows" / "setup.ps1").write_bytes(b"lf only\n")
+        (self.repo / "windows" / "update.ps1").write_bytes("caf\u00e9\r\n".encode("utf-8"))
+        (self.repo / "mac" / "setup.sh").write_bytes(b"#!/bin/bash\r\n")
+        (self.repo / "mac" / "update.sh").chmod(0o644)
+        (self.repo / "README-MAC.txt").unlink()
+        self.commit("break the rules")
+        _, out = self.build()
+        problems = "\n".join(self.m.verify(out, "v1.2.3"))
+        for want in ("windows/setup.ps1 is not CRLF", "windows/update.ps1 has non-ASCII bytes",
+                     "mac/setup.sh has CR line endings", "mac/update.sh is not executable", "README-MAC.txt missing"):
+            self.assertIn(want, problems)
+
+    def test_real_repo_head_package_passes_the_audit(self):
+        if not (REPO / ".git").exists():
+            self.skipTest("not a git checkout")
+        version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+        zpath = self.root / "real.zip"
+        subprocess.run(["git", "archive", "--format=zip", f"--prefix=scalefox-{version}/", "-o", str(zpath), "HEAD"],
+                       cwd=REPO, capture_output=True, check=True)
+        self.assertEqual(self.m.audit_zip(zpath, f"v{version}"), [])
 
     def test_real_repo_setup_bat_survives_git_archive_with_crlf(self):
         if not (REPO / ".git").exists():

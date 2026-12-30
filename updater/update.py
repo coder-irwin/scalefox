@@ -81,6 +81,7 @@ TOKEN_HEADER = "X-SaleFox-Token"
 DEFAULT_PORT = 5077
 KEEP_RELEASES = 2
 KEEP_BACKUPS = 5
+BUSY_POLL = 15  # seconds between busy checks while --wait-busy waits
 LIVE_HEALTH_TIMEOUT = 90
 # G5 (29 Dec 2026): a slow PC (Defender scanning a fresh venv) can need longer for the first start. After the base wait
 # (LIVE_HEALTH_TIMEOUT, or 3x the self-test's start time when that is longer) the wait goes on, up to LIVE_HEALTH_MAX,
@@ -700,6 +701,65 @@ class LocalGitSource:
         info = _safe_extract_tar(io.BytesIO(body), dest, log)
         info["source"] = self.describe()
         return info
+
+
+# Folders never copied from an unzipped release folder: version control, caches, local environments and any data a
+# developer may have next to the code. The release zip has none of them; this guards a hand-made folder.
+FOLDER_SOURCE_SKIP = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv", ".local-data", ".pytest_cache",
+                                ".mypy_cache", "chrome-profiles", "logs", "backups"})
+FOLDER_SOURCE_SKIP_SUFFIX = (".pyc", ".pyo", ".tmp", ".log")
+
+
+class LocalFolderSource:
+    """An unzipped Scalefox release folder on disk: `--from-folder <path>` (30 Dec 2026, offline update).
+    'Update (Windows).bat' / 'Update (Mac).command' in a NEWLY downloaded and unzipped release run the updater with
+    this source, so the update needs no GitHub access. The folder offers exactly one version, v<its VERSION file>;
+    everything after the fetch (backup, venv, self-test, switch, health check, rollback) is the normal update."""
+
+    def __init__(self, path):
+        self.path = Path(path).expanduser().resolve()
+        if not self.path.is_dir():
+            raise UpdateError("check", f"{self.path} is not a folder")
+        vf = self.path / "VERSION"
+        try:
+            ver = vf.read_text(encoding="utf-8").strip()
+        except OSError:
+            raise UpdateError("check", f"{self.path} has no VERSION file, so it is not an unzipped Scalefox release")
+        self.tag = ver if ver.startswith("v") else f"v{ver}"
+        if parse_tag(self.tag) is None:
+            raise UpdateError("check", f"{vf} holds {ver!r}, not a version like 1.2.3")
+        if not any((self.path / sub / "app.py").is_file() if sub else (self.path / "app.py").is_file()
+                   for sub in APP_DIR_CANDIDATES):
+            raise UpdateError("check", f"{self.path} has no app.py, so it is not an unzipped Scalefox release")
+
+    def describe(self) -> str:
+        return f"folder:{self.path}"
+
+    def latest(self, allow_prerelease: bool = False) -> Optional[str]:
+        return self.tag if allow_prerelease or parse_tag(self.tag)[3] == 1 else None
+
+    def is_published(self, tag: str, allow_prerelease: bool = False) -> bool:
+        return tag == self.tag
+
+    def fetch(self, tag: str, dest: Path, log: Callable) -> dict:
+        if tag != self.tag:
+            raise UpdateError("fetch", f"{self.path} holds {self.tag}, not {tag}")
+        dest.mkdir(parents=True, exist_ok=True)
+        count = 0
+        for root, dirs, files in os.walk(str(self.path), followlinks=False):
+            rel = Path(root).relative_to(self.path)
+            dirs[:] = sorted(d for d in dirs if d not in FOLDER_SOURCE_SKIP and not os.path.islink(os.path.join(root, d)))
+            (dest / rel).mkdir(parents=True, exist_ok=True)
+            for name in files:
+                src = Path(root) / name
+                if name.endswith(FOLDER_SOURCE_SKIP_SUFFIX) or src.is_symlink() or not src.is_file():
+                    continue
+                shutil.copy2(str(src), str(dest / rel / name))
+                count += 1
+        if count == 0:
+            raise UpdateError("fetch", f"{self.path} is empty")
+        log(f"copied {count} files of {tag} from {self.path}")
+        return {"commit": "", "files": count, "source": self.describe()}
 
 
 def make_source(repo: Optional[str] = None):
@@ -1968,7 +2028,8 @@ class Updater:
                  stop_timeout: float = STOP_TIMEOUT, http_timeout: float = 5,
                  keep_backups: int = KEEP_BACKUPS, keep_releases: int = KEEP_RELEASES,
                  live_health_max: float = LIVE_HEALTH_MAX, handover: Optional[bool] = None,
-                 handover_runner: Optional[Callable] = None, handover_python: Optional[str] = None):
+                 handover_runner: Optional[Callable] = None, handover_python: Optional[str] = None,
+                 busy_wait: float = 0, busy_poll: float = BUSY_POLL):
         self.layout = layout or Layout()
         self.source = source or make_source()
         self.installer = installer or UvInstaller()
@@ -1980,6 +2041,8 @@ class Updater:
         self.stop_timeout, self.http_timeout = stop_timeout, http_timeout
         self.keep_backups, self.keep_releases = keep_backups, keep_releases
         self.live_health_max = live_health_max
+        # --wait-busy: the first busy check waits (re-checking every busy_poll s) instead of refusing at once
+        self.busy_wait, self.busy_poll = float(busy_wait), float(busy_poll)
         # G1 hand-over to the new release's updater: None = on unless SCALEFOX_UPDATE_HANDOVER=0. runner/python are
         # test hooks (the real updater runs the new update.py as a child process with this same Python).
         self.handover = handover
@@ -2112,8 +2175,15 @@ class Updater:
             raise Refused("busy", f"status of {name} was not readable JSON")
         return data if isinstance(data, dict) else {}
 
-    def _ensure_idle(self) -> None:
+    def _ensure_idle(self, wait: float = 0) -> None:
         reasons = self.busy_reasons()
+        deadline = time.monotonic() + max(0.0, wait)
+        while reasons and time.monotonic() < deadline:
+            left = int(deadline - time.monotonic())
+            self._progress("busy", 10, "waiting for the running order to finish (" + "; ".join(reasons) +
+                           f"); the update starts by itself when it is done (gives up in {left} s)")
+            time.sleep(min(self.busy_poll, max(0.1, deadline - time.monotonic())))
+            reasons = self.busy_reasons()
         if reasons:
             raise Refused("busy", "an order is in progress (" + "; ".join(reasons) +
                           "). Finish or stop it, then press Update again")
@@ -2735,7 +2805,7 @@ class Updater:
             result.update(ok=True, message=f"{target} is already running.")
             return result
         self._progress("busy", 10, "checking that no order or bulk run is in progress")
-        self._ensure_idle()
+        self._ensure_idle(wait=self.busy_wait)
         self._check_disk()
         self._progress("backup", 20, "backing up the data folder (Chrome profiles are listed, not copied)")
         backup = make_backup(lay, current, target, self.log)
@@ -3193,6 +3263,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--handover-file", help=argparse.SUPPRESS)
     ap.add_argument("--lock-held-by", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--repo", help="GitHub owner/name, or a local git repo path (tests / offline mirror)")
+    ap.add_argument("--from-folder", help="update from this unzipped Scalefox release folder (no internet needed)")
+    ap.add_argument("--wait-busy", type=float, default=0, metavar="SECONDS",
+                    help="if an order is running, wait up to this long for it to finish instead of refusing")
     ap.add_argument("--port", help="live app port (default: SCALEFOX_PORT, else settings.json \"port\", else 5077)")
     ap.add_argument("--tag", help="install this tag instead of the newest one (with --apply)")
     ap.add_argument("--allow-prerelease", action="store_true", help="consider tags like v1.2.0-rc1")
@@ -3205,7 +3278,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(obj, indent=1) if a.json else line)
 
     try:
-        up = Updater(layout=Layout(port=a.port), source=make_source(a.repo), echo=not a.quiet and not a.json)
+        if a.from_folder and a.repo:
+            raise UpdateError("check", "use --from-folder or --repo, not both")
+        source = LocalFolderSource(a.from_folder) if a.from_folder else make_source(a.repo)
+        up = Updater(layout=Layout(port=a.port), source=source, echo=not a.quiet and not a.json,
+                     busy_wait=max(0.0, a.wait_busy))
     except UpdateError as exc:
         print(f"error: {exc.reason}", file=sys.stderr)
         return EXIT_CHECK

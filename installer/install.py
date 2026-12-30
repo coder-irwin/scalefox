@@ -853,6 +853,12 @@ class Installer:
         else:
             self.create_shortcut()
         self._write_state()
+        note = L.write_location_note(self.install_root, self.data_root)
+        if note:
+            self.info("location note (the update scripts find this install with it): %s", note)
+        else:
+            self.warn(f"Could not write the location note in {L.location_dir()}; the update scripts then look in "
+                      "the usual folders.")
 
         self.step("Starting Scalefox")
         self.start_app()
@@ -1138,6 +1144,8 @@ class Installer:
         elif kind == "dir":
             vf = Path(source) / "VERSION"
             tag = vf.read_text(encoding="utf-8").strip() if vf.is_file() else "v0.0.0"
+            if tag[:1].isdigit():  # a release's VERSION holds 1.2.3; its tag is v1.2.3
+                tag = f"v{tag}"
         elif not self.args.latest and self.state.get("source") == source and self.active_tag():
             tag = self.active_tag()
             self.info("repair: keeping installed version %s (use --latest for the newest)", tag)
@@ -1610,6 +1618,11 @@ class Installer:
             self.info("removed %s", self.install_root)
         else:
             self.info("not installed at %s", self.install_root)
+        noted = L.read_location_note()
+        if noted and str(noted[0]) == str(self.install_root):
+            with contextlib.suppress(OSError):
+                (L.location_dir() / L.LOCATION_NOTE).unlink()
+                self.info("removed the location note")
 
         if self.data_root.is_dir():
             ulog = self.data_root / "logs" / "uninstall.log"

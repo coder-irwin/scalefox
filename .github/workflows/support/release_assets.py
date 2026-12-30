@@ -13,6 +13,11 @@ Assets (29 Dec 2026, pipeline audit G5):
   SHA256SUMS              "<sha256>  <file name>" per line for the three files above (sha256sum -c format)
 GitHub's automatic source archives are made on request and are not promised to stay byte-identical, so their
 hashes cannot be published; these assets are fixed files with fixed hashes.
+
+The zip is ONE package for Windows and Mac (30 Dec 2026): "Setup (Windows).bat" / "Update (Windows).bat" (windows/),
+"Install (Mac).command" / "Update (Mac).command" (mac/), README-WINDOWS.txt / README-MAC.txt and the program files.
+verify also audits its contents (audit_zip): those files present, Windows files ASCII + CRLF, Mac files LF and
+executable, and no user data, secrets, logs, Chrome profiles, caches or local environments inside.
 """
 from __future__ import annotations
 
@@ -23,6 +28,8 @@ import subprocess
 import sys
 import tarfile
 import io
+import zipfile
+from pathlib import PurePosixPath
 from pathlib import Path
 
 SEMVER_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -91,6 +98,55 @@ def build(repo: Path, ref: str, tag: str, out: Path) -> dict[str, str]:
     return hashes
 
 
+PACKAGE_FILES = ("VERSION", "README-WINDOWS.txt", "README-MAC.txt", "Setup (Windows).bat", "Update (Windows).bat",
+                 "Install (Mac).command", "Update (Mac).command", "windows/setup.ps1", "windows/update.ps1",
+                 "windows/common.ps1", "mac/setup.sh", "mac/update.sh", "mac/common.sh", "installer/install.py",
+                 "installer/launcher.py", "updater/update.py", "requirements.lock", "frontend-dist/index.html",
+                 "Scalefox-Setup.bat", "INSTALL_WINDOWS.bat")
+# never in a release: user data, secrets, logs, browser profiles, local environments and caches
+FORBIDDEN_PARTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".local-data", "logs", "backups",
+                   "chrome-profiles", ".pytest_cache", "evidence", "screenshots", ".sale-fox", "analysis"}
+FORBIDDEN_NAME = re.compile(r"(^\.env$|^\.env\.(?!example$)|^api_token$|^accounts\.json|^cards.*\.json$|.*cards.*\.csv$|"
+                            r".*\.log$|.*\.sqlite3?$|.*\.db$|.*\.pyc$|^\.DS_Store$|.*\.pem$|.*\.key$|^mail\.env$|"
+                            r"^contact_emails\.json$|.*denylist.*\.txt$)", re.I)
+WINDOWS_TEXT = re.compile(r"(\.bat|\.cmd|\.ps1|^README-WINDOWS\.txt)$", re.I)
+MAC_SCRIPT = re.compile(r"(\.command|\.sh)$")
+
+
+def audit_zip(zip_path: Path, tag: str) -> list[str]:
+    """Problems with the package's CONTENTS ([] = fine)."""
+    problems: list[str] = []
+    top = top_folder(tag)
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = {i.filename: i for i in zf.infolist()}
+        rel = {name[len(top) + 1:]: info for name, info in infos.items()
+               if name.startswith(top + "/") and not name.endswith("/")}
+        for need in PACKAGE_FILES:
+            if need not in rel:
+                problems.append(f"{zip_path.name}: {need} missing")
+        if rel.get("VERSION") and zf.read(rel["VERSION"]).decode("ascii", "replace").strip() != tag.lstrip("v"):
+            problems.append(f"{zip_path.name}: VERSION is not {tag.lstrip('v')}")
+        for name, info in sorted(rel.items()):
+            parts = PurePosixPath(name).parts
+            hit = FORBIDDEN_PARTS.intersection(parts[:-1])
+            if hit or FORBIDDEN_NAME.match(parts[-1]) or any(p.endswith("_profiles") for p in parts[:-1]):
+                problems.append(f"{zip_path.name}: must not contain {name}")
+                continue
+            if WINDOWS_TEXT.search(parts[-1]) and not name.startswith(("sale-fox-frontend-main/", "frontend-dist/")):
+                raw = zf.read(info)
+                if any(b > 126 or (b < 32 and b not in (9, 10, 13)) for b in raw):
+                    problems.append(f"{zip_path.name}: {name} has non-ASCII bytes")
+                if raw.count(b"\r\n") != raw.count(b"\n"):
+                    problems.append(f"{zip_path.name}: {name} is not CRLF")
+            if MAC_SCRIPT.search(parts[-1]):
+                raw = zf.read(info)
+                if b"\r" in raw:
+                    problems.append(f"{zip_path.name}: {name} has CR line endings (bash refuses them)")
+                if not (info.external_attr >> 16) & 0o111:
+                    problems.append(f"{zip_path.name}: {name} is not executable")
+    return problems
+
+
 def verify(folder: Path, tag: str) -> list[str]:
     """Problems ([] = fine): every asset present, listed once in SHA256SUMS and matching it; nothing else listed."""
     problems = []
@@ -117,6 +173,8 @@ def verify(folder: Path, tag: str) -> list[str]:
         tops = {m.name.split("/", 1)[0] for m in tf.getmembers() if m.name not in ("", ".", "pax_global_header")}
     if tops != {top_folder(tag)}:
         problems.append(f"{want[1]} must hold exactly one top folder {top_folder(tag)}/, has {sorted(tops)[:5]}")
+    if (folder / want[0]).is_file():
+        problems += audit_zip(folder / want[0], tag)
     return problems
 
 

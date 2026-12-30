@@ -99,6 +99,64 @@ def default_roots(system: Optional[str] = None, env: Optional[Dict[str, str]] = 
     return home / "Scalefox", home / "ScalefoxData"
 
 
+LOCATION_NOTE = "install_path.txt"
+
+
+def location_dir(system: Optional[str] = None, env: Optional[Dict[str, str]] = None):
+    """Fixed folder of the location note (30 Dec 2026): Windows %LOCALAPPDATA%\\Scalefox, macOS
+    ~/Library/Application Support/Scalefox, Linux $XDG_DATA_HOME/Scalefox (~/.local/share). The update scripts look
+    here first, so they find an install even when it is not in the default folder. SCALEFOX_LOCATION_DIR overrides."""
+    system = system or system_name()
+    env = os.environ if env is None else env
+    if env.get("SCALEFOX_LOCATION_DIR"):
+        return Path(env["SCALEFOX_LOCATION_DIR"])
+    if system == "Windows":
+        return Path(str(default_roots("Windows", env)[0]))
+    home = PurePosixPath(env.get("HOME") or os.path.expanduser("~"))
+    if system == "Darwin":
+        return Path(str(home / "Library" / "Application Support" / "Scalefox"))
+    return Path(env.get("XDG_DATA_HOME") or str(home / ".local" / "share")) / "Scalefox"
+
+
+def location_note_text(install_root, data_root) -> str:
+    """Line 1 = the install folder (what the update scripts read); line 2 = data=<data folder>."""
+    return f"{install_root}\ndata={data_root}\n"
+
+
+def write_location_note(install_root, data_root, system: Optional[str] = None,
+                        env: Optional[Dict[str, str]] = None) -> Optional[Path]:
+    """Write <location_dir>/install_path.txt when it is missing or different. Never raises: a start must not fail
+    because of the note. Returns the note path, or None when it could not be written."""
+    try:
+        note = location_dir(system, env) / LOCATION_NOTE
+        text = location_note_text(install_root, data_root)
+        try:
+            if note.read_text(encoding="utf-8") == text:
+                return note
+        except (OSError, ValueError):
+            pass
+        note.parent.mkdir(parents=True, exist_ok=True)
+        tmp = note.with_name(f"{LOCATION_NOTE}.{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(str(tmp), str(note))
+        return note
+    except OSError:
+        return None
+
+
+def read_location_note(system: Optional[str] = None, env: Optional[Dict[str, str]] = None):
+    """(install_root, data_root or None) from the note, or None when there is no readable note."""
+    try:
+        lines = (location_dir(system, env) / LOCATION_NOTE).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return None
+    if not lines or not lines[0].strip():
+        return None
+    data = next((ln[5:].strip() for ln in lines[1:] if ln.startswith("data=")), "") or None
+    return Path(lines[0].strip()), (Path(data) if data else None)
+
+
 def resolve_roots(env: Optional[Dict[str, str]] = None, system: Optional[str] = None):
     env = os.environ if env is None else env
     d_home, d_data = default_roots(system, env)
@@ -1476,6 +1534,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     (rd / "launcher.pid").write_text(str(os.getpid()), encoding="utf-8")
     log.info("launcher starting: install root %s, data root %s, port %s, python %s",
              install_root, data_root, port, sys.version.split()[0])
+    note = write_location_note(install_root, data_root)
+    if note is None:
+        log.warning("could not write the location note in %s (the update scripts then search the usual folders)",
+                    location_dir())
     try:
         return sup.run_forever()
     except Exception:  # noqa: BLE001

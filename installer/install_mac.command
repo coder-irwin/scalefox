@@ -9,9 +9,12 @@ SHA_ARM="8f7fbf1708399b921857bce71e1d60f0d3ccf52a30caebc1c1a2f175dce13ab6"
 SHA_X86="922b460202707dd5f4ccacbadbe7f6a546cc46e82a99bf50ca99a7977a78eddd"
 
 finish() {
-  echo
-  read -r -n 1 -p "Press any key to close this window..." _ || true
-  echo
+  # SCALEFOX_NO_PAUSE=1: no final "Press any key" (mac/setup.sh, scripts), like the Windows installer
+  if [ -z "${SCALEFOX_NO_PAUSE:-}" ]; then
+    echo
+    read -r -n 1 -p "Press any key to close this window..." _ || true
+    echo
+  fi
   exit "$1"
 }
 

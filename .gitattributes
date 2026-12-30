@@ -6,6 +6,12 @@
 # cmd.exe needs CRLF in batch files (labels / goto misbehave with LF)
 *.bat text eol=crlf
 *.cmd text eol=crlf
+# 30 Dec 2026: Windows PowerShell scripts and the Windows read-me as Windows files (CRLF) in every checkout and in
+# the release zip (`git archive` applies these rules). Mac scripts stay LF (bash refuses CRLF).
+*.ps1 text eol=crlf
+README-WINDOWS.txt text eol=crlf
+*.command text eol=lf
+*.sh text eol=lf
 
 # Frontend sources and the committed prebuilt dashboard: never converted, so a checkout on any OS has exactly the
 # committed bytes (CI checks that frontend-dist/ matches a fresh build of the sources).

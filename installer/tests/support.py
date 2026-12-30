@@ -421,6 +421,7 @@ def make_env(root: Path, port: int, **extra) -> dict:
         "SCALEFOX_SYSTEM_DRY_RUN": "1",
         "SCALEFOX_DESKTOP_DIR": str(home / "Desktop"),
         "SCALEFOX_LAUNCHAGENTS_DIR": str(home / "LaunchAgents"),
+        "SCALEFOX_LOCATION_DIR": str(home / "location-note"),  # install_path.txt (launcher / installer)
         # Linux: systemd user unit, XDG autostart entry and app-menu link go into the fake home only
         "SCALEFOX_SYSTEMD_USER_DIR": str(home / ".config" / "systemd" / "user"),
         "SCALEFOX_XDG_AUTOSTART_DIR": str(home / ".config" / "autostart"),
