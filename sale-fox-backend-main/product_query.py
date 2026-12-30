@@ -158,7 +158,9 @@ _ADD_ON_RE = re.compile(
     r"\b(case|cases|cover|covers|tempered|glass|screen guard|protector|skin|skins|sticker|stickers|strap|straps|"
     r"pouch|sleeve|compatible|charger|cable|adapter|adaptor|holder|stand|mount|stylus|refurbished|renewed|"
     # 18 Dec 2026 (benchmark): 'redmi a5' showed 'Battery For Redmi A5' as related
-    r"battery for|batteries|back panel|housing|display (combo|replacement)|replacement|spare|charging port)\b",
+    r"battery for|batteries|back panel|housing|display (combo|replacement)|replacement|spare|charging port|"
+    # 31 Dec 2026 (live, Amazon 'iphone 13'): a 'Magsafe Powerbank' was a related pick
+    r"power ?banks?)\b",
     re.I,
 )
 

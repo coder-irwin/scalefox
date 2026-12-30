@@ -38,6 +38,10 @@ class AccessoryListing(unittest.TestCase):
             with self.subTest(t=t[:40]):
                 self.assertFalse(q.is_accessory_listing("iphone 13", t))
 
+    def test_power_bank_is_never_a_related_pick(self):
+        self.assertTrue(q.is_add_on_listing("iphone 13", ACCESSORIES[2]))
+        self.assertFalse(q.is_add_on_listing("iphone 13", PHONES[0]))
+
     def test_accessory_searches_keep_accessories(self):
         self.assertFalse(q.is_accessory_listing("iphone 13 case", ACCESSORIES[3]))
         self.assertFalse(q.is_accessory_listing("power bank", "Xiaomi Power Bank 4i 10000mAh 22.5W Fast Charge"))
