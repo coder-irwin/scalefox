@@ -135,6 +135,8 @@ _FK_RETRY_WORDS = re.compile(r"you have insufficient balance[^.\n]*|insufficient
 _JM_CART_URL = re.compile(r"/cart(/bag)?\b|/checkout/cart", re.I)
 _JM_EMPTY = re.compile(r"your cart is empty", re.I)
 _JM_CHECKOUT_BUTTON = re.compile(r"proceed to (checkout|pay)|^checkout$|place order", re.I)
+# 30 Dec 2026 (client): the cart's red box when every line is out of stock for the delivery address
+_JM_OUT_OF_STOCK = re.compile(r"\b\d+\s+items?\s+(?:is|are)\s+out\s+of\s+stock\b", re.I)
 _FINAL_BUTTON = re.compile(r"\b(pay\b|pay now|pay ₹|pay with (debit|credit) card|place (your )?order|confirm (order|payment|and pay)|"
                            r"make payment|complete (order|purchase|payment))", re.I)
 
@@ -142,7 +144,7 @@ _FINAL_BUTTON = re.compile(r"\b(pay\b|pay now|pay ₹|pay with (debit|credit) ca
 PAGES = ("blank", "save_card_sheet", "bank_otp", "upi_qr", "off_store", "paid", "payment", "payment_failed",
          "order_summary", "address", "cart", "product", "my_orders", "captcha", "login", "store_otp", "unknown",
          "amazon_itemselect", "amazon_dead_page", "amazon_prime_upsell", "flipkart_pay_refusal",
-         "flipkart_payment_retry", "jiomart_cart_loading", "jiomart_cart_empty")
+         "flipkart_payment_retry", "jiomart_cart_loading", "jiomart_cart_empty", "jiomart_cart_out_of_stock")
 
 
 def _new_states(key: str, url: str, text: str, dialogs: List[str], buttons: List[str], skeleton: int) -> Optional[Dict[str, Any]]:
@@ -174,6 +176,11 @@ def _new_states(key: str, url: str, text: str, dialogs: List[str], buttons: List
         if _JM_CART_URL.search(path):
             if _JM_EMPTY.search(text):
                 return {"page": "jiomart_cart_empty", "reason": "'Your cart is empty!' on " + path[:40], "confidence": 0.95}
+            oos = _JM_OUT_OF_STOCK.search(text)
+            if oos and not any(_JM_CHECKOUT_BUTTON.search(b.strip()) for b in buttons):
+                # before the skeleton test: carousels under the red box may still show grey placeholders
+                return {"page": "jiomart_cart_out_of_stock", "reason": f"'{oos.group(0)}' on " + path[:40],
+                        "confidence": 0.9, "store_words": oos.group(0)}
             if skeleton and not any(_JM_CHECKOUT_BUTTON.search(b.strip()) for b in buttons):
                 return {"page": "jiomart_cart_loading", "reason": f"{skeleton} grey placeholders, no checkout button",
                         "confidence": 0.85}

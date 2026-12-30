@@ -557,7 +557,7 @@ SAFE_PRESSES: Dict[str, List[str]] = {
     "cart": ["proceed to buy", "proceed to checkout", "checkout"],
     # read-only pages: report what the store says, press nothing
     "amazon_dead_page": [], "flipkart_pay_refusal": [], "flipkart_payment_retry": [], "jiomart_cart_loading": [],
-    "jiomart_cart_empty": [], "payment": [], "order_summary": [], "bank_otp": [], "upi_qr": [], "store_otp": [],
+    "jiomart_cart_empty": [], "jiomart_cart_out_of_stock": [], "payment": [], "order_summary": [], "bank_otp": [], "upi_qr": [], "store_otp": [],
     "paid": [], "payment_failed": [], "captcha": [], "login": [], "off_store": [], "unknown": [], "blank": [],
 }
 # Never pressed by an allow-listed handler, whatever the list says (Pay / Join / Save / Agree / Subscribe ...).

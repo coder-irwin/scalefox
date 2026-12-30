@@ -114,6 +114,9 @@ def decide(store: str, goal: str, info: Dict[str, Any], visits: Optional[Dict[st
                     "Nothing was paid by this run; start the order again.")
     elif page == "jiomart_cart_loading":
         move = "wait"
+    elif page == "jiomart_cart_out_of_stock":
+        move = ("report:Out of stock on JioMart for this delivery address: its cart says '" + (words[:120] or "out of "
+                "stock") + "' and shows no item to order (no Proceed button). Nothing was ordered.")
     elif page == "jiomart_cart_empty":
         if goal == "fill_cart":
             move = "report:JioMart's cart says 'Your cart is empty!': the item is not in the cart. Nothing was ordered."
@@ -257,7 +260,7 @@ def h_wait_grey_cart(driver, engine, store: str, info: Dict[str, Any], goal: str
         now = page_model.classify(store, page_model.snapshot(driver))
         if now.get("page") == "jiomart_cart_loading":
             continue
-        if now.get("page") == "jiomart_cart_empty":
+        if now.get("page") in ("jiomart_cart_empty", "jiomart_cart_out_of_stock"):
             move = decide(store, goal, now)
             raise RuntimeError(move[len("report:"):] if move.startswith("report:") else "JioMart's cart is empty.")
         _log(engine, f"JioMart's cart drew after {int(time.time() - started)} s (waited; no reload).", "SUCCESS")

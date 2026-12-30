@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- HAND-WRITTEN SYNTHETIC REPLICA (30 Dec 2026, client report, Windows): JioMart's /cart/bag when the only line is out of
+     stock for the delivery address. Kept from the screenshot: header cart icon + badge, the red '1 item is out of stock'
+     box (product name, its own remove 'x'), 'Apply coupon', a WhatsApp toggle, a blue 'Add Address' button and the
+     'Best Deals' / 'You may also like' carousels (still drawing grey placeholders); NO item cards, NO price summary,
+     NO 'Proceed' button. Class names of the box follow the 29 Dec live probe (div.cart__outOfStockItem /
+     .cart__outOfStockItemName); the remove control's markup was NOT captured live (made up here). Every product name,
+     price and number is made up.
+     Query: ?v=plain  the box without those class names (read by its heading only)
+            &mixed=1  an in-stock line + price summary + 'Proceed to checkout' above the box
+            &oos=<n>  the out-of-stock product's name   &ok=<n> the in-stock product's name
+            &confirm=1 the 'x' opens a 'Remove item?' pop-up (Cancel / Remove)
+            &stuck=1  the 'x' does nothing (JioMart refuses the removal)   &late=<ms> item cards drawn after <ms> -->
+<html><head><meta charset="utf-8"><title>Cart (synthetic replica)</title>
+<style>
+ body{margin:0;font-family:sans-serif} header{height:56px;display:flex;align-items:center;gap:20px;padding:0 16px}
+ .oos{border:1px solid #e33;background:#fff2f2;border-radius:8px;padding:10px;margin:12px;width:520px;position:relative}
+ .oosx{position:absolute;right:8px;top:8px;width:24px;height:24px;border:0;background:none;cursor:pointer}
+ .card{border:1px solid #ddd;margin:12px;padding:10px;width:520px} .sk{background:#eee;width:140px;height:120px;display:inline-block;margin:6px}
+ .modal{position:fixed;left:30%;top:30%;width:360px;padding:16px;background:#fff;border:1px solid #999}
+ button{min-width:30px;min-height:24px}
+</style></head><body>
+<header><a href="/" class="logo">Store</a><div class="loc">Deliver to 110001</div>
+ <a href="/cart/bag" class="cartIcon"><span class="UtilitySection__cartBadge">1</span></a></header>
+<h2 style="margin:12px">My Cart</h2>
+<div id="cartlist"></div>
+<div id="oosbox"></div>
+<div style="margin:12px">Apply coupon <span>&rsaquo;</span></div>
+<div style="margin:12px">Get order updates on WhatsApp <label><input type="checkbox" checked> on</label></div>
+<button id="addaddr" style="margin:12px;background:#0c5adb;color:#fff;width:160px;height:36px" onclick="sessionStorage.addaddr=1">Add Address</button>
+<h3 style="margin:12px">Best Deals</h3><div><div class="sk shimmer"></div><div class="sk shimmer"></div><div class="sk shimmer"></div></div>
+<h3 style="margin:12px">You may also like</h3>
+<div><div class="sk"><div>Sample Charger 20W</div><button onclick="sessionStorage.carousel=1">Add</button></div><div class="sk shimmer"></div></div>
+<script>
+const Q = new URLSearchParams(location.search);
+const plain = Q.get('v') === 'plain', mixed = Q.get('mixed') === '1';
+const OOS = Q.get('oos') || 'Sample Phone 13 128 GB, Midnight (Black)';
+const OK = Q.get('ok') || 'Demo Battery Pack 10000 mAh';
+const c = n => plain ? '' : n;
+function drawOos() {
+  document.getElementById('oosbox').innerHTML = !window.oosGone ?
+    '<div class="oos ' + c('cart__outOfStock') + '"><div class="oosHead" style="color:#c00;font-weight:bold">1 item is out of stock</div>' +
+    '<div class="' + c('cart__outOfStockItem') + '" style="display:flex;gap:10px;align-items:center;margin-top:8px">' +
+    '<img alt="" width="40" height="40" style="background:#ccc">' +
+    '<div class="' + c('cart__outOfStockItemName') + '">' + OOS + '</div>' +
+    '<button class="oosx ' + c('cart__outOfStockItemRemove') + '" aria-label="Remove item" onclick="pressX()">' +
+    '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="#333" stroke-width="2"/></svg></button>' +
+    '</div></div>' : '';
+  if (window.oosGone && !mixed) document.getElementById('cartlist').innerHTML = '<div>Your cart is empty!</div><button>Continue Shopping</button>';
+}
+function drawItems() {
+  if (!mixed) return;
+  document.getElementById('cartlist').innerHTML =
+    '<div class="cart-item__productCard"><div>' + OK + '</div><div>&#8377;1,299</div>' +
+    '<button class="cart-item__quantityBtnMinus">&minus;</button><span class="cart-item__quantityDisplay">1</span>' +
+    '<button class="cart-item__quantityBtnPlus">+</button></div>' +
+    '<div class="summary" style="margin:12px">Price Details<br>Cart Total &#8377;1,299<br>To Pay &#8377;1,299</div>' +
+    '<button id="proceed" style="width:200px;height:36px" onclick="sessionStorage.checkout=1">Proceed to checkout</button>';
+}
+function removeNow() { window.oosGone = true; sessionStorage.oosRemoved = (+sessionStorage.oosRemoved || 0) + 1;
+  document.querySelector('.UtilitySection__cartBadge').innerText = mixed ? '1' : '0'; drawOos(); }
+function pressX() {
+  sessionStorage.xPressed = (+sessionStorage.xPressed || 0) + 1;
+  if (Q.get('stuck') === '1') return;
+  if (Q.get('confirm') === '1') {
+    const m = document.createElement('div'); m.className = 'modal'; m.setAttribute('role', 'dialog');
+    m.innerHTML = '<div>Remove item?</div><div>Are you sure you want to remove this item from cart?</div>' +
+      '<button id="cancel">Cancel</button> <button id="yes">Remove</button>';
+    document.body.appendChild(m);
+    m.querySelector('#cancel').onclick = () => { sessionStorage.cancelled = 1; m.remove(); };
+    m.querySelector('#yes').onclick = () => { m.remove(); setTimeout(removeNow, 400); };
+    return;
+  }
+  setTimeout(removeNow, 400);
+}
+drawOos();
+const late = +(Q.get('late') || 0);
+if (late) setTimeout(drawItems, late); else drawItems();
+</script>
+</body></html>

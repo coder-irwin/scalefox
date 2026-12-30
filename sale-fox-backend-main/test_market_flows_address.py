@@ -225,6 +225,32 @@ class JioMartAddressProof(_AddressProof, _WindowsKeys, unittest.TestCase):
         self._ok("location_search")
         self.assertEqual(len(page("window.added")), 1)
 
+    # 30 Dec 2026 (live, JioMart test profile, log 13:04:09): JioMart's 'Do you want this order at your current
+    # location?' modal stopped the step with "JioMart's address search box did not open".
+    def _modal(self, scenario, answers, added):
+        self._ok(scenario)
+        self.assertEqual(page("window.modalAnswers"), answers)
+        self.assertFalse(page("window.modalClosed"))  # its X is never pressed
+        self.assertEqual(len(page("window.added")), added)
+
+    def test_location_modal_after_add_new_address_answers_no_and_adds_the_chosen_one(self):
+        self._modal("missing&m=add&mcur=other", ["no"], 1)
+        self.check_added(page("window.added")[0])
+
+    def test_location_modal_over_the_cart_answers_no_then_adds_the_chosen_one(self):
+        self._modal("missing&m=load&mcur=other", ["no"], 1)
+
+    def test_location_modal_over_the_cart_answers_no_then_selects_the_saved_one(self):
+        self._modal("saved&m=load&mcur=other", ["no"], 0)
+
+    def test_location_modal_showing_the_chosen_address_answers_yes(self):
+        for where in ("add", "load"):
+            with self.subTest(where=where):
+                self._modal(f"missing&m={where}&mcur=chosen", ["yes"], 0)
+
+    def test_location_modal_other_house_in_the_same_pin_answers_no(self):
+        self._modal("missing&m=add&mcur=samepin", ["no"], 1)
+
 
 @unittest.skipIf(kit.skip_browser(), "browser tests disabled")
 class RelianceAddressProof(_AddressProof, unittest.TestCase):

@@ -54,6 +54,11 @@ class AutomationCancelled(RuntimeError):
     pass
 
 
+class JioMartOutOfStock(RuntimeError):
+    """JioMart will not sell the item to this delivery address (30 Dec 2026): final for this profile, never read as
+    'already in the cart' or 'store not answering'."""
+
+
 # 18 Dec 2026 (client flows #12, P1): Stop was pressed 4 s after a Reliance start; the run still opened the profile,
 # checked the cart and removed an old cart item (~30 s, status already 'cancelled'). The start-up steps now check the
 # Stop flag between steps and wait in short slices, so Stop takes effect within ~0.5 s.
@@ -2136,9 +2141,24 @@ const loader = marked.some(e => /loader|spinner|loading/i.test(cls(e)) && vis(e)
 const badgeEl = [...document.querySelectorAll('[class*=cartBadge], [class*=cart-badge], a[href$="/cart/bag"] span')]
   .find(e => vis(e) && /^\d+$/.test((e.innerText || '').trim()));
 // 29 Dec 2026 (live, profile 3): JioMart draws out-of-stock lines in their own block, not as item cards
-const outOfStock = [...document.querySelectorAll('div.cart__outOfStockItem')].filter(vis)
+let outOfStock = [...document.querySelectorAll('div.cart__outOfStockItem')].filter(vis)
   .map(e => (((e.querySelector('.cart__outOfStockItemName') || e).innerText) || '').trim().slice(0, 80));
-return {items, outOfStock, empty: /your cart is empty/i.test(text), skeleton, loader,
+// 30 Dec 2026 (client, Windows): the red '1 item is out of stock' box is read by its heading too, so a renamed class
+// still counts as a drawn cart (names: the box's other lines, without its remove control's text)
+const oosHead = [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, h6, strong')].find(e => vis(e)
+  && /^\d+\s+items?\s+(?:is|are)\s+out\s+of\s+stock\.?$/i.test((e.innerText || '').replace(/\s+/g, ' ').trim()));
+if (oosHead && !outOfStock.length) {
+  const head = (oosHead.innerText || '').trim();
+  const lines = e => (e.innerText || '').split('\n').map(x => x.trim())
+    .filter(x => x.length > 3 && x !== head && !/^(remove|delete|close|x|×|✕|✖)$/i.test(x));
+  let box = oosHead;
+  for (let i = 0; i < 5 && box.parentElement && !lines(box).length
+       && (box.parentElement.innerText || '').length < 600; i++) box = box.parentElement;
+  outOfStock = lines(box).slice(0, 3).map(x => x.slice(0, 80));
+  if (!outOfStock.length) outOfStock = ['(item name not shown)'];
+}
+return {items, outOfStock, oosHeading: oosHead ? (oosHead.innerText || '').replace(/\s+/g, ' ').trim() : '',
+        empty: /your cart is empty/i.test(text), skeleton, loader,
         badge: badgeEl ? parseInt(badgeEl.innerText.trim(), 10) : null, textLength: text.trim().length,
         headerCart: [...document.querySelectorAll('a[href$="/cart/bag"], a[href$="/cart"]')].some(vis)};
 """
@@ -2157,7 +2177,13 @@ const enabled = !!add && !add.disabled && add.getAttribute('aria-disabled') !== 
   && getComputedStyle(add).pointerEvents !== 'none' && Number(getComputedStyle(add).opacity) >= 0.6;
 const badgeEl = [...document.querySelectorAll('[class*=cartBadge], [class*=cart-badge], a[href$="/cart/bag"] span')]
   .find(e => vis(e) && /^\d+$/.test((e.innerText || '').trim()));
-return {qty: steppers.length ? parseInt(norm(steppers[0]).replace(/\D+/g, ''), 10) : null, add: !!add, addEnabled: enabled,
+// 30 Dec 2026 (client): 'Out of Stock' / 'Notify Me' where 'Add to Cart' would be = JioMart will not sell it here
+const notify = [...document.querySelectorAll('button, a, [role=button]')].some(e => vis(e) && /^notify me$/i.test(norm(e)));
+const said = [...document.querySelectorAll('button, [role=button], span, div, p, strong')].filter(e => vis(e)
+  && e.childElementCount <= 2).map(norm).filter(t => /^(out of stock|sold out|currently unavailable)\b.{0,60}$/i.test(t))
+  .sort((a, b) => a.length - b.length)[0] || '';
+const oos = (!add || !enabled) ? (said || (notify ? 'Notify Me' : '')) : '';
+return {qty: steppers.length ? parseInt(norm(steppers[0]).replace(/\D+/g, ''), 10) : null, add: !!add, addEnabled: enabled, oos,
         badge: badgeEl ? parseInt(badgeEl.innerText.trim(), 10) : null,
         hydrated: [...document.querySelectorAll('a[href$="/cart/bag"], a[href$="/cart"]')].some(vis)};
 """
@@ -2165,6 +2191,7 @@ return {qty: steppers.length ? parseInt(norm(steppers[0]).replace(/\D+/g, ''), 1
 # 17 Dec 2026 17:37 live: a reload drew the cart within ~5-10 s each time it stayed grey; the first wait was 25 s
 JIOMART_CART_WAITS = (15.0, 30.0, 35.0)  # wait on the page, after a reload, after the header cart icon (s)
 JIOMART_PDP_WAIT = 15.0
+JIOMART_OOS_SETTLE = 1.5  # s; a second look before an out-of-stock-only cart is believed (30 Dec 2026)
 JIOMART_HOME = "https://www.jiomart.com/"
 
 
@@ -2199,6 +2226,12 @@ def _jiomart_wait_cart(driver, engine, seconds: float) -> dict:
             # 29 Dec 2026 (live, profile 3): the cart drew ONLY an '1 item is out of stock' block (To pay Rs 0). The old
             # check waited for item cards, reloaded for 90+ s and called the store down. Out-of-stock lines are not
             # ordered by JioMart, so for the run the cart holds nothing to order; they are left as they are.
+            # 30 Dec 2026: one more look a moment later, so in-stock cards drawn just after the red box still win
+            time.sleep(JIOMART_OOS_SETTLE)
+            again = _jiomart_cart_state(driver)
+            if again["items"]:
+                continue
+            state = again if again.get("outOfStock") else state
             state["status"] = "empty"
             state["out_of_stock_only"] = True
             if hasattr(engine, "log"):
@@ -2421,6 +2454,151 @@ def _jiomart_remove_unavailable(driver):
         return None
 
 
+# 30 Dec 2026 (client report, Windows, iPhone 13 on 2 profiles): JioMart's cart held ONLY the red '1 item is out of
+# stock' box (product name + its own remove 'x'; no item cards, no price summary, no Proceed button) for the delivery
+# address. The run waited for an item list for 94 s per profile (wait, reload, header icon) and said 'the cart page did
+# not finish loading'; the clean-up never removed the line (it only presses the in-stock cards' '−'). The red box is
+# now read as JioMart's own out-of-stock answer, its line is removed in the clean-up with its own control, and a
+# product page showing 'Out of stock' / 'Notify me' instead of 'Add to Cart' stops at once.
+def _jiomart_oos_message(engine, names, said: str = "") -> str:
+    """The honest stop for an item JioMart cannot sell to this delivery address (an out-of-stock outcome: bulk_fill
+    OUT_OF_STOCK / outcomes store_refused_stock; never 'store not answering')."""
+    pin = ""
+    try:
+        pin = str(delivery_pin("jiomart", _run_account(engine)) or "").strip()
+    except Exception:  # noqa: BLE001
+        pin = ""
+    names = [str(n).strip() for n in (names if isinstance(names, (list, tuple)) else [names]) if str(n or "").strip()]
+    what = "; ".join(dict.fromkeys(names))[:160] or "the item"
+    words = re.sub(r"\s+", " ", str(said or "")).strip().strip("'\"")[:120]
+    return (f"Out of stock on JioMart for this delivery address{f' (pincode {pin})' if pin else ''}: {what}"
+            f"{f' (JioMart says {chr(39)}{words}{chr(39)})' if words else ''}. Nothing was ordered.")
+
+
+# the out-of-stock line's own remove control: inside div.cart__outOfStockItem, else inside the red box found by its
+# '1 item is out of stock' heading. Read-only: returns the element; Python presses it with a real click.
+_JIOMART_OOS_ROW_JS = r"""
+const vis = e => { if (!e) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+  return r.width > 2 && r.height > 2 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+const norm = e => ((e.innerText || '') + '').replace(/\s+/g, ' ').trim();
+const cls = e => String((e.className && e.className.baseVal !== undefined) ? e.className.baseVal : (e.className || ''));
+let rows = [...document.querySelectorAll('div.cart__outOfStockItem')].filter(vis);
+const nameOf = e => norm(e.querySelector('.cart__outOfStockItemName') || e).slice(0, 80);
+let names = rows.map(nameOf);
+if (!rows.length) {
+  const head = [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, h6, strong')].find(e => vis(e)
+    && /^\d+\s+items?\s+(?:is|are)\s+out\s+of\s+stock\.?$/i.test(norm(e)));
+  if (!head) return {count: 0, names: [], control: null};
+  const t = norm(head);
+  const rest = e => (e.innerText || '').split('\n').map(x => x.trim())
+    .filter(x => x.length > 3 && x !== t && !/^(remove|delete|close|x|×|✕|✖)$/i.test(x));
+  let box = head;
+  for (let i = 0; i < 5 && box.parentElement && (!rest(box).length || !box.querySelector('button, [role=button], svg, img'))
+       && (box.parentElement.innerText || '').length < 600; i++) box = box.parentElement;
+  rows = [box]; names = [rest(box)[0] || '(item name not shown)'];
+}
+const REMOVE = /remove|delete|close|cross|clear|dismiss|cancel|trash|bin/i;
+const BAD = /wishlist|save for later|alternative|similar|notify|coupon|address/i;
+const label = e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt'),
+                    e.getAttribute('data-testid'), cls(e)].filter(Boolean).join(' ');
+for (const row of rows) {
+  const cands = [...row.querySelectorAll('button, [role=button], a, [aria-label], [title], img, svg, i, span')].filter(vis);
+  const hit = cands.find(e => !BAD.test(label(e) + ' ' + norm(e)) && (REMOVE.test(label(e))
+                              || /^(x|×|✕|✖|remove|delete)$/i.test(norm(e))));
+  if (hit) {
+    const press = hit.closest('button, [role=button], a') || hit;
+    return {count: rows.length, names, control: row.contains(press) ? press : hit};
+  }
+}
+return {count: rows.length, names, control: null};
+"""
+
+# a 'Remove this item?' confirmation JioMart may show after the line's 'x' (its Remove / Yes button; never Cancel)
+_JIOMART_CONFIRM_REMOVE_JS = r"""
+const vis = e => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+  return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none'; };
+for (const d of document.querySelectorAll('[role=dialog], [role=alertdialog], [aria-modal=true], [class*=modal i], [class*=popup i], [class*=sheet i], [class*=drawer i]')) {
+  if (!vis(d) || !/remove|delete/i.test(d.innerText || '')) continue;
+  const b = [...d.querySelectorAll('button, [role=button], a')].find(x => vis(x)
+    && /^(remove|yes|yes, remove|confirm|delete|remove item)$/i.test((x.innerText || '').replace(/\s+/g, ' ').trim()));
+  if (b) return b;
+}
+return null;
+"""
+
+JIOMART_OOS_REMOVE_WAIT = 10.0  # s for a pressed out-of-stock line to leave the cart
+
+
+def _jiomart_oos_rows(driver) -> dict:
+    try:
+        info = driver.execute_script(_JIOMART_OOS_ROW_JS) or {}
+    except Exception:  # noqa: BLE001  (page between loads)
+        info = {}
+    info.setdefault("count", 0)
+    info.setdefault("names", [])
+    return info
+
+
+def _real_click(driver, el) -> None:
+    try:
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        el.click()
+    except Exception:  # noqa: BLE001
+        driver.execute_script("arguments[0].click();", el)
+
+
+def _jiomart_clear_out_of_stock(driver, engine, tries: int = 2) -> list:
+    """Remove every out-of-stock line from JioMart's cart with its own remove control (confirming JioMart's 'Remove'
+    pop-up when one follows) and check each one is gone. Returns the removed names. Raises 'could not remove the
+    out-of-stock item ...' when a line has no remove control or is still there after `tries` presses (never 'the cart
+    page did not finish loading')."""
+    removed: list = []
+    pressed: dict = {}
+    for _ in range(12):
+        if hasattr(engine, "raise_if_cancelled"):
+            engine.raise_if_cancelled()
+        info = _jiomart_oos_rows(driver)
+        if not info["count"]:
+            break
+        name = (info["names"] or ["(item name not shown)"])[0]
+        control = info.get("control")
+        if control is None or pressed.get(name, 0) >= tries:
+            how = ("JioMart shows no remove control on it" if control is None
+                   else f"it was still in the cart after {pressed.get(name, 0)} presses of its remove control")
+            raise RuntimeError(f"Could not remove the out-of-stock item '{name}' from the JioMart cart ({how}). Nothing "
+                               "was ordered; remove it in the store's cart and try again.")
+        engine.log(f"Removing from the JioMart cart (out of stock, not part of this order): {name}", "WARNING")
+        pressed[name] = pressed.get(name, 0) + 1
+        _real_click(driver, control)
+        before = info["count"]
+        end = time.time() + JIOMART_OOS_REMOVE_WAIT
+        gone = False
+        while time.time() < end:
+            time.sleep(0.5)
+            try:
+                confirm = driver.execute_script(_JIOMART_CONFIRM_REMOVE_JS)
+            except Exception:  # noqa: BLE001
+                confirm = None
+            if confirm is not None:
+                _real_click(driver, confirm)
+                continue
+            if _jiomart_remove_unavailable(driver) is not None:  # JioMart's own 'Remove N unavailable item' box
+                continue
+            now = _jiomart_oos_rows(driver)
+            if now["count"] < before or name not in now["names"]:
+                gone = True
+                break
+        if gone:
+            removed.append(name)
+            time.sleep(1.0)  # a click right after JioMart's update is ignored
+    if removed:
+        engine.log(f"Removed {len(removed)} out-of-stock item(s) from the JioMart cart: {'; '.join(removed)[:160]}.", "INFO")
+    return removed
+
+
 def _jiomart_require_cart(driver, engine, cart_url: str, when: str) -> dict:
     """_jiomart_load_cart, but a cart that never draws stops the run: nothing about it may be claimed (14:04:42 the
     clean-up said 'verified empty' about a skeleton page whose header counted 2 items)."""
@@ -2453,12 +2631,16 @@ def _jiomart_read_product(driver, engine, product_url: str, seconds: float | Non
 def _jiomart_wait_product(driver, seconds: float) -> dict:
     end = time.time() + seconds
     info: dict = {}
+    oos_seen = 0
     while True:
         try:
             info = driver.execute_script(_JIOMART_PDP_JS) or {}
         except Exception:  # noqa: BLE001
             info = {}
         if info.get("hydrated") and (info.get("qty") or info.get("addEnabled")):
+            return info
+        oos_seen = oos_seen + 1 if (info.get("hydrated") and info.get("oos")) else 0
+        if oos_seen >= 2:  # 30 Dec 2026: 'Out of stock' / 'Notify Me' instead of 'Add to Cart': no 15 s wait
             return info
         if time.time() >= end:
             return info
@@ -2515,6 +2697,13 @@ def _jiomart_confirm_in_cart(driver, engine, product_name: str, product_url: str
                 pass
             raise RuntimeError(_jiomart_cart_down_message(state, pdp))
         mine = [it for it in state["items"] if _jiomart_item_matches(it.get("text"), words)]
+        oos_mine = [n for n in (state.get("outOfStock") or []) if _jiomart_item_matches(n, words)]
+        if oos_mine and not mine:
+            # 30 Dec 2026 (client): THIS item sits in JioMart's red 'out of stock' box (with or without other,
+            # in-stock lines): JioMart will not sell it to this address; adding it again or waiting cannot help
+            engine.log(f"JioMart's cart lists '{product_name}' as out of stock ({state.get('oosHeading') or 'out of stock'}).",
+                       "ERROR")
+            raise RuntimeError(_jiomart_oos_message(engine, [product_name], state.get("oosHeading") or ""))
         if mine:
             others = [_cart_item_title(it.get("text"))[:60] for it in state["items"] if it not in mine]
             if others:
@@ -2685,6 +2874,15 @@ def continue_from_bulk_cart(driver, engine: AutomationEngine, brand_name: str) -
                 engine.log("Clicked Flipkart cart 'Place Order' (opens checkout; nothing is ordered yet).", "SUCCESS")
                 return
             time.sleep(0.5)
+    if brand_name == "JioMart":
+        # 30 Dec 2026 (client): a cart holding only JioMart's red 'N item is out of stock' box is its stock answer for
+        # this address; say so before the scheduled-cart / checkout-button waits (~30 s + 60 s on that page)
+        first: dict = {}
+        if _jiomart_oos_rows(driver)["count"] and not [c for c in driver.find_elements(By.CSS_SELECTOR, _JIOMART_CARD_CSS)
+                                                          if _shown(c)]:
+            first = _jiomart_wait_cart(driver, engine, 3)  # its second look: late in-stock cards still win
+        if first.get("out_of_stock_only"):
+            raise JioMartOutOfStock(_jiomart_oos_message(engine, first.get("outOfStock") or [], first.get("oosHeading") or ""))
     if brand_name == "JioMart" and _jiomart_scheduled_cart(driver, engine):
         return
     if brand_name == "Amazon":
@@ -2712,6 +2910,9 @@ def continue_from_bulk_cart(driver, engine: AutomationEngine, brand_name: str) -
             drawn = True
         if not drawn:
             state = _jiomart_load_cart(driver, engine, "https://www.jiomart.com/cart/bag")
+            if state.get("out_of_stock_only"):  # 30 Dec 2026: e.g. after the delivery address was applied
+                raise JioMartOutOfStock(_jiomart_oos_message(engine, state.get("outOfStock") or [],
+                                                             state.get("oosHeading") or ""))
             if state.get("status") != "items":
                 raise RuntimeError(f"JioMart's cart did not draw after {state.get('waited', 0)} s "
                                    f"({', '.join(state.get('routes') or [])}); the store is slow right now. Nothing was "
@@ -2728,12 +2929,20 @@ def continue_from_bulk_cart(driver, engine: AutomationEngine, brand_name: str) -
         _jiomart_install_service_watch(driver)  # read-only: keeps JioMart's delivery-check answers (all pages)
         ready = False
         end = time.time() + JIOMART_CHECKOUT_WAIT
+        oos_only = 0
         while time.time() < end:
             engine.raise_if_cancelled()
             try:
-                drawn = bool(_jiomart_cart_state(driver).get("items"))
+                now = _jiomart_cart_state(driver)
             except Exception:  # noqa: BLE001
-                drawn = False
+                now = {"items": []}
+            drawn = bool(now.get("items"))
+            # 30 Dec 2026 (client): only the red 'N item is out of stock' box (no item list, no Proceed button) is
+            # JioMart's stock answer, not a slow cart: stop after 3 looks (~3 s) instead of waiting the full minute
+            oos_only = oos_only + 1 if (not drawn and now.get("outOfStock")) else 0
+            if oos_only >= 3:
+                raise JioMartOutOfStock(_jiomart_oos_message(engine, now.get("outOfStock") or [],
+                                                             now.get("oosHeading") or ""))
             if drawn and any(b.is_displayed() and b.is_enabled() for b in driver.find_elements(
                     By.XPATH, f"//button[{any_label}] | //a[{any_label}]")):
                 ready = True
@@ -5215,6 +5424,69 @@ def _cart_item_title(text: str) -> str:
             return ln
     return lines[0] if lines else ""
 
+# 30 Dec 2026 (live, JioMart test profile, release candidate, log 13:04:09): when the order's address differs from
+# JioMart's current location, the cart page shows a modal 'Do you want this order at your current location?' with
+# 'Yes, deliver at my current location' (the current address + PIN under it), 'No, at some other location' and an X.
+# The address step did not know it and stopped with "JioMart's address search box did not open".
+_JIOMART_LOCATION_MODAL_JS = r"""
+const vis = e => { if (!e) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e);
+  return r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0; };
+const norm = e => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
+const title = [...document.querySelectorAll('div, h1, h2, h3, h4, h5, h6, p, span, strong')].find(e => vis(e)
+  && /^do you want this order at your current location\??$/i.test(norm(e)));
+if (!title) return null;
+let box = title;
+for (let i = 0; i < 6 && box.parentElement; i++) {
+  box = box.parentElement;
+  if (/yes, deliver at my current location/i.test(box.innerText || '') && /no, at some other location/i.test(box.innerText || '')) break;
+}
+const leaf = re => [...box.querySelectorAll('button, [role=button], a, div, span, p')].filter(e => vis(e) && re.test(norm(e)))
+  .sort((a, b) => norm(a).length - norm(b).length)[0] || null;
+const press = e => e ? (e.closest('button, [role=button], a') || e) : null;
+const yesLeaf = leaf(/^yes, deliver at my current location/i), noLeaf = leaf(/^no, at some other location$/i);
+let yes = press(yesLeaf);
+let card = yes;  // the option's own card: the label + the current address with its PIN
+for (let i = 0; i < 3 && card && !/\b\d{6}\b/.test(norm(card)) && card.parentElement && card.parentElement !== box; i++) card = card.parentElement;
+const where = card ? norm(card).replace(/^yes, deliver at my current location\s*/i, '') : '';
+return {yes, no: press(noLeaf), where: where.slice(0, 300)};
+"""
+
+
+def _jiomart_location_modal(driver, engine, addr: dict) -> str:
+    """Answer JioMart's 'Do you want this order at your current location?' modal when it is on screen: 'Yes' only when
+    the current address it shows IS the chosen address (delivery_addresses.matches: same PIN and same house, so another
+    house in the same PIN is never taken), otherwise 'No, at some other location' (the address search then goes on).
+    Returns 'yes' / 'no' / '' (no modal). Never presses its X."""
+    try:
+        info = driver.execute_script(_JIOMART_LOCATION_MODAL_JS)
+    except Exception:  # noqa: BLE001
+        info = None
+    if not info:
+        return ""
+    import delivery_addresses as da
+    where = str(info.get("where") or "")
+    if info.get("yes") is not None and where and da.matches(addr, where):
+        choice, el = "yes", info["yes"]
+        engine.log(f"JioMart asks whether to deliver at its current location ({where[:90]}): that is the chosen address "
+                   f"({addr.get('label')}); pressed 'Yes, deliver at my current location'.", "ACTION")
+    elif info.get("no") is not None:
+        choice, el = "no", info["no"]
+        engine.log(f"JioMart asks whether to deliver at its current location ({where[:90] or 'not shown'}): it is not the "
+                   f"chosen address ({addr.get('label')}); pressed 'No, at some other location'.", "ACTION")
+    else:
+        raise RuntimeError("JioMart asks 'Do you want this order at your current location?' but shows no 'No, at some "
+                           "other location' option. Nothing was ordered.")
+    _real_click(driver, el)
+    for _ in range(10):
+        time.sleep(0.5)
+        try:
+            if not driver.execute_script(_JIOMART_LOCATION_MODAL_JS):
+                break
+        except Exception:  # noqa: BLE001
+            break
+    return choice
+
+
 def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
     """16 Dec 2026 (owner): deliver to the address chosen in the order window, on JioMart's own screens (seen live on
     profile 3, cart page): header 'Home ⌄ <address>' -> 'Choose your delivery address' (Saved addresses rows; pick the
@@ -5254,17 +5526,41 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
     def body():
         return driver.find_element(By.TAG_NAME, "body").text
 
-    # the header shows only the start of the address; the chooser shows it in full
-    chooser = leaf(chooser_words, 70)
-    if chooser is None:
-        _signin_wall_stop(driver, "JioMart")  # 27 Dec 2026 (H4): a sign-in wall says so (bulk skips the profile)
-        raise RuntimeError("JioMart's page shows no delivery-address chooser in the header. Nothing was ordered.")
-    click(chooser)
     # 17 Dec 2026 15:18 live: JioMart renamed the panel 'Select delivery location' (rows under 'Saved addresses', the
     # current one marked "You're here"); any of the wordings counts
     panel_re = re.compile(r"choose your delivery address|select delivery location|saved addresses", re.I)
+    kept = "kept JioMart's current location (it is the chosen address)"
+
+    def finish(how):
+        for _ in range(24):
+            time.sleep(0.5)
+            if panel_re.search(body()) or "Confirm Location" in body():
+                continue
+            current = header_address()
+            if current and da.matches(addr, current):
+                engine.log(f"JioMart: {how} and delivers to it ({addr.get('label')}).", "SUCCESS")
+                _evidence_shot(driver, engine, "address")
+                return
+        problem = _address_refusal(driver)  # 27 Dec 2026: shared store-words pattern (incl. 'Please enter a valid ...')
+        raise RuntimeError(f"JioMart's header does not show the chosen address ({addr.get('label')}) after choosing it"
+                           f"{' (' + problem[:100] + ')' if problem else ''}. Nothing was ordered.")
+
+    # 30 Dec 2026: JioMart's 'Do you want this order at your current location?' modal may cover the cart first
+    asked = _jiomart_location_modal(driver, engine, addr)
+    if asked == "yes":
+        return finish(kept)
+    if not (asked == "no" and panel_re.search(body())):
+        # the header shows only the start of the address; the chooser shows it in full
+        chooser = leaf(chooser_words, 70)
+        if chooser is None:
+            _signin_wall_stop(driver, "JioMart")  # 27 Dec 2026 (H4): a sign-in wall says so (bulk skips the profile)
+            raise RuntimeError("JioMart's page shows no delivery-address chooser in the header. Nothing was ordered.")
+        click(chooser)
     for _ in range(16):
         time.sleep(0.5)
+        asked = _jiomart_location_modal(driver, engine, addr)
+        if asked == "yes":
+            return finish(kept)
         if panel_re.search(body()):
             break
     else:
@@ -5307,11 +5603,30 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
         # else 28 Dec 2026: the panel opened from 'Location' may show only its own 'Search for building, area, street
         # name' box (seen live as a guest): the same map search below starts there
         box = None
-        for _ in range(16):
+        answered_no = 0
+        tick = 0
+        while tick < 16:
+            tick += 1
             time.sleep(0.5)
             box = driver.execute_script(search_js)
             if box is not None:
                 break
+            # 30 Dec 2026 (live, log 13:04:09): 'Add new address' opened JioMart's 'Do you want this order at your
+            # current location?' modal instead of the map search
+            asked = _jiomart_location_modal(driver, engine, addr)
+            if asked == "yes":
+                return finish(kept)
+            if asked == "no":
+                answered_no += 1
+                if answered_no > 2:
+                    raise RuntimeError("JioMart keeps asking 'Do you want this order at your current location?' after "
+                                       "'No, at some other location' was pressed. Nothing was ordered.")
+                tick = 0  # the map search opens after the answer: a fresh wait
+                time.sleep(1.0)
+                if driver.execute_script(search_js) is None:
+                    again = leaf(r"^\+?\s*Add new address$")
+                    if again is not None:
+                        click(again)
         if box is None:
             raise RuntimeError("JioMart's address search box did not open. Nothing was ordered.")
         box.click()
@@ -5375,18 +5690,7 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
             raise RuntimeError("JioMart showed no 'Save Address' button. Nothing was ordered.")
         click(save)
         how = "saved the new address on JioMart"
-    for _ in range(24):
-        time.sleep(0.5)
-        if panel_re.search(body()) or "Confirm Location" in body():
-            continue
-        current = header_address()
-        if current and da.matches(addr, current):
-            engine.log(f"JioMart: {how} and delivers to it ({addr.get('label')}).", "SUCCESS")
-            _evidence_shot(driver, engine, "address")
-            return
-    problem = _address_refusal(driver)  # 27 Dec 2026: shared store-words pattern (incl. 'Please enter a valid ...')
-    raise RuntimeError(f"JioMart's header does not show the chosen address ({addr.get('label')}) after choosing it"
-                       f"{' (' + problem[:100] + ')' if problem else ''}. Nothing was ordered.")
+    return finish(how)
 
 
 def _amazon_reopen_payment_list(driver, engine) -> None:
@@ -6368,19 +6672,26 @@ def run_generic_store_pipeline(
                             _pause(engine, 2)  # the card re-rendered under us: look again
 
                 _jiomart_remove_all()
+                # 30 Dec 2026 (client): the red 'N item is out of stock' lines have no '−' stepper: their own 'x'
+                removed += len(_jiomart_clear_out_of_stock(driver, engine))
 
             # Never claim a clean cart without checking: cart checkout would order whatever is left.
             _cancel_point(engine)
             driver.get(cart_url)
             _pause(engine, 4)
             if brand_name.lower() == "jiomart":
-                _jiomart_require_cart(driver, engine, cart_url, "after the clean-up")
-                if [c for c in driver.find_elements(By.CSS_SELECTOR, jiomart_cards) if c.is_displayed()]:
+                after = _jiomart_require_cart(driver, engine, cart_url, "after the clean-up")
+                if [c for c in driver.find_elements(By.CSS_SELECTOR, jiomart_cards) if c.is_displayed()] or after.get("outOfStock"):
                     engine.log("JioMart still shows items after the clean-up; removing them once more.", "INFO")
                     _jiomart_remove_all()
+                    _jiomart_clear_out_of_stock(driver, engine)
                     driver.get(cart_url)
                     time.sleep(4)
-                    _jiomart_require_cart(driver, engine, cart_url, "after the second clean-up")
+                    after = _jiomart_require_cart(driver, engine, cart_url, "after the second clean-up")
+                    if after.get("outOfStock"):
+                        raise RuntimeError(f"Could not remove the out-of-stock item '{after['outOfStock'][0]}' from the "
+                                           "JioMart cart (it is back after the cart was opened again). Nothing was "
+                                           "ordered; remove it in the store's cart and try again.")
             if brand_name == "Amazon":
                 left = _amazon_active_cart_items(driver)
             else:
@@ -6502,11 +6813,15 @@ def run_generic_store_pipeline(
         engine.raise_if_cancelled()
         try:
             pdp = _jiomart_wait_product(driver, JIOMART_PDP_WAIT) if brand_name.lower() == "jiomart" else {}
+            if pdp.get("oos") and not pdp.get("qty") and not pdp.get("addEnabled"):
+                raise JioMartOutOfStock(_jiomart_oos_message(engine, [product_name], pdp.get("oos")))
             if pdp.get("qty"):  # 17 Dec 2026: the '− N +' stepper: already in the cart; pressing again adds a unit
                 raise RuntimeError("JioMart shows the cart stepper instead of 'Add to Cart'.")
             clicked = _click_purchase_button(driver, engine, brand_name, quantity)
             if cart_before is not None:
                 _register_rehearsal_restore(engine, "amazon", product_url, product_name, quantity, cart_before)
+        except JioMartOutOfStock:
+            raise
         except RuntimeError:
             if not (cart_url and (brand_name.lower() == "jiomart" or (brand_name.lower() == "reliance digital" and _visible(driver, "//*[normalize-space()='Go to Cart' or normalize-space()='GO TO CART']")))):
                 raise

@@ -93,7 +93,7 @@ class NewPageStates(unittest.TestCase):
 
     def test_every_page_name_is_listed(self):
         for name in ("amazon_itemselect", "amazon_dead_page", "amazon_prime_upsell", "flipkart_pay_refusal",
-                     "flipkart_payment_retry", "jiomart_cart_loading", "jiomart_cart_empty"):
+                     "flipkart_payment_retry", "jiomart_cart_loading", "jiomart_cart_empty", "jiomart_cart_out_of_stock"):
             self.assertIn(name, page_model.PAGES)
             self.assertIn(name, heal.SAFE_PRESSES)
 
