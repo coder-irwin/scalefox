@@ -18,6 +18,11 @@ from typing import Any
 
 from flask import g, Flask, jsonify, request, send_file, send_from_directory
 import app_paths
+if __name__ == "__main__" and "--version" in sys.argv[1:]:
+    # 30 Dec 2026: `python app.py --version` prints the release (as /health does) before anything else is loaded,
+    # so it never creates a data folder or an admin key
+    print(app_paths.version())
+    sys.exit(0)
 import oscompat
 import security
 
@@ -2463,7 +2468,4 @@ def main(argv=None) -> None:
 
 
 if __name__ == "__main__":
-    if "--version" in sys.argv[1:]:  # 30 Dec 2026: `python app.py --version` prints the release (same as /health)
-        print(app_paths.version())
-        sys.exit(0)
     main()

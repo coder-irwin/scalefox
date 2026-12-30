@@ -523,8 +523,11 @@ class SetupLeg:
         (dest / "VERSION").write_bytes(f"{version}\n".encode("ascii"))
         if broken:
             app = dest / "sale-fox-backend-main" / "app.py"
-            app.write_bytes(b"import scalefox_gate_missing_module  # broken on purpose (release gate S9)\n"
-                            + app.read_bytes())
+            body = app.read_bytes()
+            head = b"from __future__ import annotations\n"  # must stay the first statement
+            assert body.startswith(head), "app.py must start with the __future__ import"
+            app.write_bytes(head + b"import scalefox_gate_missing_module  # broken on purpose (release gate S9)\n"
+                            + body[len(head):])
         return dest
 
     def note(self) -> list:
