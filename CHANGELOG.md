@@ -3,6 +3,12 @@
 ## Unreleased
 Fixes from the client's Windows laptop (28-29 Dec) and the live store test (29 Dec), the Update button made able to
 deliver every fix, and the release checks made to test the client's real Windows path:
+- One download for Windows and Mac: unzip it, then double-click "Setup (Windows).bat" (or "Install (Mac).command")
+  to install or repair, and "Update (Windows).bat" (or "Update (Mac).command") in a newer unzipped download to
+  update without internet. The update finds the installed Scalefox by itself (any older version), waits while an
+  order is running, backs up the data, tests the new version and switches; any problem puts the old version back.
+  Each step is shown as [n/7] in plain English; running from inside the ZIP or a temporary folder is refused with
+  the fix. README-WINDOWS.txt / README-MAC.txt explain install, daily use, update and troubleshooting.
 - Update button, user names with a space (for example C:\Users\First Last): the update's safety check (self-test)
   failed with "None != '127.0.0.1:15777'" and refused the update v1.0.3 -> v1.0.6 (nothing was changed). It was the
   test's own command line, not the app. Fixed; the release checks now run the self-test from a folder with a space.
