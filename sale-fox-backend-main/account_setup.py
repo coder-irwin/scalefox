@@ -1123,6 +1123,80 @@ def _say_watch_ended(engine, store: str, account: int, driver, ended: str, watch
                    "seen. Press Check, or Sign in again.", "WARNING")
 
 
+# 31 Dec 2026 (client v1.0.9, Croma, 12:26 and 19:16 on 30 Dec; also 28 Dec): Croma's sign-in (Tata Digital SSO, an
+# Akamai bot check on the page) answered "Something went wrong please try again after sometime" in the sign-in window
+# the app opened. Seen live: that window was started BY chromedriver, so the page reads navigator.webdriver = true
+# (an automated browser). The person signs in by hand, so the sign-in window is now a PLAIN Chrome on the same
+# profile folder (chrome_session.launch_profile_cmd: same keychain flags, so the saved sign-in stays readable by the
+# runs); the app only attaches to it to read the page (did the sign-in happen) - navigator.webdriver is false there,
+# like a Chrome the person opened themselves. Nothing is hidden or faked: no automation runs in that window.
+def plain_signin_on() -> bool:
+    """SCALEFOX_PLAIN_SIGNIN=0 opens the usual (chromedriver) window instead; read at each sign-in."""
+    return os.environ.get("SCALEFOX_PLAIN_SIGNIN", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _open_plain_signin_window(engine, store: str, account: int, target: str):
+    """Start a plain Chrome window on the profile (person signs in there) and attach a read-only session to it.
+    Returns the attached driver; its quit() also closes the window (like a chromedriver-started one)."""
+    import subprocess
+    import chrome_session
+    try:
+        import light_mode
+        light_mode.wait_for_window_slot(engine)
+    except Exception:  # noqa: BLE001  (light mode off / not importable)
+        pass
+    brand_directory = engine.brand.lower().replace(" ", "-")
+    profile = app_paths.profile_root() / brand_directory / f"account_{int(account)}"
+    profile.mkdir(parents=True, exist_ok=True)
+    pid = chrome_session.profile_owner_pid(profile)
+    if pid:  # e.g. a background (headless) copy of this profile left open: ours, closed first (sign-in is kept)
+        chrome_session.close_profile_window(pid, port=chrome_session.profile_devtools_port(profile))
+        time.sleep(1.0)
+    port = chrome_session.launch_port(chrome_session.debug_port(brand_directory, int(account)))
+    extra = []
+    position = os.environ.get("AUTOMATION_WINDOW_POSITION", "").strip()
+    if position:
+        position = chrome_session.onscreen_position(position)
+        extra += [f"--window-position={position}", "--window-size=1400,1000"
+                  if position != chrome_session.MAIN_SCREEN_POSITION else "--window-size=1050,820"]
+    else:
+        extra.append("--start-maximized")
+    extra += ["--disable-features=CalculateNativeWinOcclusion", "--disable-backgrounding-occluded-windows",
+              "--disable-renderer-backgrounding", "--hide-crash-restore-bubble", target]
+    subprocess.Popen(chrome_session.launch_profile_cmd(profile, port, extra=extra), stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, **oscompat.detached_kwargs())
+    end = time.time() + 30
+    while time.time() < end:
+        if chrome_session.profile_devtools_port(profile) == port and chrome_session.devtools_alive(port):
+            break
+        time.sleep(0.5)
+    driver = chrome_session.attach_to_profile(profile, port)
+    try:
+        chrome_session.harden_driver(driver)
+    except Exception:  # noqa: BLE001
+        pass
+    plain_quit = driver.quit
+
+    def quit_and_close():
+        owner = chrome_session.profile_owner_pid(profile)
+        try:
+            plain_quit()  # ends chromedriver only; the plain Chrome keeps running
+        except Exception:  # noqa: BLE001
+            chrome_session.stop_service(driver)
+        if owner:
+            chrome_session.close_profile_window(owner, port=port)
+
+    driver.quit = quit_and_close
+    driver.scalefox_plain_signin = True
+    with engine.lock:
+        engine.driver, engine.driver_account = driver, int(account)
+    try:
+        engine.start_screen_capture()
+    except Exception:  # noqa: BLE001
+        pass
+    return driver
+
+
 def open_signin(store: str, account: int, url: str = "", watch_minutes: int = 15) -> Dict[str, Any]:
     """Open the profile's Chrome window on this computer (where AUTOMATION_WINDOW_POSITION puts store windows, else the
     main screen) for the person to sign in; watch until signed in."""
@@ -1139,7 +1213,16 @@ def open_signin(store: str, account: int, url: str = "", watch_minutes: int = 15
         engine.driver, engine.driver_account = None, None
     engine.show_browser = True
     target = url or ACCOUNT_PAGES[store]
-    driver = engine.launch_browser(int(account), initial_url=target)
+    driver = None
+    if plain_signin_on() and not (url and url != ACCOUNT_PAGES[store]):
+        try:
+            driver = _open_plain_signin_window(engine, store, int(account), target)
+        except Exception as exc:  # noqa: BLE001  (never worse than before: the usual window)
+            logger.warning("plain sign-in window for %s profile %s failed (%s); opening the usual window",
+                           store, account, exc)
+            driver = None
+    if driver is None:
+        driver = engine.launch_browser(int(account), initial_url=target)
     engine.log(f"Setup: {STORE_NAMES[store]} profile {account} is open in a Chrome window on this computer. Sign in there "
                "(password / OTP typed by you); the app notices when you are signed in.", "HANDOFF")
     _set_signin(store, int(account), watching=True, signed_in=False)

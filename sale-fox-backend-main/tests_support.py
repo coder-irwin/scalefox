@@ -15,6 +15,9 @@ os.environ.setdefault("SALEFOX_SECRET_KEY_FILE", os.path.join(tempfile.mkdtemp(p
 os.environ.setdefault("SALEFOX_PROFILE_BLOCKS_OFF", "1")  # bulk tests start clean; test_profile_blocks turns it on
 os.environ.setdefault("SALEFOX_PROFILE_BLOCKS", os.path.join(tempfile.mkdtemp(prefix="salefox_blocks_"), "blocks.json"))
 os.environ.setdefault("SALEFOX_DAILY_REPORT_AT", "off")  # tests never start the nightly report
+# 31 Dec 2026: the plain-Chrome sign-in window (account_setup) starts a real Chrome; tests that mock the engine get the
+# usual window, test_plain_signin_1231 turns it on itself
+os.environ.setdefault("SCALEFOX_PLAIN_SIGNIN", "0")
 # 28 Dec 2026 (v1.0.4 release run, Linux unit shard 1): every Flask app a test builds started one background queue
 # runner per store; with SALEFOX_MULTI_USER=1 (test_multi_user_queue) those threads popped the test's queued Buy
 # between its enqueue and its GET. Tests get no background queue / maintenance threads unless they ask for one
