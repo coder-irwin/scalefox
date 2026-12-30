@@ -1057,9 +1057,29 @@ def check_signin(store: str, account: int) -> Dict[str, Any]:
     engine = _engine_free(store)
     reuse = engine.driver is not None and engine.driver_account == account
     # 30 Dec 2026: a hidden check (keep_signed_in, "Check sign-in"): never shows or raises a store window
-    driver = engine.driver if reuse else engine.launch_browser(account, background=True)
     try:
-        return _check_signin(store, account, driver)
+        driver = engine.driver if reuse else engine.launch_browser(account, background=True)
+    except Exception as exc:  # noqa: BLE001
+        # 31 Dec 2026 (live, Croma 2 / Reliance 2): the store's first page took longer than Chrome's 45 s page-load
+        # limit inside launch_browser -> TimeoutException -> 'Internal error.' and the hidden Chrome left running. The
+        # window is open (engine.driver): the check goes on with it; any other failure is said in plain words.
+        if _slow_page(exc) and engine.driver is not None and engine.driver_account == account:
+            driver = engine.driver
+        else:
+            if engine.driver is not None and engine.driver_account == account:  # this check's half-open window
+                _drop_engine_driver(engine, engine.driver)
+            raise SetupError(f"Could not open {STORE_NAMES[store]} profile {account} to check the sign-in "
+                             f"({type(exc).__name__}). Press Check again in a minute.") from exc
+    try:
+        try:
+            return _check_signin(store, account, driver)
+        except SetupError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if _slow_page(exc) or window_gone(exc):
+                raise SetupError(f"{STORE_NAMES[store]} did not load its account page in time, so the sign-in of "
+                                 f"profile {account} could not be checked. Press Check again in a minute.") from exc
+            raise
     finally:
         if not reuse:  # 14 Dec 2026: every check left a hidden Chrome running (133 Chrome processes by the evening)
             try:
@@ -1071,8 +1091,40 @@ def check_signin(store: str, account: int) -> Dict[str, Any]:
                     engine.driver, engine.driver_account = None, None
 
 
+def _slow_page(exc: BaseException) -> bool:
+    """Chrome's page-load limit / 'Timed out receiving message from renderer' (a slow store page, not a crash)."""
+    text = f"{type(exc).__name__} {exc}".lower()
+    return "timeout" in text or "timed out" in text
+
+
+def _drop_engine_driver(engine, driver) -> None:
+    """Quit the engine's window (when `driver` is None: whatever it holds) and forget it. Never raises."""
+    with engine.lock:
+        d = engine.driver if driver is None else driver
+        if engine.driver is d:
+            engine.driver, engine.driver_account = None, None
+    if d is not None:
+        try:
+            d.quit()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _load(driver, url: str) -> None:
+    """driver.get, but a page slower than Chrome's page-load limit is stopped and read as far as it got."""
+    try:
+        driver.get(url)
+    except Exception as exc:  # noqa: BLE001
+        if not _slow_page(exc):
+            raise
+        try:
+            driver.execute_script("window.stop();")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _check_signin(store: str, account: int, driver) -> Dict[str, Any]:
-    driver.get(ACCOUNT_PAGES[store])
+    _load(driver, ACCOUNT_PAGES[store])
     signed = False
     for _ in range(8):  # redirects and late rendering
         time.sleep(1)
@@ -1082,7 +1134,7 @@ def _check_signin(store: str, account: int, driver) -> Dict[str, Any]:
             break
     if not signed:  # a check right after the sign-in window closed can read a half-loaded page (JioMart 7, 14 Dec)
         time.sleep(4)
-        driver.get(ACCOUNT_PAGES[store])
+        _load(driver, ACCOUNT_PAGES[store])
         for _ in range(8):
             time.sleep(1)
             url, text, form, link = _read_page(driver)
