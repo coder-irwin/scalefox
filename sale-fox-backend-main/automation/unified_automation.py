@@ -201,11 +201,16 @@ def _is_test_card(card: dict) -> bool:
     return bool(re.search(r"\b(synthetic|dummy|test (?:card|number|only))\b", str(card.get("label") or ""), re.I))
 
 
-def recover_lost_window(driver, log=None) -> bool:
+def recover_lost_window(driver, log=None, quiet: bool = False) -> bool:
     """29 Dec 2026 (client's Windows logs, order tracking 28 Dec 20:22 / 21:22): Chrome starts with
     --restore-last-session and the restored tabs can replace the tab chromedriver was steering; every command then
     fails "no such window: target window already closed" while another tab of the window is open. Move to an open
-    tab (or open one). True when it had to move; False when the current tab is fine or nothing could be done."""
+    tab (or open one). True when it had to move; False when the current tab is fine or nothing could be done.
+
+    quiet=True (30 Dec 2026, client: "the Amazon window pops in front of me"): a background read on a window that is on
+    the person's screen. Moving to another tab is a chromedriver Switch To Window = DevTools Target.activateTarget,
+    which on Windows restores a minimised window and raises it (SetWindowPos HWND_TOP + SetForegroundWindow); a new
+    tab is the same. So a lost tab is NOT recovered then: RuntimeError, and the background job tries again later."""
     from selenium.common.exceptions import NoSuchWindowException, WebDriverException
     try:
         driver.current_window_handle  # noqa: B018
@@ -216,6 +221,9 @@ def recover_lost_window(driver, log=None) -> bool:
     except WebDriverException as exc:
         if "no such window" not in str(exc).lower() and "web view not found" not in str(exc).lower():
             return False
+    if quiet:
+        raise RuntimeError("The store window on your screen changed tabs; a background check does not bring it "
+                           "forward and will try again later.")
     try:
         handles = list(driver.window_handles or [])
     except Exception:  # noqa: BLE001
@@ -828,14 +836,54 @@ class AutomationEngine:
         if closed:
             self.log(f"Closed {closed} old checkout / cart / payment tab(s) left in this profile's window.", "INFO")
 
-    def launch_browser(self, account: int, initial_url: str = None) -> webdriver.Chrome:
-        """Open the store profile, or reuse the Chrome window already launched for it."""
+    def headless_wanted(self, background: bool = False) -> bool:
+        """True when this launch must not show a window: a background read (background=True), or the owner's
+        AUTOMATION_BROWSER_MODE=background for a run that did not ask for a visible window (show_browser)."""
+        if background:
+            return True
+        return (os.environ.get("AUTOMATION_BROWSER_MODE", "").lower() == "background"
+                and not getattr(self, "show_browser", False))
+
+    def open_window_headless(self):
+        """True / False: the open self.driver was started (or found) headless / visible by launch_browser; None when
+        unknown (no driver, or a driver this method did not record)."""
+        if self.driver is None or getattr(self, "_headless_of", None) is not self.driver:
+            return None
+        return getattr(self, "driver_headless", None)
+
+    def launch_browser(self, account: int, initial_url: str = None, background: bool = False) -> webdriver.Chrome:
+        """Open the store profile, or reuse the Chrome window already launched for it.
+
+        background=True (30 Dec 2026, client on Windows: "the Amazon window automatically pops in front of me when I am
+        not using it"; logs: the hourly order tracking opened Amazon profile 1 at 20:22:05 and 21:22:25 on 28 Dec with
+        no run active): a read nobody watches (order tracking, sign-in check, price read). It never puts a window on
+        the person's screen and never brings one forward: a closed profile starts headless (chromedriver still adds
+        --use-mock-keychain / --password-store=basic, so the store sign-in is kept), whatever AUTOMATION_BROWSER_MODE
+        or a left-over show_browser says; a window that is already open is only navigated (no tab switch, no stale-tab
+        clean-up, no resize: each of those raises the window on Windows). A run that needs a visible window and finds
+        the headless copy a background read left open closes that copy and opens a visible window."""
         url_to_open = initial_url or self.default_url
+        headless = self.headless_wanted(background)
+        if (self.driver_is_alive() and self.driver_account == account
+                and self.open_window_headless() and not headless):
+            # a background read's headless window: the person's run needs a visible one
+            self.log("Closing the hidden background window of this profile; opening a visible one for this run.",
+                     "INFO")
+            try:
+                self.driver.quit()
+            except Exception:  # noqa: BLE001
+                pass
+            self.driver = None
+            self.driver_account = None
         if self.driver_is_alive() and self.driver_account == account:
-            self.log("Using the Chrome window already open for this profile.", "INFO")
-            self.close_stale_tabs(self.driver)
-            recover_lost_window(self.driver, log=self.log)
-            self.ensure_usable_window(self.driver)
+            if background:
+                # navigation only: Page.navigate does not activate the window
+                recover_lost_window(self.driver, log=self.log, quiet=not self.open_window_headless())
+            else:
+                self.log("Using the Chrome window already open for this profile.", "INFO")
+                self.close_stale_tabs(self.driver)
+                recover_lost_window(self.driver, log=self.log)
+                self.ensure_usable_window(self.driver)
             review_guard.install(self.driver)
             if url_to_open:
                 self.driver.get(url_to_open)
@@ -862,8 +910,10 @@ class AutomationEngine:
         # folder and the port, chrome_session.owns_port); a new window takes the profile's port when free, else any free
         # port. Another Chrome / program on the port is never attached to, closed or driven.
         own_port = chrome_session.own_devtools_port(base_profile)
-        if own_port is not None and getattr(self, "show_browser", False):
-            # A visible window was asked for: close the background copy of this profile first (it is ours: verified).
+        if own_port is not None and (getattr(self, "show_browser", False)
+                                     or (not headless and chrome_session.profile_is_headless(base_profile))):
+            # A visible window was asked for (or this run needs one and the open copy is a headless background read):
+            # close the background copy of this profile first (it is ours: verified).
             pid = chrome_session.profile_owner_pid(base_profile)
             if pid:
                 chrome_session.close_profile_window(pid, port=own_port)
@@ -886,7 +936,7 @@ class AutomationEngine:
             opts.add_argument(f"--window-position={window_position}")
             opts.add_argument("--window-size=1400,1000" if window_position != chrome_session.MAIN_SCREEN_POSITION
                               else "--window-size=1050,820")
-        if os.environ.get("AUTOMATION_BROWSER_MODE", "").lower() == "background" and not getattr(self, "show_browser", False):
+        if headless:
             # No window on the user's screen (no focus stealing); the app's live view still shows it.
             opts.add_argument("--headless=new")
             opts.add_argument("--window-size=1440,900")
@@ -911,6 +961,7 @@ class AutomationEngine:
         })
 
         driver = None
+        launched_headless = headless
         if own_port is not None and chrome_session.has_pages(own_port):
             # This profile's window is still open from an earlier server run: re-attach to it.
             attach = chrome_session.harden_options(Options())
@@ -919,12 +970,19 @@ class AutomationEngine:
                     raise chrome_session.NotOurChrome(f"port {own_port} is used by another Chrome; not ours")
                 attach.debugger_address = f"127.0.0.1:{own_port}"
                 driver = webdriver.Chrome(options=attach)
-                if not driver.window_handles:  # Chrome still running but its window was closed
+                launched_headless = bool(chrome_session.profile_is_headless(base_profile))
+                if background:
+                    # 30 Dec 2026: no switch / new window / stale-tab clean-up (each activates the window); the tab
+                    # chromedriver attached to is used as it is (checked below)
+                    if not driver.window_handles:
+                        raise RuntimeError("the open Chrome has no tab")
+                elif not driver.window_handles:  # Chrome still running but its window was closed
                     driver.switch_to.new_window("window")
                 else:
                     driver.switch_to.window(driver.window_handles[-1])
                 self.log(f"Re-attached to the {self.brand} profile {account} Chrome that was already open.", "INFO")
-                self.close_stale_tabs(driver)
+                if not background:
+                    self.close_stale_tabs(driver)
             except Exception as exc:
                 self.log(f"Could not re-attach to the open window ({exc}); starting it again.", "WARNING")
                 if driver is not None:
@@ -958,11 +1016,17 @@ class AutomationEngine:
         if not applied.get("command_timeout"):
             self.log("Could not set the Chrome command timeout (selenium internals changed); a hung command may block "
                      "for up to 120 s.", "WARNING")
-        recover_lost_window(driver, log=self.log)  # 29 Dec 2026: restored tabs may have closed the steered one
-        self.ensure_usable_window(driver)
+        try:  # 29 Dec 2026: restored tabs may have closed the steered one
+            recover_lost_window(driver, log=self.log, quiet=background and not launched_headless)
+        except RuntimeError:
+            chrome_session.stop_service(driver)  # a background read on a visible window: left as it is
+            raise
+        if not background:  # 30 Dec 2026: resizing may un-minimise the window; a headless one is 1440x900 already
+            self.ensure_usable_window(driver)
         review_guard.install(driver)
         self.driver = driver
         self.driver_account = account
+        self.driver_headless, self._headless_of = launched_headless, driver
         driver.get(url_to_open)
         self.start_screen_capture()
         return driver

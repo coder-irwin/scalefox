@@ -571,6 +571,18 @@ def profile_devtools_port(profile_dir) -> Optional[int]:
     return port if port and port > 0 else None
 
 
+def profile_is_headless(profile_dir) -> Optional[bool]:
+    """30 Dec 2026: True when THIS profile's running Chrome was started headless (a background read), False when it has
+    a window on screen, None when the profile's Chrome is not running or its command line is unknown."""
+    pid = profile_owner_pid(profile_dir)
+    if not pid:
+        return None
+    cmd = process_cmdline(pid)
+    if not cmdline_user_data_dir_is(cmd, profile_dir):
+        return None
+    return "--headless" in cmd
+
+
 def owns_port(port: int, profile_dir) -> bool:
     """True only when the Chrome holding THIS profile folder was started with --remote-debugging-port=port and
     answers /json/version there. A Chrome of another profile / install / program on the port -> False (and no HTTP

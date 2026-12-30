@@ -1056,7 +1056,8 @@ def check_signin(store: str, account: int) -> Dict[str, Any]:
         raise SetupError(f"Unknown store '{store}'.")
     engine = _engine_free(store)
     reuse = engine.driver is not None and engine.driver_account == account
-    driver = engine.driver if reuse else engine.launch_browser(account)
+    # 30 Dec 2026: a hidden check (keep_signed_in, "Check sign-in"): never shows or raises a store window
+    driver = engine.driver if reuse else engine.launch_browser(account, background=True)
     try:
         return _check_signin(store, account, driver)
     finally:
