@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- REPLICA OF LIVE MARKUP (31 Dec 2026): JioMart's /cart/bag red out-of-stock box, element structure, class names and
+     aria attributes copied from the live page (test profile; its line was marked out of stock in the page's own cart
+     answer, so JioMart's own code drew the box). The ONLY control is the header button
+     <button class="cart__removeAllButton" aria-label="Remove all"> (a red (x) icon) OUTSIDE the item rows; pressing
+     it shows aria-busy="true" / aria-label="Removing items" while JioMart works, then the whole box goes away
+     (no confirmation pop-up). Product names and prices are made up.
+     Query: &oos=<n> the out-of-stock name   &two=1 two out-of-stock lines   &mixed=1 an in-stock line too
+            &stuck=1 'Remove all' does nothing   &busy=<ms> how long JioMart works (default 1500) -->
+<html><head><meta charset="utf-8"><title>Cart (live-markup replica)</title>
+<style>
+ body{margin:0;font-family:sans-serif} header{height:56px;display:flex;align-items:center;gap:20px;padding:0 16px}
+ .cart__outOfStockContainer{border:1px solid #e33;border-radius:8px;padding:10px;margin:12px;width:620px}
+ .cart__outOfStockHeader{display:flex;justify-content:space-between;align-items:center}
+ .cart__outOfStockHeading{color:#c00;font-weight:bold}
+ .cart__removeAllButton{width:24px;height:24px;border:0;background:none;cursor:pointer}
+ .cart__outOfStockItem{display:flex;gap:10px;align-items:center;margin-top:8px;color:#999}
+ .card{border:1px solid #ddd;margin:12px;padding:10px;width:620px}
+</style></head><body>
+<header><a href="/" class="logo">Store</a><div class="loc">Location Delhi, 110001</div>
+ <a href="/cart/bag" class="cartIcon"><span class="UtilitySection__cartBadge" id="badge">1</span></a></header>
+<h2 style="margin:12px">Cart</h2>
+<div id="oos"></div>
+<div id="cartlist"></div>
+<div style="margin:12px">Apply coupon</div>
+<button id="addaddr" style="margin:12px;width:160px;height:36px">Add Address</button>
+<script>
+const Q = new URLSearchParams(location.search);
+const names = [Q.get('oos') || 'Sample Phone 13 128 GB, Midnight (Black)'];
+if (Q.get('two') === '1') names.push('Sample Kettle 1.5 L');
+const mixed = Q.get('mixed') === '1', stuck = Q.get('stuck') === '1', busyMs = +(Q.get('busy') || 1500);
+let gone = false, busy = false;
+function draw() {
+  const box = document.getElementById('oos');
+  if (gone) { box.innerHTML = ''; }
+  else {
+    box.innerHTML = '<div class="cart__outOfStockWrapper"><div class="cart__outOfStockContainer"><div class="cart__outOfStockHeader">' +
+      '<div class="cart__outOfStockTitle"><span class="cart__outOfStockHeading">' + names.length + ' item' +
+      (names.length > 1 ? 's are' : ' is') + ' out of stock</span></div>' +
+      '<button class="cart__removeAllButton" ' + (busy ? 'disabled ' : '') + 'aria-busy="' + busy + '" aria-label="' +
+      (busy ? 'Removing items' : 'Remove all') + '" onclick="removeAll()">' +
+      (busy ? '<span class="cart__removeAllLoader" aria-hidden="true">..</span>'
+            : '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#e33"/><path d="M5 5l6 6M11 5l-6 6" stroke="#fff" stroke-width="2"/></svg>') +
+      '</button></div><div class="cart__outOfStockDivider"></div><div class="cart__outOfStockItemsList">' +
+      names.map(n => '<div class="cart__outOfStockItem"><div class="cart__outOfStockItemImage"><img alt="' + n +
+        '" width="40" height="40" style="background:#ccc"></div><div class="cart__outOfStockItemDetails">' +
+        '<div class="cart__outOfStockItemName">' + n + '</div><div class="cart__outOfStockItemDescription">OS</div></div></div>').join('') +
+      '</div></div></div>';
+  }
+  document.getElementById('cartlist').innerHTML = mixed ?
+    '<div class="card cart-item__productCard"><div>Demo Battery Pack 10000 mAh</div><div>&#8377;1,299</div>' +
+    '<button class="cart-item__quantityBtnMinus">&minus;</button><span class="cart-item__quantityDisplay">1</span>' +
+    '<button class="cart-item__quantityBtnPlus">+</button></div>' : (gone ? '<div>Your cart is empty!</div>' : '');
+  document.getElementById('badge').textContent = String((gone ? 0 : names.length) + (mixed ? 1 : 0));
+}
+function removeAll() {
+  sessionStorage.removeAllPressed = (+sessionStorage.removeAllPressed || 0) + 1;
+  if (stuck || busy) return;
+  busy = true; draw();
+  setTimeout(() => { busy = false; gone = true; sessionStorage.oosRemoved = names.join('|'); draw(); }, busyMs);
+}
+draw();
+</script></body></html>

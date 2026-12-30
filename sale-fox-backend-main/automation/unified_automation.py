@@ -2497,6 +2497,14 @@ if (!rows.length) {
        && (box.parentElement.innerText || '').length < 600; i++) box = box.parentElement;
   rows = [box]; names = [rest(box)[0] || '(item name not shown)'];
 }
+// 31 Dec 2026 (seen live, JioMart's own cart code): the red box's only control is its header button
+// <button class="cart__removeAllButton" aria-label="Remove all"> (a red (x) icon), OUTSIDE the item rows; it removes
+// every out-of-stock line at once (no confirmation). Use it first.
+const ALL = [...document.querySelectorAll('button[aria-label="Remove all" i], button[aria-label="Removing items" i], '
+  + 'button[class*="removeAllButton"]')].filter(b => vis(b) && b.closest('[class*="outOfStock"]'));
+if (ALL.some(b => b.disabled || b.getAttribute('aria-busy') === 'true'))  // JioMart is removing them right now
+  return {count: rows.length, names, control: null, busy: true};
+if (ALL.length) return {count: rows.length, names, control: ALL[0], all: true};
 const REMOVE = /remove|delete|close|cross|clear|dismiss|cancel|trash|bin/i;
 const BAD = /wishlist|save for later|alternative|similar|notify|coupon|address/i;
 const label = e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('alt'),
@@ -2551,26 +2559,35 @@ def _real_click(driver, el) -> None:
 
 
 def _jiomart_clear_out_of_stock(driver, engine, tries: int = 2) -> list:
-    """Remove every out-of-stock line from JioMart's cart with its own remove control (confirming JioMart's 'Remove'
-    pop-up when one follows) and check each one is gone. Returns the removed names. Raises 'could not remove the
-    out-of-stock item ...' when a line has no remove control or is still there after `tries` presses (never 'the cart
-    page did not finish loading')."""
+    """Remove every out-of-stock line from JioMart's cart with JioMart's own control - the red box's header button
+    'Remove all' when it is there (seen live 31 Dec 2026), else the line's own remove control - confirming JioMart's
+    'Remove' pop-up when one follows, and check the lines are gone. Returns the removed names. Raises 'could not
+    remove the out-of-stock item ...' when a line has no remove control, is still there after `tries` presses, or
+    the cart still shows it at the end (never 'the cart page did not finish loading')."""
     removed: list = []
     pressed: dict = {}
-    for _ in range(12):
+    deadline = time.time() + max(30.0, (tries + 1) * JIOMART_OOS_REMOVE_WAIT * 2)
+    info = {"count": 0, "names": []}
+    while time.time() < deadline:
         if hasattr(engine, "raise_if_cancelled"):
             engine.raise_if_cancelled()
         info = _jiomart_oos_rows(driver)
         if not info["count"]:
             break
-        name = (info["names"] or ["(item name not shown)"])[0]
+        if info.get("busy"):  # JioMart's own 'Remove all' is still working
+            time.sleep(1.0)
+            continue
+        names = [n for n in (info["names"] or []) if n] or ["(item name not shown)"]
+        name = "; ".join(names)[:160] if info.get("all") else names[0]
         control = info.get("control")
         if control is None or pressed.get(name, 0) >= tries:
             how = ("JioMart shows no remove control on it" if control is None
                    else f"it was still in the cart after {pressed.get(name, 0)} presses of its remove control")
             raise RuntimeError(f"Could not remove the out-of-stock item '{name}' from the JioMart cart ({how}). Nothing "
                                "was ordered; remove it in the store's cart and try again.")
-        engine.log(f"Removing from the JioMart cart (out of stock, not part of this order): {name}", "WARNING")
+        what = "Remove all" if info.get("all") else "its remove control"
+        engine.log(f"Removing from the JioMart cart (out of stock, not part of this order) with JioMart's "
+                   f"'{what}': {name}", "WARNING")
         pressed[name] = pressed.get(name, 0) + 1
         _real_click(driver, control)
         before = info["count"]
@@ -2588,12 +2605,23 @@ def _jiomart_clear_out_of_stock(driver, engine, tries: int = 2) -> list:
             if _jiomart_remove_unavailable(driver) is not None:  # JioMart's own 'Remove N unavailable item' box
                 continue
             now = _jiomart_oos_rows(driver)
-            if now["count"] < before or name not in now["names"]:
+            if now.get("busy"):
+                continue
+            left = set(now.get("names") or [])
+            if (not now["count"] or now["count"] < before
+                    or (not info.get("all") and name not in left)
+                    or (info.get("all") and not left.intersection(names))):
                 gone = True
                 break
         if gone:
-            removed.append(name)
+            removed.extend(names if info.get("all") else [name])
             time.sleep(1.0)  # a click right after JioMart's update is ignored
+    else:
+        info = _jiomart_oos_rows(driver)
+    if info.get("count"):
+        left = "; ".join(info.get("names") or [])[:160] or "(item name not shown)"
+        raise RuntimeError(f"Could not remove the out-of-stock item '{left}' from the JioMart cart (it was still "
+                           "there after the clean-up). Nothing was ordered; remove it in the store's cart and try again.")
     if removed:
         engine.log(f"Removed {len(removed)} out-of-stock item(s) from the JioMart cart: {'; '.join(removed)[:160]}.", "INFO")
     return removed
