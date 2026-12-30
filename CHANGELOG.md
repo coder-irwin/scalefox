@@ -3,6 +3,9 @@
 ## Unreleased
 Fixes from the client's Windows laptop (28-29 Dec) and the live store test (29 Dec), the Update button made able to
 deliver every fix, and the release checks made to test the client's real Windows path:
+- Store windows no longer pop up by themselves: the hourly order check (and the sign-in check) now reads the stores
+  in a hidden window and never switches to, resizes or raises a Chrome window while you are not running anything.
+  Before, an Amazon window could open maximised in front of you every hour. Orders you start still show the window.
 - One download for Windows and Mac: unzip it, then double-click "Setup (Windows).bat" (or "Install (Mac).command")
   to install or repair, and "Update (Windows).bat" (or "Update (Mac).command") in a newer unzipped download to
   update without internet. The update finds the installed Scalefox by itself (any older version), waits while an
