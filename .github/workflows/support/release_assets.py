@@ -174,7 +174,10 @@ def verify(folder: Path, tag: str) -> list[str]:
     if tops != {top_folder(tag)}:
         problems.append(f"{want[1]} must hold exactly one top folder {top_folder(tag)}/, has {sorted(tops)[:5]}")
     if (folder / want[0]).is_file():
-        problems += audit_zip(folder / want[0], tag)
+        try:
+            problems += audit_zip(folder / want[0], tag)
+        except (zipfile.BadZipFile, OSError) as exc:
+            problems.append(f"{want[0]} cannot be read as a zip: {exc}")
     return problems
 
 
