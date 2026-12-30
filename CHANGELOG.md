@@ -18,7 +18,7 @@ Fixes from the client's Windows laptop after the v1.0.9 update (30 Dec) and a li
 - Check sign-in: a slow store page no longer answers "Internal error." (and no longer leaves a hidden Chrome
   running); the check reads the page as far as it loaded, or says to press Check again.
 - vivo: "vivo does not deliver this item to <PIN>" now adds that this is vivo's own pincode check and to choose an
-  address with another PIN for vivo (checked by hand: vivo refuses 110085 for every phone, delivers to 110058).
+  address with another PIN for vivo (checked by hand: vivo refuses some Delhi PINs for every phone).
 
 ## v1.0.9
 v1.0.7 and v1.0.8 were tagged but not published (release checks failed on two tests of the new scripts running

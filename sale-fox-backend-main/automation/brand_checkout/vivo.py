@@ -449,8 +449,8 @@ class VivoAdapter(BrandAdapter):
         if v.get("error"):
             self._js("const b=[...document.querySelectorAll('.el-dialog__wrapper .el-dialog__headerbtn, .el-dialog__wrapper .d-title img')]"
                      ".find(x=>x.offsetParent); if (b) b.click();")
-            # 31 Dec 2026 (client 110085; checked by hand the same night: vivo refuses 110085 and 110034 for every phone,
-            # delivers to 110058 / 110086 / 110001 / 400001): vivo's own delivery limit, not a page problem
+            # 31 Dec 2026 (client report; checked by hand the same night: vivo refused two Delhi PINs for every phone and
+            # delivered to 110058 / 110086 / 110001 / 400001): vivo's own delivery limit, not a page problem
             return self.result(step, STORE_REFUSED, f"vivo does not deliver this item to {pincode} (vivo's own pincode "
                                "check). Choose a delivery address with another PIN for vivo orders.", v["error"], **v)
         return self.result(step, OK, f"Delivery to {v.get('city', '')} {pincode}: {v.get('result', '')}",
