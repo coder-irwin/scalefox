@@ -15,7 +15,7 @@ class FakeEngine:
     def driver_is_alive(self):
         return self.driver is not None
 
-    def launch_browser(self, account, initial_url=None):
+    def launch_browser(self, account, initial_url=None, background=False):
         if self.driver is None:
             self.driver = mock.Mock(current_url=initial_url); self.driver_account = account
         return self.driver

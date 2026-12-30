@@ -166,14 +166,13 @@ def profile_tab(store_dir: str, engine_key: str, account: int = 1):
         if engine.state.get("status") in ACTIVE_RUN_STATUSES:
             raise RuntimeError(f"The {engine_key} browser is busy with a checkout; try again shortly.")
         # Reading pages must never open a window on the owner's screen (scripts outside the app lack the app's
-        # AUTOMATION_BROWSER_MODE=background setting, which made Chrome appear visibly on 7 Dec).
-        import os
-        os.environ["AUTOMATION_BROWSER_MODE"] = "background"
-        engine.show_browser = False
+        # AUTOMATION_BROWSER_MODE=background setting, which made Chrome appear visibly on 7 Dec). 30 Dec 2026: asked
+        # per launch (background=True) instead of setting AUTOMATION_BROWSER_MODE / show_browser for the whole
+        # process, which made every later checkout of the installed app headless too.
         old, engine.driver = engine.driver, None
         if old is not None:
             chrome_session.stop_service(old)  # 28 Dec 2026: the dropped session's chromedriver stops too
-        engine.launch_browser(account)
+        engine.launch_browser(account, background=True)
 
     if chrome_session.own_devtools_port(profile) is None:
         launch()

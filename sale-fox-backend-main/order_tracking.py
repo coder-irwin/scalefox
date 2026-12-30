@@ -412,8 +412,12 @@ def _default_cards(store: str, account: int, wanted: Optional[List[str]] = None)
         if engine.state.get("status") in ACTIVE_RUN_STATUSES:
             raise RuntimeError(f"A {store} checkout is running; tracking will retry later.")
     already_open = engine.driver_is_alive() and engine.driver_account == account
-    driver = engine.launch_browser(account, initial_url=MY_ORDERS[store])
+    driver = None
     try:
+        # 30 Dec 2026 (client, Windows: "the Amazon window automatically pops in front of me when I am not using it"):
+        # the hourly / after-order check opened a visible, maximised store window (28 Dec 20:22:05 and 21:22:25, no
+        # run active). A background read never shows or raises a window (unified_automation launch_browser).
+        driver = engine.launch_browser(account, initial_url=MY_ORDERS[store], background=True)
         cards = read_cards(store, driver)
         if not cards and LOGIN_HINTS.get(store, "login") in (driver.current_url or "").lower():
             raise RuntimeError(f"{store} profile {account} is not logged in.")
@@ -434,7 +438,11 @@ def _default_cards(store: str, account: int, wanted: Optional[List[str]] = None)
         # 17 Dec 2026 13:27 (owner): tracking left a visible store window open after every check (hourly and 3 / 30 min
         # after each order), so Chrome windows piled up on the Mac. Close the window this check opened itself, unless a
         # checkout started on that store meanwhile.
-        if not already_open:
+        if driver is None and engine.driver is not None and engine.driver_account == account:
+            # 30 Dec 2026: launch_browser failed after it opened the window (28 Dec 20:22: "no such window" on the first
+            # page load); that window stayed open until light mode closed it 10 minutes later
+            driver = engine.driver
+        if not already_open and driver is not None:
             with engine.lock:
                 idle = engine.state.get("status") not in ACTIVE_RUN_STATUSES
             if idle and engine.driver is driver:
