@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.8
 v1.0.7 was tagged but not published (one release check failed on a test of the new Windows scripts); v1.0.8
 contains everything listed under v1.0.7 plus:
 - JioMart, an item that went out of stock in the cart: the order now stops within seconds with "Out of stock on
