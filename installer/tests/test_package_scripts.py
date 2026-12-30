@@ -116,8 +116,11 @@ class WindowsPowerShellTests(unittest.TestCase):
                 self.assertIn("ERRORS=0", out.stdout, out.stdout + out.stderr)
 
     def test_helper_functions(self):
+        # ASCII folder names here: the job without UTF-8 mode decodes PowerShell's console output with the ANSI code
+        # page, so a non-ASCII name would only differ in how it is printed (GitHub run 52705246939). Non-ASCII user
+        # folders are covered by the installer's own tests (C:\\Users\\First Last, Tëst temp folders).
         S.TMP_BASE.mkdir(parents=True, exist_ok=True)
-        tmp = Path(tempfile.mkdtemp(prefix="ps helpers Tëst ", dir=str(S.TMP_BASE)))
+        tmp = Path(tempfile.mkdtemp(prefix="ps helpers Test ", dir=str(S.TMP_BASE)))
         self.addCleanup(shutil.rmtree, str(tmp), True)
         inst = tmp / "Program Files Here" / "Scalefox"
         (inst / "releases" / "v1.0.7").mkdir(parents=True)
