@@ -80,6 +80,10 @@ try {
     $candidates = @((Join-Path $InstallPath 'launcher-venv\Scripts\python.exe'))
     if ($OldVersion) { $candidates += (Join-Path $InstallPath ('venv-v' + $OldVersion + '\Scripts\python.exe')) }
     $candidates += (Join-Path $InstallPath 'venv\Scripts\python.exe')
+    # the install's private Python itself (when Smart App Control blocks the venv launchers)
+    foreach ($pp in @(Get-ChildItem -LiteralPath (Join-Path $InstallPath 'python') -Filter 'python.exe' -Recurse -Depth 3 -ErrorAction SilentlyContinue)) {
+        $candidates += $pp.FullName
+    }
     $Python = $null
     $PyPre = @()
     foreach ($c in $candidates) {
