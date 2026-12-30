@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.7
 Fixes from the client's Windows laptop (28-29 Dec) and the live store test (29 Dec), the Update button made able to
 deliver every fix, and the release checks made to test the client's real Windows path:
 - Store windows no longer pop up by themselves: the hourly order check (and the sign-in check) now reads the stores
