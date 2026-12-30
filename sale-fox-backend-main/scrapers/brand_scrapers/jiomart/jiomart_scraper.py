@@ -595,7 +595,15 @@ class JioMartScraper:
         else:
             valid_products = []
 
-        # Do not force-sort ascending if user did not request price sorting
+        # 31 Dec 2026 (client: iPhone 13 found in the search, then 'Currently unavailable' / the red out-of-stock box
+        # at checkout on 2 profiles): the catalog list says sellable for items JioMart no longer sells. JioMart's own
+        # product page asks catalog/v2.0/products/<slug>/sizes (seen live: iPhone 13 -> sellable false, no sizes;
+        # an in-stock item -> sellable true, is_available true). Each result is checked the same way; a definite
+        # 'not sellable' is shown as out of stock (the dashboard then offers no Buy), an unanswered check changes nothing.
+        valid_products = self.verify_live_stock(valid_products)
+        if in_stock_only:
+            valid_products = [x for x in valid_products if x.get("in_stock")]
+
         if effective_min_price is not None or effective_max_price is not None:
             valid_products.sort(key=lambda x: x["price_num"])
 
@@ -606,6 +614,61 @@ class JioMartScraper:
             self.save_results(valid_products)
         self.log(f"JioMart scrape complete. Total handsets: {len(valid_products)}", 100)
         return valid_products
+
+    LIVE_STOCK_BUDGET_S = 8.0
+    LIVE_STOCK_MAX = 40
+
+    def live_stock(self, slug: str):
+        """True / False from JioMart's product-page stock answer (catalog/v2.0/products/<slug>/sizes), None when it did
+        not answer clearly."""
+        if not slug:
+            return None
+        try:
+            r = self.session.get(f"{BASE_URL}/api/service/application/catalog/v2.0/products/"
+                                 f"{urllib.parse.quote(slug)}/sizes", timeout=6)
+            if r.status_code != 200:
+                return None
+            j = r.json()
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(j, dict) or "sellable" not in j:
+            return None
+        sizes = j.get("sizes") if isinstance(j.get("sizes"), list) else []
+        if j.get("sellable") is False:
+            return False
+        if sizes and not any(z.get("is_available") for z in sizes if isinstance(z, dict)):
+            return False
+        return True if j.get("sellable") is True else None
+
+    def verify_live_stock(self, products: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Mark results JioMart says it cannot sell as out of stock (parallel, within LIVE_STOCK_BUDGET_S)."""
+        todo = [p for p in products[: self.LIVE_STOCK_MAX] if p.get("slug") and p.get("in_stock")]
+        if not todo:
+            return products
+        from concurrent.futures import ThreadPoolExecutor, wait
+        pool = ThreadPoolExecutor(max_workers=8)
+        try:
+            futs = {pool.submit(self.live_stock, p["slug"]): p for p in todo}
+            done, _ = wait(futs, timeout=self.LIVE_STOCK_BUDGET_S)
+            gone = 0
+            for f in done:
+                p = futs[f]
+                try:
+                    ok = f.result()
+                except Exception:  # noqa: BLE001
+                    ok = None
+                if ok is False:
+                    p["in_stock"] = False
+                    p["availability"] = "Out of Stock"
+                    p["delivery"] = "Currently unavailable on JioMart (out of stock)"
+                    p["stock_checked"] = "live"
+                    gone += 1
+                elif ok is True:
+                    p["stock_checked"] = "live"
+            self.log(f"Live stock check: {len(done)} of {len(todo)} checked, {gone} out of stock on JioMart.", 95)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return products
 
     def save_results(self, products: List[Dict[str, Any]]):
         try:
