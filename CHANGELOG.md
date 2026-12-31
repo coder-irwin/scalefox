@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+v1.0.12 was tagged but not published: two release checks failed on the tests themselves (a test stand-in for the offer
+comparison did not take its new input; a Windows test read the launcher's log a moment too early). The app is the same
+as v1.0.12: this version contains everything listed under v1.0.12.
+
 ## v1.0.12
 - Bank offers on every store (PRD: "Get the available bank offers"): the offer comparison reads each store's own offers
   live, including the brand stores (Samsung, vivo, OPPO; Xiaomi and Apple say their pages show none). Croma and

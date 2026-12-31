@@ -49,7 +49,7 @@ def fake_run_scraper(slug, payload, progress_callback=None):
     return [dict(p) for p in FIXTURES.get(slug, [])]
 
 
-def fake_breakdown(store, url, listed=None, full_amazon_offers=True, refresh=False):
+def fake_breakdown(store, url, listed=None, full_amazon_offers=True, refresh=False, listing=None):
     return {"store": store, "url": url, "listed": listed, "fetched_at": "2026-12-07 09:00:00", "source": "mocked",
             "offers": [{"bank": "HDFC", "card": "Credit Card", "kind": "instant", "saving": 1000.0, "price_after": (listed or 0) - 1000,
                         "applicable": True, "note": None, "text": "₹1,000 off (mocked)", "eligibility": "only when paying with HDFC Credit Card"}],

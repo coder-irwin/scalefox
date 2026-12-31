@@ -137,6 +137,9 @@ class PendingLauncherTests(unittest.TestCase):
         state = json.loads((self.home / "update_state.json").read_text(encoding="utf-8"))
         self.assertEqual((state["current"], state["previous"]), ("v1.1.0", "v1.0.0"))
         self.assertEqual((self.home / "VERSION").read_text(encoding="utf-8").strip(), "v1.1.0")
+        # 31 Dec 2026 (v1.0.12 release run, windows-latest): the launcher writes this line just after it removes the
+        # marker; read at once, a slow runner saw the log one line short (the update itself had finished). Wait for it.
+        S.wait_for(lambda: "interrupted update to v1.1.0 finished" in self.log(), 30)
         self.assertIn("interrupted update to v1.1.0 finished", self.log())
 
     def test_switch_that_never_happened_is_dropped(self):
