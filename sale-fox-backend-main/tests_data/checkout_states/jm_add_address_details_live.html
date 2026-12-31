@@ -1,0 +1,121 @@
+<!doctype html>
+<!-- 31 Dec 2026: replica of JioMart's 'Add address details' form as walked by hand on a test profile (class names,
+     field names, wording and the two-step save are the live ones; names / numbers are made up).
+     ?myself=1 -> the 'Myself' prefill equals the test receiver below. The page records what was chosen and typed in
+     sessionStorage 'jmForm' (JSON) and 'jmSaved' when the map review's 'Save address' is pressed. -->
+<html><head><meta charset="utf-8"><title>Cart | JioMart</title>
+<style>
+body{font-family:sans-serif;margin:0} .hidden{display:none!important}
+.sheet{position:fixed;top:10px;left:300px;width:480px;background:#fff;border:1px solid #ccc;padding:12px;max-height:900px;overflow:auto}
+.top{z-index:5} .over{z-index:10;top:90px} .AddressConformationModal__location-select-row{border:1px solid #ccc;padding:10px;margin:6px 0;cursor:pointer}
+input{display:block;width:90%;margin:6px 0;padding:6px} button{margin:4px;padding:6px}
+.SelectCityModal__other-city-item,.SelectCityModal__top-city-card,.SelectDeliveryLocationModal__result-item{padding:8px;border:1px solid #eee;margin:3px 0;cursor:pointer}
+</style></head><body>
+<header style="height:60px"><span id="hdrType">Home</span> <span id="hdrAddr">Sample Old Street, SAMPLE CITY, 999999</span></header>
+<h1>Cart</h1>
+
+<div class="sheet top AddressConformationModal__sheet" id="form">
+  <label class="text-atom j-JDSText-text AddressConformationModal__header-title">Add address details</label>
+  <label class="text-atom j-JDSText-text">Address details</label>
+  <div class="AddressConformationModal__location-select-row" id="cityRow"><span id="cityText">Select a city</span> <b id="cityBtn">Select</b></div>
+  <div class="AddressConformationModal__location-select-row" id="areaRow"><span id="areaText">Select an area, street</span> <b id="areaBtn">Select</b></div>
+  <input class="jds-input-atom" name="towerNumber" placeholder="House no. / Flat no.*">
+  <input class="jds-input-atom" name="area" placeholder="Building / Apartment/ Lane/ Street*">
+  <input class="jds-input-atom" name="landmark" placeholder="Nearby landmark">
+  <label class="text-atom AddressConformationModal__input-title">Contact details</label>
+  <label class="AddressConformationModal__contact-for-option" id="optMe"><input type="radio" class="AddressConformationModal__contact-for-radio" name="contactFor" checked style="display:inline;width:auto">Myself</label>
+  <label class="AddressConformationModal__contact-for-option" id="optElse"><input type="radio" class="AddressConformationModal__contact-for-radio" name="contactFor" style="display:inline;width:auto">Someone else</label>
+  <input class="jds-input-atom" name="receiverName" placeholder="Receiver's name*">
+  <input class="jds-input-atom" name="phPrefix" placeholder="+91" value="+91">
+  <input class="jds-input-atom" name="phNumber" placeholder="Receiver's phone number*">
+  <div id="typeButtons"><label class="AddressConformationModal__save-address-as">Save address as</label>
+    <button type="button" class="AddressConformationModal__address-type-button">Home</button>
+    <button type="button" class="AddressConformationModal__address-type-button">Work</button>
+    <button type="button" class="AddressConformationModal__address-type-button">Other</button></div>
+  <input class="jds-input-atom hidden" name="customAddressType" placeholder="Save as address*" id="customType">
+  <div id="err" class="AddressConformationModal__error-text hidden"></div>
+  <button type="button" class="AddressConformationModal__confirm-button" id="save1">Save address</button>
+</div>
+
+<div class="sheet over SelectCityModal__sheet hidden" id="cityModal">
+  <div>Select a city</div>
+  <input class="SelectCityModal__search-input" placeholder="Search for apt.name, area, street name, block" id="cityQ">
+  <div id="cityList"></div>
+</div>
+
+<div class="sheet over SelectDeliveryLocationModal__sheet hidden" id="areaModal">
+  <div>Select Delivery Location</div>
+  <input class="SelectDeliveryLocationModal__search-input" placeholder="Search for apt.name, area, street name, block" id="areaQ">
+  <div id="areaList"></div>
+</div>
+
+<div class="sheet over AddressMapReview__map-review hidden" id="review">
+  <div>Add location</div><div>Please place pin in exact location</div><div>Your address details</div>
+  <div id="reviewText"></div>
+  <button type="button" class="AddressMapReview__save-button" id="save2">Save address</button>
+</div>
+
+<script>
+const Q = new URLSearchParams(location.search);
+const ME = {name: 'Sample Holder', phone: '9000000001'};
+const RECEIVER = {name: 'Sample Receiver', phone: '9000000002'};
+const CITIES = ['Delhi', 'Central Delhi', 'North West Delhi', 'Mumbai', 'Bengaluru', 'Kolkata', 'Aalo'];
+const PLACES = [['Sample Garden', 'Sample Garden, Delhi, India'], ['Sample Garden Market', 'Sample Garden Market, Block A, Delhi, India'],
+                ['Pusa Road', 'Pusa Road, Block 8, WEA, Karol Bagh, Delhi, India']];
+const st = JSON.parse(sessionStorage.getItem('jmForm') || '{}');
+const rec = (k, v) => { st[k] = v; sessionStorage.setItem('jmForm', JSON.stringify(st)); };
+const $ = id => document.getElementById(id);
+const field = n => document.querySelector('input[name="' + n + '"]');
+const pre = Q.get('myself') ? RECEIVER : ME;
+field('receiverName').value = pre.name; field('phNumber').value = pre.phone;
+
+function setContact(other) {
+  document.querySelectorAll('input[name=contactFor]')[0].checked = !other;
+  document.querySelectorAll('input[name=contactFor]')[1].checked = other;
+  field('receiverName').value = other ? '' : pre.name; field('phNumber').value = other ? '' : pre.phone;
+  $('typeButtons').classList.toggle('hidden', other); $('customType').classList.toggle('hidden', !other);
+  rec('contact', other ? 'someone else' : 'myself');
+}
+$('optMe').addEventListener('click', e => { e.preventDefault(); setContact(false); });
+$('optElse').addEventListener('click', e => { e.preventDefault(); setContact(true); });
+document.querySelectorAll('.AddressConformationModal__address-type-button').forEach(b => b.addEventListener('click', () => rec('typeButton', b.innerText.trim())));
+
+$('cityRow').addEventListener('click', () => { $('cityModal').classList.remove('hidden'); $('cityQ').value = ''; drawCities(''); });
+function drawCities(q) {
+  const list = $('cityList'); list.innerHTML = '';
+  const hits = q ? CITIES.filter(c => c.toLowerCase().includes(q.toLowerCase())) : CITIES;
+  if (!hits.length) { list.innerHTML = '<div>No results found for "' + q + '" Please search again</div>'; return; }
+  hits.forEach(c => { const d = document.createElement('div'); d.className = 'SelectCityModal__other-city-item'; d.innerText = c;
+    d.addEventListener('click', () => { $('cityText').innerText = c; $('cityBtn').innerText = 'Change'; rec('city', c);
+      $('cityModal').classList.add('hidden'); }); list.appendChild(d); });
+}
+$('cityQ').addEventListener('input', () => setTimeout(() => drawCities($('cityQ').value.trim()), 300));
+
+$('areaRow').addEventListener('click', () => { $('areaModal').classList.remove('hidden'); $('areaQ').value = ''; $('areaList').innerHTML = ''; });
+$('areaQ').addEventListener('input', () => setTimeout(() => {
+  const q = $('areaQ').value.trim().toLowerCase(), list = $('areaList'); list.innerHTML = '';
+  if (!q) return;
+  PLACES.filter(p => q.split(/[ ,]+/).filter(w => w.length > 3).some(w => (p[0] + ' ' + p[1]).toLowerCase().includes(w))).forEach(p => {
+    const d = document.createElement('div'); d.className = 'SelectDeliveryLocationModal__result-item';
+    d.innerHTML = '<div class="SelectDeliveryLocationModal__result-badge"><span>166 kms</span></div><div class="SelectDeliveryLocationModal__result-text">'
+      + '<span class="SelectDeliveryLocationModal__result-name">' + p[0] + '</span> <span class="SelectDeliveryLocationModal__result-address">' + p[1] + '</span></div>';
+    d.addEventListener('click', () => { $('areaText').innerText = 'Area, street ' + p[0] + ' ' + p[1]; $('areaBtn').innerText = 'Change';
+      rec('place', p[1]); $('areaModal').classList.add('hidden'); });
+    list.appendChild(d); });
+}, 300));
+
+$('save1').addEventListener('click', () => {
+  const need = ['towerNumber', 'area', 'receiverName', 'phNumber'].filter(n => !field(n).value.trim());
+  if (!st.city || !st.place) need.push('city/area');
+  if (!$('customType').classList.contains('hidden') && !field('customAddressType').value.trim()) need.push('customAddressType');
+  if (need.length) { $('err').innerText = 'Please enter a valid ' + need.join(', '); $('err').classList.remove('hidden'); return; }
+  for (const n of ['towerNumber', 'area', 'landmark', 'receiverName', 'phNumber', 'customAddressType']) rec(n, field(n).value);
+  $('reviewText').innerText = 'Address : ' + field('towerNumber').value + ', ' + field('area').value + ' City : ' + st.city;
+  $('review').classList.remove('hidden');
+});
+$('save2').addEventListener('click', () => {
+  sessionStorage.setItem('jmSaved', '1');
+  $('review').classList.add('hidden'); $('form').classList.add('hidden');
+  $('hdrAddr').innerText = field('towerNumber').value + ', ' + field('area').value;
+});
+</script></body></html>

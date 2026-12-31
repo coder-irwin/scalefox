@@ -5515,6 +5515,212 @@ def _jiomart_location_modal(driver, engine, addr: dict) -> str:
     return choice
 
 
+# 31 Dec 2026 (owner; walked by hand on JioMart test profile 3, address Karol Bagh 110005): after 'Add new address' ->
+# 'No, at some other location' JioMart now opens 'Add address details' (AddressConformationModal) instead of the map
+# search: 'Select a city' (SelectCityModal: search box + city rows; 'New Delhi' finds nothing, 'Delhi' does), 'Select an
+# area, street' (SelectDeliveryLocationModal: search box + result rows, no PIN shown), House no.* (towerNumber),
+# Building / Lane / Street* (area), landmark, contact 'Myself' (the account holder's own name + phone, then Home / Work /
+# Other buttons) or 'Someone else' (empty name + phone, then a required 'Save as address*' box, customAddressType),
+# 'Save address' -> 'Add location' map review (AddressMapReview: the details again + its own 'Save address') -> the
+# header shows the new address. JioMart takes the PIN from the picked place, so the header check afterwards decides.
+_JM_NEW_FORM_JS = r"""const vis = e => { if (!e) return false; const r = e.getBoundingClientRect();
+  return r.width > 4 && r.height > 4 && getComputedStyle(e).visibility !== 'hidden'; };
+return [...document.querySelectorAll('[class*="AddressConformationModal__location-select-row"]')].some(vis)
+  || [...document.querySelectorAll('label, div, span, h1, h2, h3')].some(e => vis(e) && e.childElementCount === 0
+       && /^add address details$/i.test((e.innerText || '').trim())
+       && [...document.querySelectorAll('input[name="towerNumber"]')].some(vis));"""
+
+_JM_CITY_ALIASES = {"new delhi": "delhi", "bangalore": "bengaluru", "bombay": "mumbai", "calcutta": "kolkata",
+                    "madras": "chennai", "gurgaon": "gurugram", "poona": "pune", "mysore": "mysuru",
+                    "trivandrum": "thiruvananthapuram", "baroda": "vadodara", "cochin": "kochi"}
+
+
+def _jiomart_new_address_form_open(driver) -> bool:
+    try:
+        return bool(driver.execute_script(_JM_NEW_FORM_JS))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _jiomart_fill_new_address_form(driver, engine, addr: dict) -> None:
+    """Fill JioMart's 'Add address details' form (see _JM_NEW_FORM_JS above) with the chosen address and save it
+    through the map review. Raises in plain words when a part of it cannot be done (nothing is ordered)."""
+    from selenium.webdriver.common.action_chains import ActionChains
+
+    def norm(s):
+        return re.sub(r"\s+", " ", str(s or "")).strip()
+
+    def shown(css):
+        return [e for e in driver.find_elements(By.CSS_SELECTOR, css) if e.is_displayed()]
+
+    def click(el):
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+        time.sleep(0.25)
+        try:
+            ActionChains(driver).move_to_element(el).click().perform()
+        except Exception:  # noqa: BLE001
+            driver.execute_script("arguments[0].click();", el)
+
+    def wait_for(css, seconds=8.0):
+        end = time.time() + seconds
+        while time.time() < end:
+            found = shown(css)
+            if found:
+                return found
+            time.sleep(0.3)
+        return []
+
+    def type_into(el, value):
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+        el.click()
+        el.send_keys(select_all_key(), "a")
+        el.send_keys(Keys.BACKSPACE)
+        if value:
+            el.send_keys(value)
+
+    def put(name, value):
+        found = shown(f'input[name="{name}"]')
+        if not found:
+            raise RuntimeError(f"JioMart's 'Add address details' form has no '{name}' box. Nothing was ordered.")
+        type_into(found[0], value)
+
+    def row(word):
+        for el in shown('[class*="AddressConformationModal__location-select-row"]'):
+            if re.search(word, el.text or "", re.I):
+                return el
+        return None
+
+    # 1. City: JioMart's own city list (search box + rows); the exact name, tried as written, then its common names
+    city = norm(addr.get("city"))
+    wanted = []
+    for c in (city, re.sub(r"^(new|old)\s+", "", city, flags=re.I), _JM_CITY_ALIASES.get(city.lower(), ""),
+              norm(addr.get("state"))):
+        if c and c.lower() not in [w.lower() for w in wanted]:
+            wanted.append(c)
+    city_row = row(r"select a city") or (driver.execute_script(
+        "return [...document.querySelectorAll('[class*=\"AddressConformationModal__location-select-row\"]')]"
+        ".find(e => e.offsetWidth) || null;"))
+    if city_row is None:
+        raise RuntimeError("JioMart's 'Add address details' form shows no city row. Nothing was ordered.")
+    current_city = norm(re.sub(r"\b(select a city|select|change)\b", "", city_row.text or "", flags=re.I))
+    picked_city = next((w for w in wanted if current_city.lower() == w.lower()), "")
+    if not picked_city:
+        click(city_row)
+        boxes = wait_for("input[class*='SelectCityModal__search-input']")
+        if not boxes:
+            raise RuntimeError("JioMart's 'Select a city' list did not open. Nothing was ordered.")
+        for w in wanted:
+            type_into(boxes[0], w)
+            hit = None
+            for _ in range(12):
+                time.sleep(0.4)
+                hit = next((e for e in shown("[class*='SelectCityModal__other-city-item'], "
+                                             "[class*='SelectCityModal__top-city-card']")
+                            if norm(e.text).lower() == w.lower()), None)
+                if hit is not None:
+                    break
+            if hit is not None:
+                click(hit)
+                picked_city = w
+                break
+        if not picked_city:
+            raise RuntimeError(f"JioMart's city list has no '{city}' (tried: {', '.join(wanted)}). Choose an address "
+                               "whose city JioMart lists. Nothing was ordered.")
+        for _ in range(16):
+            time.sleep(0.3)
+            if not shown("input[class*='SelectCityModal__search-input']"):
+                break
+    engine.log(f"JioMart 'Add address details': city '{picked_city}'.", "ACTION")
+
+    # 2. Area / street: JioMart's place search; the result that names every word of the address's area
+    area = norm(addr.get("area"))
+    area_row = row(r"select an area|area, street")
+    if area_row is None:
+        raise RuntimeError("JioMart's 'Add address details' form shows no area row. Nothing was ordered.")
+    click(area_row)
+    boxes = wait_for("input[class*='SelectDeliveryLocationModal__search-input']")
+    if not boxes:
+        raise RuntimeError("JioMart's 'Select an area, street' search did not open. Nothing was ordered.")
+    parts = [p.strip() for p in area.split(",") if p.strip()]
+    queries = [q for q in dict.fromkeys([" ".join(parts), parts[-1] if parts else "", f"{area} {picked_city}"]) if q]
+    place = None
+    for q in queries:
+        words = [w for w in re.split(r"[ ,]+", q.lower()) if len(w) > 3]
+        type_into(boxes[0], q)
+        for _ in range(16):
+            time.sleep(0.4)
+            place = next((e for e in shown("[class*='SelectDeliveryLocationModal__result-item']")
+                          if all(w in (e.text or "").lower() for w in words)), None)
+            if place is not None:
+                break
+        if place is not None:
+            break
+    if place is None:
+        raise RuntimeError(f"JioMart's area search found no place for '{area}, {picked_city}'. Nothing was ordered.")
+    place_text = norm(place.text)
+    click(place)
+    for _ in range(16):
+        time.sleep(0.3)
+        if not shown("input[class*='SelectDeliveryLocationModal__search-input']"):
+            break
+    engine.log(f"JioMart 'Add address details': area '{place_text[:90]}'.", "ACTION")
+
+    # 3. House / street / landmark
+    put("towerNumber", addr.get("house"))
+    put("area", area)
+    if addr.get("landmark") and shown('input[name="landmark"]'):
+        put("landmark", addr.get("landmark"))
+
+    # 4. Contact: 'Myself' only when its prefilled name + phone ARE the address's receiver, else 'Someone else'
+    kind = {"work": "Work", "other": "Other"}.get(str(addr.get("type", "")).lower(), "Home")
+    digits = lambda s: re.sub(r"\D", "", str(s or ""))[-10:]  # noqa: E731
+    pre_name = (shown('input[name="receiverName"]') or [None])[0]
+    pre_phone = (shown('input[name="phNumber"]') or [None])[0]
+    myself = (pre_name is not None and pre_phone is not None
+              and norm(pre_name.get_attribute("value")).lower() == norm(addr.get("name")).lower()
+              and digits(pre_phone.get_attribute("value")) == digits(addr.get("mobile")))
+    option = next((e for e in shown("label[class*='contact-for-option']")
+                   if norm(e.text).lower() == ("myself" if myself else "someone else")), None)
+    if option is None and not myself:
+        raise RuntimeError("JioMart's 'Add address details' form shows no 'Someone else' contact option. "
+                           "Nothing was ordered.")
+    if option is not None:
+        click(option)
+        time.sleep(0.6)
+    if not myself:
+        put("receiverName", addr.get("name"))
+        put("phNumber", digits(addr.get("mobile")))
+    if shown('input[name="customAddressType"]'):
+        put("customAddressType", kind)  # 'Someone else': JioMart heads the saved address with this word
+    else:
+        btn = next((b for b in shown("button[class*='address-type-button']") if norm(b.text) == kind), None)
+        if btn is not None:
+            click(btn)
+    engine.log(f"JioMart 'Add address details': receiver {'(the account holder)' if myself else '(someone else)'}"
+               f", saved as '{kind}'.", "ACTION")
+
+    # 5. 'Save address' -> the 'Add location' map review -> its own 'Save address'
+    save = next((b for b in shown("button[class*='AddressConformationModal__confirm-button'], button")
+                 if norm(b.text).lower() == "save address"), None)
+    if save is None:
+        raise RuntimeError("JioMart's 'Add address details' form shows no 'Save address' button. Nothing was ordered.")
+    click(save)
+    review = wait_for("button[class*='AddressMapReview__save-button']", 10.0)
+    if not review:
+        said = _address_refusal(driver) or " | ".join(
+            norm(e.text) for e in shown("[class*='error' i], [class*='helper-text' i]") if norm(e.text))[:160]
+        raise RuntimeError("JioMart did not accept the 'Add address details' form"
+                           f"{' (JioMart says: ' + said[:160] + ')' if said else ''}. Nothing was ordered.")
+    click(review[0])
+    for _ in range(30):
+        time.sleep(0.5)
+        if not shown("button[class*='AddressMapReview__save-button']") and not _jiomart_new_address_form_open(driver):
+            return
+    said = _address_refusal(driver)
+    raise RuntimeError("JioMart's map review did not close after 'Save address'"
+                       f"{' (JioMart says: ' + said[:160] + ')' if said else ''}. Nothing was ordered.")
+
+
 def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
     """16 Dec 2026 (owner): deliver to the address chosen in the order window, on JioMart's own screens (seen live on
     profile 3, cart page): header 'Home ⌄ <address>' -> 'Choose your delivery address' (Saved addresses rows; pick the
@@ -5577,6 +5783,20 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
     asked = _jiomart_location_modal(driver, engine, addr)
     if asked == "yes":
         return finish(kept)
+
+    def new_form():
+        # 31 Dec 2026: JioMart's 'Add address details' form (city + area pickers) instead of the map search
+        engine.log("JioMart opened its 'Add address details' form; filling it with the chosen address.", "ACTION")
+        _jiomart_fill_new_address_form(driver, engine, addr)
+        return finish("saved the new address on JioMart ('Add address details')")
+
+    if asked == "no":
+        for _ in range(6):
+            if _jiomart_new_address_form_open(driver):
+                return new_form()
+            if panel_re.search(body()):
+                break
+            time.sleep(0.5)
     if not (asked == "no" and panel_re.search(body())):
         # the header shows only the start of the address; the chooser shows it in full
         chooser = leaf(chooser_words, 70)
@@ -5589,6 +5809,8 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
         asked = _jiomart_location_modal(driver, engine, addr)
         if asked == "yes":
             return finish(kept)
+        if _jiomart_new_address_form_open(driver):
+            return new_form()
         if panel_re.search(body()):
             break
     else:
@@ -5639,6 +5861,8 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
             box = driver.execute_script(search_js)
             if box is not None:
                 break
+            if _jiomart_new_address_form_open(driver):
+                return new_form()
             # 30 Dec 2026 (live, log 13:04:09): 'Add new address' opened JioMart's 'Do you want this order at your
             # current location?' modal instead of the map search
             asked = _jiomart_location_modal(driver, engine, addr)
@@ -5651,6 +5875,8 @@ def _jiomart_apply_chosen_address(driver, engine, addr: dict) -> None:
                                        "'No, at some other location' was pressed. Nothing was ordered.")
                 tick = 0  # the map search opens after the answer: a fresh wait
                 time.sleep(1.0)
+                if _jiomart_new_address_form_open(driver):
+                    return new_form()
                 if driver.execute_script(search_js) is None:
                     again = leaf(r"^\+?\s*Add new address$")
                     if again is not None:

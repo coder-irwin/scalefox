@@ -8,7 +8,12 @@ Fixes from the client's Windows laptop after the v1.0.9 update (30 Dec) and a li
   clean-up now presses it, waits while JioMart removes the items and checks they are gone.
 - Account Setup, Croma "Something went wrong please try again after sometime" when signing in: the sign-in window
   is now a plain Chrome window (the app only watches it), not a window driven by the automation, which Croma's
-  sign-in refused. The same plain window is used for every store's sign-in.
+  sign-in refused. The same plain window is used for every store's sign-in. Checked with a real Croma sign-in
+  (number + OTP typed by hand) on a test profile.
+- JioMart, a new delivery address: JioMart's new "Add address details" form (city and area pickers, house / street /
+  landmark, Myself or Someone else, then a map review) is now filled and saved; before, the order stopped with
+  "JioMart's address search box did not open". City names are matched to JioMart's list (for example "New Delhi" is
+  "Delhi" there) and the delivery address is checked on JioMart's header before going on.
 - Search: a phone that a store no longer sells is marked out of stock and offers no Buy. JioMart results are
   checked with JioMart's own stock answer (the iPhone 13 showed as available in the search but was "Currently
   unavailable" at checkout). An out-of-stock listing is never the lowest price; a model no store has in stock says
