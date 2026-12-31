@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.13
 v1.0.12 was tagged but not published: two release checks failed on the tests themselves (a test stand-in for the offer
 comparison did not take its new input; a Windows test read the launcher's log a moment too early). The app is the same
 as v1.0.12: this version contains everything listed under v1.0.12.
