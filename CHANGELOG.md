@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.12
 - Bank offers on every store (PRD: "Get the available bank offers"): the offer comparison reads each store's own offers
   live, including the brand stores (Samsung, vivo, OPPO; Xiaomi and Apple say their pages show none). Croma and
   Reliance Digital offers no longer need the store window to be open first, Croma shows all its offers (it showed 2 of
