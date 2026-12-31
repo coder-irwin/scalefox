@@ -377,6 +377,7 @@ class AutomationEngine:
                     "full_details": bool(re.sub(r"\D", "", str(card.get("number") or ""))),  # app can type it in
                     # 27 Dec 2026 (owner): the CVV may be saved with the card (yes / no only, never the value)
                     "cvv_saved": bool(_saved_cvv(card)) and not _is_test_card(card),
+                    "kind": str(card.get("kind") or ""),  # 31 Dec 2026: credit / debit / '' (Account Setup)
                 }
                 for index, card in enumerate(all_cards)
             ],
@@ -6111,14 +6112,23 @@ def _amazon_apply_chosen_address(driver, engine, addr: dict) -> None:
         change = driver.execute_script(_AMZ_CHANGE_ADDRESS_JS)
         if change is not None:
             break
+        # 31 Dec 2026 (live, Amazon test profile 1 after its 'Deliver to' location was set by PIN): Amazon opened the
+        # checkout straight on 'Select a delivery address' (Delivery addresses (11) radios + 'Deliver to this address'),
+        # with no 'Delivering to ... Change' summary: the list is already open, so it is used as is
+        if driver.execute_script("return document.querySelectorAll('input[type=radio][name=destinationSubmissionUrl]').length"):
+            engine.log("Amazon opened its address list directly ('Select a delivery address').", "INFO")
+            break
         time.sleep(0.5)
-    if change is None:
+    list_open = change is None and bool(driver.execute_script(
+        "return document.querySelectorAll('input[type=radio][name=destinationSubmissionUrl]').length"))
+    if change is None and not list_open:
         import checkout_states  # 18 Dec 2026 phase 1: name the page before giving up (itemselect / dead page / Prime)
         if not getattr(engine, "_amz_addr_retried", False) and checkout_states.before_giving_up(driver, engine, "Amazon", "reach_payment"):
             engine._amz_addr_retried = True
             return _amazon_apply_chosen_address(driver, engine, addr)
         raise RuntimeError("Amazon's checkout shows no 'Change' for the delivery address. Nothing was ordered.")
-    click(change, "'Change' (delivery address)")
+    if change is not None:
+        click(change, "'Change' (delivery address)")
     radios = []
     # 28 Dec 2026 (end-to-end pass, slow connection): 10 s was not enough while Amazon still showed "Loading your
     # address information..."; wait 10 s, and as long as that spinner shows, up to 60 s in all (real time).

@@ -89,8 +89,12 @@ def parse_offer(offer: Dict[str, Any], price: Optional[float]) -> Dict[str, Any]
         if cap:
             saving = min(saving, float(cap.group(1).replace(",", "")))
     if saving is None:
-        m = re.search(r"₹\s*(\d[\d,]*(?:\.\d+)?)", discount) or re.search(r"(?:save|get|upto|up to|flat)\s*₹\s*(\d[\d,]*(?:\.\d+)?)", low) \
-            or re.search(r"₹\s*(\d[\d,]*(?:\.\d+)?)", text)
+        # 31 Dec 2026 (live, JioMart S25): "Flat Rs. 3000 Instant Discount ... (on orders of ₹50,000 or more)" was read as
+        # a ₹50,000 saving: 'Rs.' amounts count too, and the amount of a minimum order never does
+        bare = re.sub(r"(?:orders?|shop|purchase|spend|cart value)[^₹]{0,25}(?:above|over|of|for|min(?:imum)?)\s*(?:rs\.?|₹)\s*\d[\d,]*", " ", text, flags=re.I)
+        m = re.search(r"₹\s*(\d[\d,]*(?:\.\d+)?)", discount) \
+            or re.search(r"(?:save|get|upto|up to|flat)\s*(?:₹|rs\.?)\s*(\d[\d,]*(?:\.\d+)?)", low) \
+            or re.search(r"₹\s*(\d[\d,]*(?:\.\d+)?)", bare)
         if m:
             saving = float(m.group(1).replace(",", ""))
     # 31 Dec 2026: Croma words it "for cart value above Rs.10,000" (seen live)
@@ -440,13 +444,18 @@ def _jiomart_api_offers(url: str, listed: Optional[float] = None,
     found, seen = [], set()
     for o in (r.json().get("jioonepay_offers") or []) if r.status_code == 200 else []:
         desc = re.sub(r"\s+", " ", str(o.get("offerDesc") or "")).strip()
-        card = {"CC": "Credit Card", "DC": "Debit Card"}.get(str(o.get("paymentMethod") or "").upper(), str(o.get("paymentMethod") or ""))
+        card = {"CC": "Credit Card", "DC": "Debit Card", "EMI": "Credit Card EMI"}.get(
+            str(o.get("paymentMethod") or "").upper(), str(o.get("paymentMethod") or ""))
         key = (o.get("bankCode"), card, desc)
         if not desc or key in seen:
             continue
         seen.add(key)
         pct, cap, minimum = o.get("offerPercentage"), o.get("offerCapping"), o.get("minCartAmount")
-        discount = (f"{pct:g}%" if isinstance(pct, (int, float)) and pct else "") + (f" up to ₹{cap:,.0f}" if cap else "")
+        fixed = o.get("fixedOfferAmount")  # seen live: "Flat Rs. 3000 ..." offers carry their amount only here
+        if isinstance(fixed, (int, float)) and fixed and not pct:
+            discount = f"₹{fixed:,.0f}"
+        else:
+            discount = (f"{pct:g}%" if isinstance(pct, (int, float)) and pct else "") + (f" up to ₹{cap:,.0f}" if cap else "")
         text = desc + (f" (on orders of ₹{minimum:,.0f} or more)" if isinstance(minimum, (int, float)) and minimum > 1
                        and "minimum" not in desc.lower() else "")
         found.append({"type": "Bank offer", "bank": str(o.get("bankCode") or ""), "card": card,

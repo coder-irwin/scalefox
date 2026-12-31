@@ -1521,7 +1521,7 @@ export default function SamsungBulkBotModal({ product, onClose }) {
                     <select aria-label="Card" value={selectedCardIndex}
                       onChange={(e) => { setSelectedCardIndex(Number(e.target.value)); setCardCvv(""); }}>
                       {cards.map((card, idx) => card.test ? null : (
-                        <option key={card.id || idx} value={idx}>{card.label} · {card.brand} •••• {card.last4}</option>
+                        <option key={card.id || idx} value={idx}>{card.label} · {card.brand}{card.kind ? ` ${card.kind === "debit" ? "Debit" : "Credit"}` : ""} •••• {card.last4}</option>
                       ))}
                     </select>
                     {selectedCard?.cvv_saved ? (

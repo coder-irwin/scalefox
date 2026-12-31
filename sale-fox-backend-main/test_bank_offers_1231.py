@@ -27,6 +27,14 @@ class ParseOffer(unittest.TestCase):
         self.assertEqual(o["min_order"], 100000.0)
         self.assertFalse(o["applicable"])  # a ₹14,999 phone never gets it
 
+    def test_flat_rs_offer_is_not_its_minimum_order(self):
+        # seen live (JioMart Galaxy S25, ₹76,999): read as a ₹50,000 saving before
+        o = {"type": "Bank offer", "bank": "AUBL", "card": "Credit Card", "discount": "",
+             "text": "Flat Rs. 3000 Instant Discount with AU Bank Credit Card Full Swipe (on orders of ₹50,000 or more)"}
+        p = PB.parse_offer(o, 76999.0)
+        self.assertEqual((p["saving"], p["min_order"], p["applicable"]), (3000.0, 50000.0, True))
+        self.assertFalse(PB.parse_offer(o, 40000.0)["applicable"])
+
     def test_uncapped_percentage_is_listed_not_counted(self):
         o = PB.parse_offer({"type": "Bank offer", "bank": "SBI Bank Credit", "discount": "10%",
                             "text": "10% Instant Discount on SBI Bank Credit Card Txns (up to; cap in store T&C)"}, 32999.0)

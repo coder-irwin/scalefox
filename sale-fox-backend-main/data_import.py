@@ -45,7 +45,7 @@ KINDS = ("profile", "card", "address", "payment")
 COLUMNS: Dict[str, List[str]] = {
     "profile": ["platform", "profile", "label", "email", "phone", "password", "upi_id", "gstin", "business_name",
                 "amazon_business"],
-    "card": ["card_label", "card_number", "card_last4", "expiry", "card_name", "cvv", "bank", "main_card", "fund"],
+    "card": ["card_label", "card_number", "card_last4", "expiry", "card_name", "cvv", "bank", "main_card", "fund", "card_type"],
     "address": ["address_label", "name", "mobile", "house", "area", "landmark", "city", "state", "pincode",
                 "address_type", "floor"],
     "payment": ["upi_id", "netbanking_bank"],
@@ -349,6 +349,8 @@ def _card_input(v: Dict[str, str], types: Dict[str, str], item: Dict[str, Any]) 
     for key in setup.SHEET_LABEL_KEYS:  # 29 Dec 2026: optional order-sheet labels; an empty cell keeps the saved one
         if v.get(key, "").strip():
             card[key] = v[key].strip()
+    if v.get("card_type", "").strip():  # 31 Dec 2026: Credit / Debit (an empty cell keeps the saved one)
+        card["card_type"] = v["card_type"].strip()
     return card
 
 

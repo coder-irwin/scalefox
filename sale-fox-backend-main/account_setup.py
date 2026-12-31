@@ -30,7 +30,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import app_paths
 import card_vault
@@ -304,6 +304,19 @@ def card_number_problem(number: Any) -> str:
 # text, typically the main card's 4 digits) and Fund (free text, e.g. ACME FUND). Not secret: shown in Account Setup ->
 # Cards; stored with the card in the encrypted cards file like every other card field.
 SHEET_LABEL_KEYS = ("main_card", "fund")
+CARD_KIND_KEYS = ("kind", "card_type", "type")
+
+
+def card_kind(value: Any) -> Optional[str]:
+    """'credit' / 'debit' / '' (not said); None for anything else."""
+    v = re.sub(r"[^a-z]", "", str(value or "").lower())
+    if v in ("", "none", "unknown"):
+        return ""
+    if v in ("credit", "creditcard", "cc"):
+        return "credit"
+    if v in ("debit", "debitcard", "dc", "atm", "atmcard"):
+        return "debit"
+    return None
 SHEET_LABEL_MAX = 40
 
 
@@ -355,6 +368,15 @@ def validate_cards(cards: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
         elif c.get("clear_cvv") is True:
             row["clear_cvv"] = True
         row["label"] = str(c.get("label") or f"{row['brand']} {row['last4']}").strip()[:60]
+        # 31 Dec 2026 (PRD: Debit Card and Credit Card): the card's type, when given. Samsung and vivo pay in separate
+        # 'Credit Card' / 'Debit Card' panels (Samsung answered "Please use the Debit Card Section" for a debit card in
+        # its credit panel, 19 Dec): brand_payment reads card["kind"] to choose the panel. Not sent = keep the saved one.
+        if any(k in c for k in CARD_KIND_KEYS):
+            kind = card_kind(next((c.get(k) for k in CARD_KIND_KEYS if k in c), ""))
+            if kind is None:
+                errors.append(f"Card {i + 1}: the card type must be Credit or Debit (or left empty).")
+                continue
+            row["kind"] = kind
         for key in SHEET_LABEL_KEYS:  # 29 Dec 2026: only when sent (not sent = keep the saved value, save_cards)
             if key in c:
                 row[key] = " ".join(str(c.get(key) or "").split())[:SHEET_LABEL_MAX]
@@ -529,6 +551,7 @@ def list_cards() -> List[Dict[str, Any]]:
                     "full_details": bool(number), "cvv_saved": bool(card_cvv(c)),
                     "test_only": bool(card_test_notice(c)), "test_notice": card_test_notice(c),
                     "main_card": str(c.get("main_card") or ""), "fund": str(c.get("fund") or ""),
+                    "kind": str(c.get("kind") or ""),  # 31 Dec 2026: 'credit' / 'debit' / '' (not said)
                     # 28 Dec 2026: saved on another computer / Windows user: the encrypted card cannot be read here
                     "needs_reentry": bool(c.get(card_vault.UNREADABLE_KEY))})
     return out
@@ -606,7 +629,7 @@ def save_cards(cards: List[Dict[str, Any]]) -> Dict[str, Any]:
             elif not c.get("number") and old and old.get(card_vault.LOCKED_KEY):
                 # cannot be read on this computer: keep its encrypted copy as it is (the original computer can)
                 c = {**c, card_vault.LOCKED_KEY: old[card_vault.LOCKED_KEY]}
-            for key in SHEET_LABEL_KEYS:  # not sent (older dashboard / import without the column): keep the saved one
+            for key in SHEET_LABEL_KEYS + ("kind",):  # not sent (older dashboard / import without the column): keep the saved one
                 if key not in c and old and old.get(key):
                     c[key] = old[key]
             same_card = bool(old) and (not c.get("number") or c["number"] == old_number)

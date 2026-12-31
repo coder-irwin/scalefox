@@ -1129,6 +1129,7 @@ return null;"""
         house numbers written differently (same_place). 27 Dec 2026 (Phase B): a missing address is ADDED through
         mi.com's 'Add new address' form (add_address), then selected and checked (PIN + name). Never edits or deletes
         an address; with no address asked for it keeps the one mi.com selected."""
+        self._order_address = dict(address or {})  # 31 Dec 2026: set_gst fills the billing address from it
         step = "select_address"
         bad = self._not_checkout(step)
         if bad is not None:
@@ -1205,17 +1206,186 @@ return null;"""
         except Exception:  # noqa: BLE001
             return ""
 
+    # 31 Dec 2026 (owner: PRD "multiple different GST numbers"; walked live on Mi test profile 1, checkout of a ₹1,399
+    # order): "Billing address / GSTIN" -> tick "Use GSTIN for this order (optional)" (#isInvoiceChecked). With no
+    # billing address yet mi.com opens "Create your billing address" (Name*, Phone number*, Pin-code* -> Town/City + State
+    # filled by mi.com, Address*, Landmark, Email Address*, Save). With one saved it shows "Billing address*" + "The state
+    # code (first 2 digits) in GSTIN should match with the state in billing address" and the box "GSTIN Code*", whose
+    # first 2 digits mi.com shows itself from the billing state ("07" for Delhi; the box takes the other 13). mi.com checks
+    # the number at once: a made-up one answered "No tax is required for this GSTIN code".
+    GSTIN_RX = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+    _GST_STATE_JS = r"""
+const vis = e => !!e && e.getClientRects().length > 0;
+const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+const box = document.getElementById('isInvoiceChecked');
+const sec = box ? box.closest('section') : null;
+const dlg = [...document.querySelectorAll('[role=dialog], .mi-modal, .user-address__edit-modal')]
+  .filter(e => vis(e) && /create your billing address/i.test(t(e))).pop() || null;
+const code = sec ? sec.querySelector('.gstin-code') : null;
+const inp = code ? code.querySelector('input') : null;
+const prefix = code ? t(code).replace(t(inp), '').replace(/[^0-9]/g, '').slice(0, 2) : '';
+const msgs = sec ? [...sec.querySelectorAll('.gstin-wrap [class*=error], .gstin-wrap [class*=tip], .gstin-code [class*=err], .mi-input__error')]
+  .filter(vis).map(t).filter(Boolean) : [];
+return {present: !!box, ticked: box ? box.getAttribute('aria-checked') === 'true' : false,
+        icon: sec ? sec.querySelector('.invoice-box .checkbox__icon') : null, dialog: dlg, input: vis(inp) ? inp : null,
+        prefix, value: inp ? inp.value : '', messages: [...new Set(msgs)],
+        billing: sec ? t(sec.querySelector('.checkout-invoice__address')) : ''};"""
+    _BILL_FIELDS_JS = r"""
+const d = arguments[0];
+const vis = e => !!e && e.getClientRects().length > 0;
+const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+return [...d.querySelectorAll('input')].filter(i => vis(i) && i.type !== 'checkbox').map(i => {
+  let n = i, label = '';
+  for (let k = 0; k < 5 && n && !label; k++) { n = n.parentElement; const l = n && n.querySelector('label, .mi-form-item__label');
+    if (l && n.querySelectorAll('input').length <= 2) label = t(l); }
+  return {el: i, label: label.replace(/\*/g, '').trim().toLowerCase(), type: i.type, value: i.value, ro: i.readOnly || i.disabled};
+});"""
+    # the order mi.com showed live when the labels cannot be read
+    _BILL_ORDER = ["name", "phone number", "pin-code", "address", "landmark", "town/city", "state", "email address"]
+
+    def _gst_state(self) -> Dict[str, Any]:
+        try:
+            return self.js(self._GST_STATE_JS) or {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _billing_form(self, dialog, a: Dict[str, Any], email: str) -> Optional[str]:
+        """Fill 'Create your billing address' from the order's address. Returns None when filled, else why not."""
+        from selenium.webdriver.common.keys import Keys
+        from payment_systems.base_payment import select_all_key
+        pin = re.sub(r"\D", "", str(a.get("pincode") or ""))
+        mobile = re.sub(r"\D", "", str(a.get("mobile") or ""))[-10:]
+        name = " ".join(str(a.get("name") or "").split())
+        line = ", ".join(x for x in (" ".join(str(a.get("house") or "").split()),
+                                     " ".join(str(a.get("area") or "").split())) if x)
+        if not (len(pin) == 6 and len(mobile) == 10 and name and line):
+            return "the delivery address lacks a name, a 10-digit mobile, a house line or a 6-digit PIN for it"
+        if not email:
+            return "it needs an Email Address and none is set (the profile's contact email / the checkout contact email)"
+        want = {"name": name[:30], "phone number": mobile, "pin-code": pin, "address": line[:150],
+                "landmark": " ".join(str(a.get("landmark") or "").split())[:60], "email address": email}
+
+        def fields():
+            try:
+                rows = self.js(self._BILL_FIELDS_JS, dialog) or []
+            except Exception:  # noqa: BLE001
+                return {}
+            if all(r.get("label") for r in rows):
+                return {r["label"]: r for r in rows}
+            return {self._BILL_ORDER[i]: r for i, r in enumerate(rows) if i < len(self._BILL_ORDER)}
+
+        for key in ("name", "phone number", "pin-code", "address", "landmark", "town/city", "email address"):
+            row = fields().get(key)  # read again each time: mi.com redraws the form after the PIN
+            if key == "town/city":
+                if row and not str(row.get("value") or "").strip() and a.get("city"):
+                    want[key] = str(a["city"]).strip()[:60]
+                else:
+                    continue
+            value = want.get(key, "")
+            if row is None:
+                if key in ("landmark",):
+                    continue
+                return f"its '{key}' box was not found"
+            if not value or row.get("ro"):
+                continue
+            el = row["el"]
+            try:
+                self.js("arguments[0].scrollIntoView({block:'center'})", el)
+                el.click()
+                el.send_keys(select_all_key(), "a")
+                el.send_keys(Keys.DELETE)
+                el.send_keys(value)
+            except Exception:  # noqa: BLE001
+                return f"its '{key}' box did not take the value"
+            if key == "pin-code":
+                time.sleep(2.5)  # mi.com looks the PIN up and fills Town/City + State
+        st = fields().get("state") or {}
+        if not str(st.get("value") or "").strip():
+            return f"mi.com filled no State for PIN {pin}"
+        return None
+
     def set_gst(self, gst_number: str, business_name: str = "") -> StepResult:
-        # 23 Dec 2026 (seen signed in): "Use GSTIN for this order (optional)" opens "GSTIN Code*" plus a "Create your
-        # billing address" form (Name, Phone, Pin-code, Address, Landmark, Town/City, State, Email Address). Filling it
-        # is not built: stopping here is better than an order without the GSTIN.
         step = "set_gst"
         bad = self._not_checkout(step)
         if bad is not None:
             return bad
-        return self.result(step, UNSUPPORTED, "mi.com offers 'Use GSTIN for this order (optional)' (GSTIN Code + a "
-                                              "separate billing address form); entering it is not built yet. Nothing "
-                                              "was typed.", store_words="Use GSTIN for this order (optional)")
+        gst = re.sub(r"\s", "", str(gst_number or "")).upper()
+        if not self.GSTIN_RX.match(gst):
+            return self.result(step, FAILED, f"'{gst_number}' is not a 15-character GSTIN. Nothing was typed.")
+        s = self._gst_state()
+        if not s.get("present"):
+            return self.result(step, PAGE_CHANGED, "mi.com's checkout shows no 'Use GSTIN for this order (optional)'.")
+        if not s.get("ticked") and s.get("icon") is not None:
+            self._press(s["icon"], "Use GSTIN for this order")
+            s = self._wait(lambda: (lambda x: x if (x.get("dialog") is not None or x.get("input") is not None) else None)(
+                self._gst_state()), timeout=8) or self._gst_state()
+        if s.get("dialog") is not None:
+            a = dict(getattr(self, "_order_address", None) or self.req.get("address") or {})
+            why = self._billing_form(s["dialog"], a, self._contact_email(a))
+            if why:
+                self._close_billing()
+                return self.result(step, FAILED, f"mi.com's 'Create your billing address' (needed for a GSTIN): {why}. "
+                                                 "Nothing was saved and no GSTIN was typed.")
+            if self.req.get("rehearsal"):
+                self._close_billing()
+                return self.result(step, FAILED, "Test only (rehearsal finished before saving): mi.com asked for a billing "
+                                                 "address for the GSTIN; its form was filled and closed before 'Save', so "
+                                                 "the store account was not changed. A real order saves it and goes on.",
+                                   rehearsal_stop=True)
+            save = self.js("return [...arguments[0].querySelectorAll('button')].find(b => b.getClientRects().length && "
+                           "/^\\s*save\\s*$/i.test(b.innerText || '')) || null;", s["dialog"])
+            if save is None:
+                self._close_billing()
+                return self.result(step, FAILED, "mi.com's billing address form shows no 'Save'. Nothing was typed.")
+            self._press(save, "Save (billing address)")
+            s = self._wait(lambda: (lambda x: x if x.get("dialog") is None and x.get("input") is not None else None)(
+                self._gst_state()), timeout=10) or self._gst_state()
+            if s.get("dialog") is not None:
+                words = self._modal_words() or "the form stayed open"
+                self._close_billing()
+                return self.result(step, STORE_REFUSED, f"mi.com did not save the billing address ({words}). No GSTIN "
+                                                        "was typed.", store_words=words)
+        if s.get("input") is None:
+            return self.result(step, PAGE_CHANGED, "mi.com's 'GSTIN Code' box did not appear after ticking the option.")
+        prefix = str(s.get("prefix") or "")
+        if prefix and prefix != gst[:2]:
+            return self.result(step, STORE_REFUSED, f"mi.com's billing address is in the state with GST code {prefix}, but "
+                                                    f"this GSTIN starts with {gst[:2]} ('The state code (first 2 digits) in "
+                                                    "GSTIN should match with the state in billing address'). Use a "
+                                                    "billing address in that state on mi.com. No GSTIN was typed.",
+                               store_words="The state code (first 2 digits) in GSTIN should match with the state in "
+                                           "billing address")
+        from selenium.webdriver.common.keys import Keys
+        from payment_systems.base_payment import select_all_key
+        rest = gst[len(prefix):] if prefix else gst
+        el = s["input"]
+        try:
+            el.click()
+            el.send_keys(select_all_key(), "a")
+            el.send_keys(Keys.DELETE)
+            el.send_keys(rest)
+            el.send_keys(Keys.TAB)
+        except Exception as exc:  # noqa: BLE001
+            return self.result(step, FAILED, f"mi.com's GSTIN box did not take the number ({exc.__class__.__name__}).")
+        time.sleep(3)  # mi.com checks the number at once
+        s = self._gst_state()
+        typed = (prefix + str(s.get("value") or "")).upper()
+        words = " | ".join(s.get("messages") or [])
+        if words:
+            return self.result(step, STORE_REFUSED, f"mi.com did not accept GSTIN {gst}: '{words}'. Nothing was ordered.",
+                               store_words=words)
+        if typed != gst:
+            return self.result(step, FAILED, f"mi.com's GSTIN box shows '{typed}', not {gst}.")
+        return self.result(step, OK, f"GSTIN {gst} entered on mi.com (billing address: {s.get('billing') or 'saved'}).",
+                           gstin=gst)
+
+    def _close_billing(self) -> None:
+        try:
+            self.js(r"""const d = [...document.querySelectorAll('[role=dialog], .mi-modal, .user-address__edit-modal')]
+                .filter(e => e.getClientRects().length && /create your billing address/i.test(e.innerText || '')).pop();
+                const x = d && (d.querySelector('.mi-modal__close') || d.querySelector('button')); if (x) x.click();""")
+        except Exception:  # noqa: BLE001
+            pass
 
     def read_payment_methods(self) -> StepResult:
         """Read only: the payment radios on /in/checkout (labels as shown, which one is chosen, the online options)."""

@@ -48,7 +48,7 @@ logger = logging.getLogger("card-vault")
 
 FORMAT = "scalefox-cards"
 VERSION = 2
-SUMMARY_KEYS = ("label", "last4", "brand", "bank", "emi", "test", "saved_on")
+SUMMARY_KEYS = ("label", "last4", "brand", "bank", "emi", "test", "saved_on", "kind")  # kind: credit / debit (31 Dec 2026)
 LOCKED_KEY = "_locked_secret"      # an unreadable card's token, carried through a re-save untouched
 UNREADABLE_KEY = "unreadable"
 BACKEND_DIR = Path(__file__).resolve().parent

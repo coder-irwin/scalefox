@@ -531,7 +531,7 @@ export function CardImage({ card, small }) {
 }
 
 export function NewCardForm({ onAdd, onCancel }) {
-  const [c, setC] = useState({ label: "", name: "", number: "", expiry: "", cvv: "", main_card: "", fund: "" });
+  const [c, setC] = useState({ label: "", name: "", number: "", expiry: "", cvv: "", main_card: "", fund: "", kind: "" });
   const [touched, setTouched] = useState(false);
   const digits = c.number.replace(/\D/g, "");
   const network = cardNetwork(digits);
@@ -565,6 +565,14 @@ export function NewCardForm({ onAdd, onCancel }) {
             placeholder={network === "Amex" ? "4 digits (front of card)" : "3 digits (back of card)"} maxLength={4} />
           {touched && problems.cvv ? <small className="bad-text">{problems.cvv}</small>
             : <small data-testid="cvv-hint">{CVV_SAVED_HINT}</small>}</div>
+        {/* 31 Dec 2026 (PRD: Debit Card / Credit Card): Samsung and vivo pay credit and debit cards in separate panels */}
+        <div className="setup-field"><label htmlFor="nc-kind">Card type</label>
+          <select id="nc-kind" data-testid="card-kind" value={c.kind} onChange={(e) => setC({ ...c, kind: e.target.value })}>
+            <option value="">Not said</option>
+            <option value="credit">Credit card</option>
+            <option value="debit">Debit card</option>
+          </select>
+          <small>Samsung and vivo take credit and debit cards in separate sections</small></div>
         <div className="setup-field"><label htmlFor="nc-label">Short name (optional)</label>
           <input id="nc-label" value={c.label} onChange={(e) => setC({ ...c, label: e.target.value })} placeholder="e.g. Company IndusInd" /></div>
         <SheetLabelFields prefix="nc" value={c} onChange={(v) => setC({ ...c, ...v })} />
@@ -640,8 +648,8 @@ export function CardsStep({ overview, reload }) {
     try {
       // a card sent without "cvv" keeps the CVV already saved for it (server side); the CVV is never sent back to us
       // 29 Dec 2026: main_card / fund are always sent (an empty one clears it)
-      const body = list.map(({ label, last4, name, bank, network, emi, number, expiry, cvv, main_card, fund }) => {
-        const labels = { main_card: main_card || "", fund: fund || "" };
+      const body = list.map(({ label, last4, name, bank, network, emi, number, expiry, cvv, main_card, fund, kind }) => {
+        const labels = { main_card: main_card || "", fund: fund || "", kind: kind || "" };
         const row = number ? { label, name, number, expiry, bank, emi, ...labels } : { label, last4, name, bank, network, emi, ...labels };
         return cvv ? { ...row, cvv } : row;
       });
@@ -669,7 +677,8 @@ export function CardsStep({ overview, reload }) {
         {cards.map((c, i) => (
           <li key={`${c.last4}-${i}`} data-testid="saved-card" style={{ alignItems: "center", gap: 14 }}>
             <CardImage card={c} small />
-            <div style={{ flex: 1 }}><strong>{c.label || `Card ${c.last4}`}</strong> <span className="tag">{c.network || "Card"}</span><br />
+            <div style={{ flex: 1 }}><strong>{c.label || `Card ${c.last4}`}</strong> <span className="tag">{c.network || "Card"}</span>
+              {c.kind && <span className="tag" data-testid="card-kind-tag">{c.kind === "debit" ? "Debit" : "Credit"}</span>}<br />
               <small>•••• {c.last4}{c.name ? ` · ${c.name}` : ""}{c.expiry ? ` · exp ${c.expiry}` : ""}
                 {c.test_only ? " · test runs only" : c.full_details ? " · filled in by the app" : " · only last 4 digits: works only where the store already has this card saved"}</small><br />
               {/* 28 Dec 2026 (H9 F6): a published test number is never offered in the order window: say so here */}
@@ -688,6 +697,12 @@ export function CardsStep({ overview, reload }) {
                   onSave={async (labels) => { if (await put(cards.map((x, j) => (j === i ? { ...x, ...labels } : x)), "Labels saved.")) setEditLabels(null); }} />
               )}</div>
             <div className="row-actions">
+              <select aria-label={`Card type of the card ending ${c.last4}`} data-testid="card-kind-change" disabled={busy}
+                value={c.kind || ""} onChange={(e) => put(cards.map((x, j) => (j === i ? { ...x, kind: e.target.value } : x)), "Card type saved.")}>
+                <option value="">Type: not said</option>
+                <option value="credit">Credit card</option>
+                <option value="debit">Debit card</option>
+              </select>
               {editCvv !== i && (
                 <button type="button" className="btn" disabled={busy} data-testid="cvv-edit"
                   onClick={() => setEditCvv(i)}>{c.cvv_saved ? "Change CVV" : "Add CVV"}</button>
