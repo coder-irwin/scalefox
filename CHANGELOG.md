@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.10
 Fixes from the client's Windows laptop after the v1.0.9 update (30 Dec) and a live walk through every store
 (31 Dec, test profiles, nothing ordered):
 - JioMart, an out-of-stock item in the cart: v1.0.9 said "Could not remove ... (JioMart shows no remove control on
