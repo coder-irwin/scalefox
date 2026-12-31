@@ -75,6 +75,29 @@ class Switch(unittest.TestCase):
             eng.launch_browser.assert_called_once()
 
 
+class LiveTab(unittest.TestCase):
+    def test_follows_the_tab_chrome_put_in_place_of_the_first(self):
+        # seen on GitHub's Windows runner: the tab chromedriver attached to was replaced while the page opened
+        from selenium.common.exceptions import NoSuchWindowException
+        d = mock.MagicMock()
+        state = {"tab": "first"}
+        d.window_handles = ["second"]
+        d.switch_to.window.side_effect = lambda h: state.update(tab=h)
+
+        def run(js, *a):
+            if state["tab"] == "first":
+                raise NoSuchWindowException("no such window: target window already closed")
+            return "Login page" if "innerText" in js else 1
+        d.execute_script.side_effect = run
+        d.current_url = "https://www.croma.com/login"
+        with mock.patch.object(a.time, "sleep"):
+            self.assertTrue(a._live_tab(d, wait_s=1))
+        self.assertEqual(state["tab"], "second")
+        state["tab"] = "first"
+        with mock.patch.object(a.time, "sleep"):
+            self.assertEqual(a._read_page(d)[1], "Login page")
+
+
 @unittest.skipIf(os.environ.get("SKIP_BROWSER_TESTS"), "browser tests disabled")
 class PlainWindowReal(unittest.TestCase):
     def test_plain_window_is_not_an_automated_browser_and_quit_closes_it(self):
@@ -94,9 +117,12 @@ class PlainWindowReal(unittest.TestCase):
                 self.assertEqual(eng.driver_account, 7)
                 self.assertTrue(getattr(d, "scalefox_plain_signin", False))
                 for _ in range(20):
-                    if "Login" in (d.execute_script("return document.body ? document.body.innerText : ''") or ""):
+                    # through the app's own reader: it follows the live tab when Chrome replaced the first one (seen on
+                    # GitHub's Windows runner: "no such window: target window already closed")
+                    if "Login" in a._read_page(d)[1]:
                         break
                     time.sleep(0.25)
+                self.assertTrue(a._live_tab(d))
                 self.assertFalse(d.execute_script("return navigator.webdriver"))
                 profile = root / "croma" / "account_7"
                 pid = chrome_session.profile_owner_pid(profile)

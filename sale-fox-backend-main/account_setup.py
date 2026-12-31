@@ -1062,15 +1062,46 @@ def _engine_free(store: str):
     return engine
 
 
+def _live_tab(driver, wait_s: float = 10.0) -> bool:
+    """31 Dec 2026 (v1.0.13 release check, Windows): Chrome may replace the tab chromedriver attached to while it opens
+    the start page ("no such window: target window already closed / web view not found"). Follow the window's live tab
+    (the last one). True when a live tab answers."""
+    end = time.time() + wait_s
+    while True:
+        try:
+            driver.execute_script("return 1")
+            return True
+        except Exception:  # noqa: BLE001
+            try:
+                handles = driver.window_handles
+                if handles:
+                    driver.switch_to.window(handles[-1])
+                    driver.execute_script("return 1")
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        if time.time() >= end:
+            return False
+        time.sleep(0.5)
+
+
 def _read_page(driver) -> Tuple[str, str, bool, bool]:
-    url = driver.current_url or ""
+    for attempt in (1, 2):
+        try:
+            url = driver.current_url or ""
+            text = driver.execute_script("return document.body ? document.body.innerText.slice(0, 20000) : ''") or ""
+            form = bool(driver.execute_script(_LOGIN_FORM_JS))
+            link = bool(driver.execute_script(_LOGIN_LINK_JS))
+            return url, text, form, link
+        except Exception:  # noqa: BLE001
+            if attempt == 1 and _live_tab(driver, wait_s=5):
+                continue  # the tab was replaced: read the live one
+            break
     try:
-        text = driver.execute_script("return document.body ? document.body.innerText.slice(0, 20000) : ''") or ""
-        form = bool(driver.execute_script(_LOGIN_FORM_JS))
-        link = bool(driver.execute_script(_LOGIN_LINK_JS))
+        url = driver.current_url or ""
     except Exception:  # noqa: BLE001
-        text, form, link = "", False, False
-    return url, text, form, link
+        url = ""
+    return url, "", False, False
 
 
 def check_signin(store: str, account: int) -> Dict[str, Any]:
@@ -1250,6 +1281,7 @@ def _open_plain_signin_window(engine, store: str, account: int, target: str):
         chrome_session.harden_driver(driver)
     except Exception:  # noqa: BLE001
         pass
+    _live_tab(driver)  # Chrome may swap the first tab while it opens the sign-in page (seen on Windows)
     plain_quit = driver.quit
 
     def quit_and_close():
