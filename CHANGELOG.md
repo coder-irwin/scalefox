@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+- Bank offers on every store (PRD: "Get the available bank offers"): the offer comparison reads each store's own offers
+  live, including the brand stores (Samsung, vivo, OPPO; Xiaomi and Apple say their pages show none). Croma and
+  Reliance Digital offers no longer need the store window to be open first, Croma shows all its offers (it showed 2 of
+  8) with their minimum cart value, JioMart's offers come straight from JioMart (flat offers and card-EMI offers
+  included), and a minimum order amount is never counted as the saving. Offers whose amount the store's own terms decide
+  (first purchase only, card limits, no cap shown) are listed but not counted in the best price. The fixed list of
+  Amazon offers that was saved in the app is removed: Amazon's offers are always read live.
+- GST on Xiaomi (mi.com): "Use GSTIN for this order" is filled, with mi.com's billing address form when the account has
+  none yet; mi.com's own answer is shown when it refuses a GSTIN. Amazon gives a GST invoice only on an Amazon Business
+  account (checked again on an ordinary account: its checkout has no GST box).
+- Cards can be marked Credit or Debit (Account Setup, the import sheet's card_type column, the order window), so
+  Samsung and vivo, which take them in separate sections, get the right one straight away.
+- Amazon: a checkout that opens directly on "Select a delivery address" is handled (it stopped with "no 'Change' for
+  the delivery address").
+
 ## v1.0.11
 v1.0.10 was tagged but not published: one release check (the Windows update from v1.0.9) looked for the old download
 address, although the update itself worked. This version contains everything listed under v1.0.10 plus:

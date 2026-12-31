@@ -574,14 +574,54 @@ class XiaomiSignedInSnapshotTests(XiaomiSnapshotTests):
             a._press(btn, "Pay now")
         self.assertIsNone(self.js("return window.paid || null"))
 
-    def test_gstin_is_offered_but_not_filled(self):
+    # 31 Dec 2026: set_gst is built (walked live on a Mi test profile). After the tick mi.com shows the saved billing
+    # address and 'GSTIN Code*' with the state code it takes from that address ('07' for Delhi, a 13-character box), and
+    # checks the number at once (a made-up one: "No tax is required for this GSTIN code"). The saved page has no
+    # scripts, so this shim draws what mi.com drew live.
+    GST_SHIM = r"""
+    const icon = document.querySelector('.checkout-invoice [role=checkbox]');
+    icon.addEventListener('click', () => {
+      icon.setAttribute('aria-checked', 'true');
+      const w = document.createElement('div');
+      w.innerHTML = '<div class="checkout-invoice__title">Billing address*</div>'
+        + '<div class="user-address__card checkout-invoice__address">Sample Person, Sample Street 110058 NEW DELHI DELHI</div>'
+        + '<section class="gstin-wrap"><div class="gstin-wrap__title">GSTIN Code*</div><div class="gstin-wrap__code gstin-code">'
+        + '<span class="gstin-code__prefix">07</span><div class="mi-input gstin-code__input"><input type="text" maxlength="13"></div></div></section>';
+      document.querySelector('.checkout-invoice').appendChild(w);
+      const inp = w.querySelector('input');
+      inp.addEventListener('change', () => {
+        if (inp.value === 'AAAAA0000A1Z4') { const e = document.createElement('div'); e.className = 'gstin-code__error';
+          e.textContent = 'No tax is required for this GSTIN code'; w.querySelector('.gstin-wrap').appendChild(e); }
+      });
+    });"""
+
+    def gst_checkout(self):
         a = self.checkout()
+        self.js(self.GST_SHIM)
+        a.wait_s = 2
+        return a
+
+    def test_gstin_refused_in_mi_words(self):
+        a = self.gst_checkout()
         self.assertTrue(a.gst_supported)
+        r = a.set_gst("07AAAAA0000A1Z4")
+        self.assertEqual(r.state, STORE_REFUSED, r)
+        self.assertEqual(r.store_words, "No tax is required for this GSTIN code")
+        # the box got the 13 characters after mi.com's own '07'
+        self.assertEqual(self.js("return document.querySelector('.gstin-code input').value"), "AAAAA0000A1Z4")
+
+    def test_gstin_accepted_is_typed_after_the_state_code(self):
+        a = self.gst_checkout()
         r = a.set_gst("07ABCDE1234F1Z5")
-        self.assertEqual(r.state, UNSUPPORTED, r)
-        self.assertEqual(r.store_words, "Use GSTIN for this order (optional)")
-        self.assertEqual(self.js("return document.querySelector('.checkout-invoice [role=checkbox]').getAttribute('aria-checked')"),
-                         "false")
+        self.assertEqual(r.state, OK, r)
+        self.assertEqual(self.js("return document.querySelector('.gstin-code input').value"), "ABCDE1234F1Z5")
+
+    def test_gstin_of_another_state_is_not_typed(self):
+        a = self.gst_checkout()
+        r = a.set_gst("27ABCDE1234F1Z5")
+        self.assertEqual(r.state, STORE_REFUSED, r)
+        self.assertIn("state code", r.store_words)
+        self.assertEqual(self.js("return document.querySelector('.gstin-code input').value"), "")
 
     def test_store_message_on_checkout_stops_final_review(self):
         a = self.checkout()

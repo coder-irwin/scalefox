@@ -1217,8 +1217,10 @@ return null;"""
     _GST_STATE_JS = r"""
 const vis = e => !!e && e.getClientRects().length > 0;
 const t = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
-const box = document.getElementById('isInvoiceChecked');
-const sec = box ? box.closest('section') : null;
+// the checkbox: #isInvoiceChecked (seen live 31 Dec) or only its [role=checkbox] icon (saved page of 23 Dec)
+const sec = document.querySelector('section.checkout-invoice') || (document.getElementById('isInvoiceChecked') || {closest: () => null}).closest('section');
+const icon = sec ? sec.querySelector('.invoice-box .checkbox__icon, [role=checkbox]') : null;
+const box = document.getElementById('isInvoiceChecked') || icon;
 const dlg = [...document.querySelectorAll('[role=dialog], .mi-modal, .user-address__edit-modal')]
   .filter(e => vis(e) && /create your billing address/i.test(t(e))).pop() || null;
 const code = sec ? sec.querySelector('.gstin-code') : null;
@@ -1227,7 +1229,7 @@ const prefix = code ? t(code).replace(t(inp), '').replace(/[^0-9]/g, '').slice(0
 const msgs = sec ? [...sec.querySelectorAll('.gstin-wrap [class*=error], .gstin-wrap [class*=tip], .gstin-code [class*=err], .mi-input__error')]
   .filter(vis).map(t).filter(Boolean) : [];
 return {present: !!box, ticked: box ? box.getAttribute('aria-checked') === 'true' : false,
-        icon: sec ? sec.querySelector('.invoice-box .checkbox__icon') : null, dialog: dlg, input: vis(inp) ? inp : null,
+        icon: icon, dialog: dlg, input: vis(inp) ? inp : null,
         prefix, value: inp ? inp.value : '', messages: [...new Set(msgs)],
         billing: sec ? t(sec.querySelector('.checkout-invoice__address')) : ''};"""
     _BILL_FIELDS_JS = r"""
