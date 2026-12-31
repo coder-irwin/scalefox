@@ -746,8 +746,15 @@ class UpdateFromLeg:
         proc = run(cmd, env=env, cwd=self.profile.home, timeout=2400, log_to=self.logs / "u2-update.log")
         if proc.returncode:
             raise Fail(f"{self.old}'s update.py --apply exited {proc.returncode} (see u2-update.log)")
-        if not any(p.endswith(f"/tarball/{self.tag}") for p in self.gh.asked(n)):
-            raise Fail(f"the old updater never downloaded {self.tag} from the (fake) GitHub: {self.gh.asked(n)}")
+        # 31 Dec 2026 (v1.0.10 release run, leg from-v1.0.9): updaters up to v1.0.8 download GitHub's source tarball
+        # (/tarball/<tag>); v1.0.9's updater downloads the release asset Scalefox-<tag>.tar.gz and checks it against
+        # the release's SHA256SUMS (pipeline audit G5). Either way counts; the asset way only with its SHA256SUMS.
+        asked = self.gh.asked(n)
+        via_tarball = any(p.endswith(f"/tarball/{self.tag}") for p in asked)
+        via_asset = (any(p.endswith(f"/releases/download/{self.tag}/Scalefox-{self.tag}.tar.gz") for p in asked)
+                     and any(p.endswith(f"/releases/download/{self.tag}/{SUMS}") for p in asked))
+        if not (via_tarball or via_asset):
+            raise Fail(f"the old updater never downloaded {self.tag} from the (fake) GitHub: {asked}")
         wait_health(self.port, self.tag)
         if current(self.profile) != self.tag:
             raise Fail(f"current.txt is {current(self.profile)!r} after the update, expected {self.tag}")
