@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+v1.0.10 was tagged but not published: one release check (the Windows update from v1.0.9) looked for the old download
+address, although the update itself worked. This version contains everything listed under v1.0.10 plus:
+- Search: a "Deliver to PIN" box next to the search (filled in with the first saved address, remembered on this
+  computer). During the search each store's own delivery check is asked for that PIN, and every result says so:
+  green "Delivers to <PIN>" (with the store's date when it gives one), red "Doesn't deliver to <PIN>" or "Out of
+  stock for <PIN>" in the store's own words (no Order button, never shown as the lowest price), or grey "not checked"
+  with the reason. Checked live on 31 Dec with a PIN each store serves and PINs it does not (for example Flipkart lists
+  an iPhone 16 Plus in stock but its page says "Not deliverable at your location"; vivo refuses some Delhi PINs).
+  Amazon, Flipkart, JioMart, Reliance Digital, Croma, Samsung, vivo and OPPO are checked; Xiaomi (mi.com) and Apple
+  show delivery only at checkout, so their results say "not checked".
+- Release check: the Windows update test accepts the download way the v1.0.9 updater uses (the release file and its
+  checksum list).
+
 ## v1.0.10
 Fixes from the client's Windows laptop after the v1.0.9 update (30 Dec) and a live walk through every store
 (31 Dec, test profiles, nothing ordered):

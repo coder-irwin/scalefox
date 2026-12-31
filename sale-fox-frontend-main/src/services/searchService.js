@@ -430,10 +430,17 @@ export function transformUniversalScrapedItem(item, scraper = {}, index = 0) {
     // Real delivery/seller text from the store when scraped; otherwise only what we actually know.
     // 31 Dec 2026 (live, Reliance 'iphone 13'): an out-of-stock listing kept the store's delivery text ('Express
     // Delivery Store') and its card never said out of stock; out of stock always wins now.
+    // 31 Dec 2026 (owner): the store's own answer for the search PIN (backend pin_check.py) wins over everything else
     delivery:
-      item.in_stock === false
-        ? "Currently unavailable (out of stock)"
-        : item.delivery || (priceNum <= 0 ? "Currently unavailable" : "In stock"),
+      item.pin_check && item.pin_check.status && item.pin_check.status !== "unknown" && item.delivery
+        ? item.delivery
+        : item.in_stock === false
+          ? "Currently unavailable (out of stock)"
+          : item.delivery || (priceNum <= 0 ? "Currently unavailable" : "In stock"),
+    pinCheck: item.pin_check && typeof item.pin_check === "object"
+      ? { pin: String(item.pin_check.pin || ""), status: String(item.pin_check.status || "unknown"),
+          words: String(item.pin_check.words || ""), store: String(item.pin_check.store || "") }
+      : null,
     seller: item.seller || scraper.name || brandName,
     // "Amazon Prime" / "Flipkart Assured" are real per-listing programmes; only claim Prime when the
     // scraper says so, and show just the store name for other marketplace listings.
@@ -591,7 +598,8 @@ export async function searchSingleScraper(scraper, query, filters = {}, onProgre
     query: trimmed,
     pages: 3,
     // empty = the backend uses the user's own PIN (first saved delivery address); no built-in locality
-    pincode: import.meta.env.VITE_SCRAPER_PINCODE || "",
+    // 31 Dec 2026: the PIN typed next to the search box (each store's own delivery check for it, pin_check.py)
+    pincode: /^[1-9]\d{5}$/.test(String(filters.pincode || "")) ? String(filters.pincode) : (import.meta.env.VITE_SCRAPER_PINCODE || ""),
     in_stock_only: Boolean(filters.inStockOnly),
     min_price: filters.minPrice ? Number(filters.minPrice) : null,
     max_price: filters.maxPrice ? Number(filters.maxPrice) : null,

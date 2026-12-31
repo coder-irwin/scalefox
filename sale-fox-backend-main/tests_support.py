@@ -18,6 +18,7 @@ os.environ.setdefault("SALEFOX_DAILY_REPORT_AT", "off")  # tests never start the
 # 31 Dec 2026: the plain-Chrome sign-in window (account_setup) starts a real Chrome; tests that mock the engine get the
 # usual window, test_plain_signin_1231 turns it on itself
 os.environ.setdefault("SCALEFOX_PLAIN_SIGNIN", "0")
+os.environ.setdefault("SCALEFOX_SEARCH_PIN_CHECK", "0")  # 31 Dec 2026: the search PIN check contacts stores
 # 28 Dec 2026 (v1.0.4 release run, Linux unit shard 1): every Flask app a test builds started one background queue
 # runner per store; with SALEFOX_MULTI_USER=1 (test_multi_user_queue) those threads popped the test's queued Buy
 # between its enqueue and its GET. Tests get no background queue / maintenance threads unless they ask for one

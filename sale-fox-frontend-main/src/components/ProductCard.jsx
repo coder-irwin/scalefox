@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import { addPriceWatch } from "../services/priceWatchService";
 import { UNIFIED_API_BASE } from "../services/scrapersConfig";
 import { NO_IMAGE_SRC } from "../utils/placeholderImage";
+import { pinLine } from "../utils/searchPin";
 
 function ProductCard({
   name,
@@ -19,6 +20,7 @@ function ProductCard({
   brand,
   sourceName,
   specs,
+  pinCheck,
   matchType,
   onOpenOffersModal,
   onCompareEverywhere,
@@ -242,11 +244,23 @@ function ProductCard({
               <span style={{ opacity: 0.6 }}>No rating</span>
             )}
           </p>
-          {delivery && (
-            <p className={`product-delivery${/currently unavailable|out of stock|sold out/i.test(String(delivery)) ? " product-delivery-oos" : ""}`}>
-              {delivery}
-            </p>
-          )}
+          {(() => {
+            // 31 Dec 2026 (owner): the store's own delivery answer for the search PIN (backend pin_check.py)
+            const line = pinLine(pinCheck);
+            if (line) {
+              return (
+                <p className={`product-delivery product-pin product-pin-${line.kind}${line.kind === "bad" ? " product-delivery-oos" : ""}`}
+                  title={line.kind === "unknown" ? "This store's delivery to the PIN could not be read during the search; the order checks it again on the store." : "The store's own delivery check for this PIN, read during the search."}>
+                  {line.text}
+                </p>
+              );
+            }
+            return delivery ? (
+              <p className={`product-delivery${/currently unavailable|out of stock|sold out/i.test(String(delivery)) ? " product-delivery-oos" : ""}`}>
+                {delivery}
+              </p>
+            ) : null;
+          })()}
         </div>
       </div>
 
@@ -309,13 +323,14 @@ function ProductCard({
       )}
       {onOpenBulkAutomation && (() => {
         // 16 Dec 2026 (bug #34): a listing the search already marks unavailable must not offer a Buy
-        const unavailable = /currently unavailable|out of stock|sold out/i.test(String(delivery || "")) || price === "Out of Stock";
+        const unavailable = /currently unavailable|out of stock|sold out/i.test(String(delivery || "")) || price === "Out of Stock"
+          || (pinCheck && (pinCheck.status === "no_delivery" || pinCheck.status === "out_of_stock"));  // 31 Dec 2026: the store's PIN check said no
         return (
           <button
             type="button"
             className="card-view-offers-btn"
             disabled={unavailable}
-            title={unavailable ? "Not available on the store right now (search result); pick another listing or colour." : undefined}
+            title={unavailable ? (pinCheck && pinCheck.status === "no_delivery" ? `The store does not deliver this to ${pinCheck.pin}; choose another listing or another delivery PIN.` : "Not available on the store right now (search result); pick another listing or colour.") : undefined}
             style={unavailable ? { opacity: 0.45, cursor: "not-allowed" } : undefined}
             onClick={(event) => {
               event.preventDefault();

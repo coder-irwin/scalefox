@@ -739,6 +739,76 @@ class RelianceScraper:
             self.log(f"SSR web catalog notice: {e}", -1)
         return []
 
+    @staticmethod
+    def _raw_article_id(item: Dict[str, Any]) -> str:
+        """The article code of a raw listing item (the same rule normalize_product uses)."""
+        code = item.get("item_code")
+        if code and str(code).isdigit():
+            return str(code)
+        idents = [str(x) for x in (item.get("identifiers") or [])]
+        for ident in idents:
+            if ident.isdigit() and len(ident) == 9 and ident.startswith("4"):
+                return ident
+        if idents:
+            return idents[0]
+        return str(item.get("uid") or "")
+
+    _TAB_INVENTORY_JS = (
+        "const cb=arguments[arguments.length-1];"
+        "fetch('/ext/raven-api/inventory/multi/articles-v2',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify(arguments[0])}).then(r=>r.ok?r.json():null).then(cb).catch(()=>cb(null));")
+
+    def _tab_inventory_check(self, driver, raw_items: List[Dict[str, Any]]) -> None:
+        """31 Dec 2026 (search PIN): Reliance answers plain requests with 403, and light mode closes the search's browser
+        right after the search, so the delivery check for the search PIN runs HERE, in the search's own Reliance tab
+        (same request as the product page, seen live: articles-v2 with the PIN; 110058 -> 'Delivery by 4th Jan',
+        744101 -> PincodeNotServiceable, 194101 -> OutOfStockError). Answers are kept for verify_live_inventory."""
+        aids = [a for a in dict.fromkeys(self._raw_article_id(it) for it in raw_items) if a.isdigit()]
+        try:
+            driver.set_script_timeout(15)
+        except Exception:  # noqa: BLE001
+            pass
+        for start in range(0, len(aids), 20):
+            payload = {"articles": [{"article_id": a, "custom_json": {}, "quantity": 1} for a in aids[start:start + 20]],
+                       "phone_number": "0", "pincode": str(self.pincode or DEFAULT_PINCODE), "request_page": "pdp"}
+            try:
+                body = driver.execute_async_script(self._TAB_INVENTORY_JS, payload)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"Reliance delivery check in the browser did not answer: {exc.__class__.__name__}", -1)
+                return
+            self._remember_inventory(body)
+
+    def _remember_inventory(self, body: Any) -> None:
+        data = (body or {}).get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict):
+            return
+        ship_words = ""
+        for sh in data.get("shipments") or []:
+            if isinstance(sh, dict) and sh.get("display_message"):
+                ship_words = str(sh["display_message"])
+                break
+        store = getattr(self, "_inventory", None)
+        if store is None:
+            store = self._inventory = {}
+        for art in data.get("articles") or []:
+            if not isinstance(art, dict) or not art.get("article_id"):
+                continue
+            err = art.get("error") if isinstance(art.get("error"), dict) else {}
+            store[str(art["article_id"])] = {"type": str(err.get("type") or ""), "message": str(err.get("message") or ""),
+                                             "words": str(art.get("display_message") or ship_words or "")}
+
+    @staticmethod
+    def _inventory_verdict(rec: Dict[str, str]):
+        """(status, words) for pin_check from one remembered article answer."""
+        kind = rec.get("type") or ""
+        if not kind:
+            return "delivers", rec.get("words", "")
+        if kind == "PincodeNotServiceable":
+            return "no_delivery", rec.get("message") or "Not available at your pincode"
+        if kind == "OutOfStockError":
+            return "out_of_stock", rec.get("message") or "Currently unavailable"
+        return "out_of_stock", rec.get("message") or kind
+
     def verify_live_inventory(self, products: List[Dict[str, Any]]):
         """
         Verify real-time online deliverability & stock status using Reliance Digital's
@@ -773,11 +843,14 @@ class RelianceScraper:
                 "pincode": str(self.pincode or DEFAULT_PINCODE),
                 "request_page": "pdp"
             }
+            if all(aid in (getattr(self, "_inventory", None) or {}) for aid in chunk):
+                continue  # answered inside the search's own Reliance tab (_tab_inventory_check)
             try:
                 r = self.session.post(url, headers=headers, json=payload, timeout=8)
                 body = r.json() if r.status_code == 200 else None
                 if body is None and r.status_code == 403:  # blocked: ask from the store's own browser
                     body = self._browser_post_json("/ext/raven-api/inventory/multi/articles-v2", payload)
+                self._remember_inventory(body)
                 if body:
                     data = body.get("data", {})
                     for art in data.get("articles", []):
@@ -791,6 +864,8 @@ class RelianceScraper:
             except Exception as e:
                 self.log(f"Raven live inventory verification warning: {e}", -1)
 
+        for aid, rec in (getattr(self, "_inventory", None) or {}).items():
+            stock_status_map.setdefault(aid, not rec.get("type"))
         # Update each product's stock & availability with ground-truth verification
         verified_count = 0
         oos_count = 0
@@ -803,6 +878,18 @@ class RelianceScraper:
                 verified_count += 1
                 if not is_live_stock:
                     oos_count += 1
+
+        # 31 Dec 2026: the search PIN's verdict per product, in Reliance's own words (pin_check.py shape)
+        try:
+            import pin_check
+            pin = pin_check.valid_pin(self.pincode)
+            for p in products:
+                rec = (getattr(self, "_inventory", None) or {}).get(str(p.get("article_id", "")))
+                if pin and rec is not None:
+                    status, words = self._inventory_verdict(rec)
+                    pin_check.apply(p, "reliance", pin, status, words)
+        except ImportError:
+            pass
 
         self.log(f"Live stock verification complete: {verified_count} checked ({oos_count} out of stock online).", 85)
 
@@ -1188,6 +1275,8 @@ class RelianceScraper:
                         self.browser_search_ok = True
                     if len(page_items) < 12:
                         break
+                if items:
+                    self._tab_inventory_check(driver, items)
             finally:
                 _close_search_chrome(proc, "reliance", lambda m: self.log(m, -1), driver=driver)  # light mode only
                 chrome_session.end_session(driver, close_tab=True)  # our tab, then chromedriver (Chrome stays)

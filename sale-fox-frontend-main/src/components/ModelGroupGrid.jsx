@@ -61,6 +61,9 @@ export default function ModelGroupGrid({ products, onCompare, onShowListings, qu
           ...g,
           cheapest: inStock[0] || priced[0] || g.items[0],
           inStockCount: g.items.filter((p) => p.inStock !== false).length,
+          // 31 Dec 2026: listings whose store said it does not deliver to the search PIN (pin_check.py)
+          noDeliveryCount: g.items.filter((p) => p.pinCheck && p.pinCheck.status === "no_delivery").length,
+          pin: (g.items.find((p) => p.pinCheck && p.pinCheck.pin) || {}).pinCheck?.pin || "",
           stores: [...new Set(g.items.map((p) => p.sourceName || p.channel))],
           colours: new Set(g.items.map((p) => p.colour).filter(Boolean)).size,
           sizes: [...new Set(g.items.map((p) => p.storageGB).filter(Boolean))].sort((a, b) => a - b),
@@ -80,7 +83,9 @@ export default function ModelGroupGrid({ products, onCompare, onShowListings, qu
           <div className="mg-name">{g.name}</div>
           {g.inStockCount === 0 ? (
             <div className="mg-price mg-oos" role="status">
-              Out of stock on every store{g.cheapest.priceNum > 0 ? ` (was ${inr(g.cheapest.priceNum)})` : ""}
+              {g.noDeliveryCount > 0 && g.pin
+                ? `Not available for ${g.pin} on any store (out of stock or not delivered there)`
+                : "Out of stock on every store"}{g.cheapest.priceNum > 0 ? ` (was ${inr(g.cheapest.priceNum)})` : ""}
             </div>
           ) : g.cheapest.priceNum > 0 && (
             <div className="mg-price">
@@ -92,7 +97,8 @@ export default function ModelGroupGrid({ products, onCompare, onShowListings, qu
             {g.colours ? ` · ${g.colours} colour${g.colours > 1 ? "s" : ""}` : ""}
             {g.sizes.length ? ` · ${g.sizes.map(gb).join(" / ")}` : ""}
             {g.related ? " · related (not the searched product)" : ""}
-            {g.inStockCount > 0 && g.inStockCount < g.items.length ? ` · ${g.items.length - g.inStockCount} out of stock` : ""}
+            {g.inStockCount > 0 && g.inStockCount < g.items.length
+              ? ` · ${g.items.length - g.inStockCount} ${g.noDeliveryCount > 0 && g.pin ? `not available for ${g.pin}` : "out of stock"}` : ""}
           </div>
           <div className="mg-stores">{g.stores.map((s) => <span key={s}>{s}</span>)}</div>
           <button type="button" className="mg-compare" onClick={() => onCompare(g.cheapest)}>

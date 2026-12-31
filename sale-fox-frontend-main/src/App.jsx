@@ -8,6 +8,7 @@ import OrdersPage from "./components/OrdersPage";
 import StoreHealthPage from "./components/StoreHealthPage";
 import PaymentTestsPage from "./components/PaymentTestsPage";
 import { writeLast } from "./utils/orderUx";
+import { readSearchPin, saveSearchPin, isValidPin } from "./utils/searchPin";
 import { activeMenuItem, showsSearchHero } from "./utils/navState";
 import { listPriceAlerts } from "./services/priceWatchService";
 import SetupStatusCard from "./components/SetupStatusCard";
@@ -120,6 +121,21 @@ function App() {
   );
   const [scraperStatuses, setScraperStatuses] = useState({});
   const [scraperError, setScraperError] = useState("");
+  // 31 Dec 2026 (owner): delivery PIN for the search; each store's own delivery check is asked for it (pin_check.py)
+  const [searchPin, setSearchPin] = useState(() => readSearchPin());
+  useEffect(() => {
+    if (searchPin) return undefined;
+    let gone = false;
+    fetch(`${UNIFIED_API_BASE}/setup/addresses`, { signal: AbortSignal.timeout(15000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((out) => {
+        const first = ((out && out.addresses) || []).find((a) => a && isValidPin(a.pincode));
+        if (!gone && first) setSearchPin(String(first.pincode));
+      })
+      .catch(() => {});
+    return () => { gone = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Progress for the live-scraper banner. It was used but never defined, so the banner blanked the app (8 Dec 2026).
   // Taken from the real per-store status updates: the chosen store's own progress, else the average of all stores.
   const scraperProgress = (() => {
@@ -232,6 +248,12 @@ function App() {
       return;
     }
 
+    if (searchPin && !isValidPin(searchPin)) {
+      setScraperError(`"${searchPin}" is not a delivery PIN: type the 6 digits of the PIN to check delivery for, or clear the box.`);
+      return;
+    }
+    if (searchPin) saveSearchPin(searchPin);
+
     setExecutedQuery(q);
     setSearchQuery(q);
     setActiveTab("All Products");
@@ -248,7 +270,7 @@ function App() {
     try {
       await searchAcrossConfiguredScrapers(
         q,
-        filters,
+        { ...filters, pincode: isValidPin(searchPin) ? searchPin : "" },
         // Individual scraper status updates (connecting, scraping, completed, offline)
         (scraperId, statusData) => {
           setScraperStatuses((prev) => ({
@@ -472,6 +494,12 @@ function matchesPlatform(product, selectedPlatform) {
   }, [filteredSearchResults]);
 
   // 31 Dec 2026: every exact listing of the search is out of stock -> say so where the lowest price would be
+  // 31 Dec 2026: the PIN the shown results were checked for (each store's own delivery check, pin_check.py)
+  const searchPinUsed = useMemo(() => {
+    const hit = (filteredSearchResults || []).find((p) => p.pinCheck && p.pinCheck.pin);
+    return hit ? hit.pinCheck.pin : "";
+  }, [filteredSearchResults]);
+
   const allExactOutOfStock = useMemo(() => {
     const exact = (filteredSearchResults || []).filter((p) => p.matchType !== "related");
     return exact.length > 0 && exact.every((p) => p.inStock === false);
@@ -603,6 +631,8 @@ function matchesPlatform(product, selectedPlatform) {
               if (!val.trim()) setExecutedQuery("");
             }}
             onSearchSubmit={handleSearchSubmit}
+            pincode={searchPin}
+            onPincodeChange={setSearchPin}
             scraperStatuses={scraperStatuses}
             isScrapingLive={isScrapingLive}
             selectedPlatform={selectedPlatform}
@@ -830,7 +860,9 @@ function matchesPlatform(product, selectedPlatform) {
             {!bestDealProduct && allExactOutOfStock && (
               <div className="best-price-banner oos-banner" role="status">
                 <span className="best-price-icon">⛔</span>
-                <span>Out of stock on every store that lists it right now: nothing can be ordered. Try another model or search again later.</span>
+                <span>{searchPinUsed
+                  ? `Not available for ${searchPinUsed} on any store that lists it right now (out of stock, or the store does not deliver there): nothing can be ordered. Try another model, another PIN, or search again later.`
+                  : "Out of stock on every store that lists it right now: nothing can be ordered. Try another model or search again later."}</span>
               </div>
             )}
             {bestDealProduct && (
@@ -915,6 +947,7 @@ function matchesPlatform(product, selectedPlatform) {
                     discount={product.discount}
                     rating={product.rating}
                     delivery={product.delivery}
+                    pinCheck={product.pinCheck}
                     seller={product.seller}
                     badge={product.badge}
                     badgeType={product.badgeType}
@@ -995,7 +1028,9 @@ function matchesPlatform(product, selectedPlatform) {
             {!bestDealProduct && allExactOutOfStock && executedQuery && (
               <div className="best-price-banner oos-banner" role="status">
                 <span className="best-price-icon">⛔</span>
-                <span>Out of stock on every store that lists it right now: nothing can be ordered. Try another model or search again later.</span>
+                <span>{searchPinUsed
+                  ? `Not available for ${searchPinUsed} on any store that lists it right now (out of stock, or the store does not deliver there): nothing can be ordered. Try another model, another PIN, or search again later.`
+                  : "Out of stock on every store that lists it right now: nothing can be ordered. Try another model or search again later."}</span>
               </div>
             )}
             {bestDealProduct && executedQuery && (
@@ -1052,6 +1087,7 @@ function matchesPlatform(product, selectedPlatform) {
                     discount={product.discount}
                     rating={product.rating}
                     delivery={product.delivery}
+                    pinCheck={product.pinCheck}
                     seller={product.seller}
                     badge={product.badge}
                     badgeType={product.badgeType}
@@ -1155,6 +1191,7 @@ function matchesPlatform(product, selectedPlatform) {
                   discount={product.discount}
                   rating={product.rating}
                   delivery={product.delivery}
+                  pinCheck={product.pinCheck}
                   seller={product.seller}
                   badge={product.badge}
                   badgeType={product.badgeType}
@@ -1240,6 +1277,7 @@ function matchesPlatform(product, selectedPlatform) {
                   discount={product.discount}
                   rating={product.rating}
                   delivery={product.delivery}
+                  pinCheck={product.pinCheck}
                   seller={product.seller}
                   badge={product.badge}
                   badgeType={product.badgeType}

@@ -1608,3 +1608,8 @@ background-color : transparent;
 
 /* 31 Dec 2026: an out-of-stock listing's delivery line is red, never the green 'in stock' colour */
 .product-delivery.product-delivery-oos { color: #b91c1c; font-weight: 600; }
+
+/* 31 Dec 2026: the store's own delivery answer for the search PIN on each card */
+.product-delivery.product-pin-ok { color: #15803d; font-weight: 600; }
+.product-delivery.product-pin-bad { color: #b91c1c; font-weight: 600; }
+.product-delivery.product-pin-unknown { color: #64748b; }

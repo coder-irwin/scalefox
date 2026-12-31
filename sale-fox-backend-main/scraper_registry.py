@@ -152,6 +152,16 @@ def run_scraper(
 
     def _scrape():
         if slug == "amazon":
+            # 31 Dec 2026: the search is for the search PIN (Amazon's own "Deliver to" box calls); not taken -> the
+            # delivery check of these results says "not checked" instead of guessing
+            try:
+                mod = sys.modules.get(scraper_class.__module__)
+                if pincode and mod is not None and hasattr(mod, "amazon_set_location"):
+                    took = mod.amazon_set_location(str(pincode))
+                    _callback(progress_callback, 30, f"Amazon delivery location set to {pincode}" if took
+                              else f"Amazon did not take delivery location {pincode}; delivery will show as not checked")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Amazon delivery location %s: %s", pincode, exc)
             scraper = scraper_class(driver=None, config={"domain": "https://www.amazon.in"})
             try:
                 return scraper.scrape_search_results(
@@ -347,6 +357,14 @@ def run_scraper(
     ]
     import product_identity
     normalized = [product_identity.tag(product, slug) for product in normalized]
+    # 31 Dec 2026 (owner): delivery to the search PIN, asked from each store's own check (pin_check.py)
+    if normalized and pincode:
+        import pin_check
+        _callback(progress_callback, 90, f"Checking delivery to {pincode} on {store_name}")
+        try:
+            pin_check.annotate(slug, normalized, pincode, log=lambda m: logger.info("%s: %s", store_name, m))
+        except Exception as exc:  # noqa: BLE001 - a failed check never hides results; they stay "not checked"
+            logger.warning("%s: delivery check for %s failed: %s", store_name, pincode, exc)
     _callback(
         progress_callback, 95,
         f"Saving {len(normalized)} {store_name} products"

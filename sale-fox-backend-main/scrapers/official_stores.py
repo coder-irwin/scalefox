@@ -133,6 +133,7 @@ def scrape_vivo(query: str) -> List[Dict[str, Any]]:
         sale = re.search(r"\bsalePrice:([\d.]+)", block)
         spu = re.search(r"\bspuId:(\d+)", block)
         stock = re.search(r"\bstock:(\d+)", block)
+        sku = re.search(r"\bskuId:(\d+)", block)  # 31 Dec 2026: vivo's own PIN check asks per skuId (pin_check.py)
         if not (name and pro and spu):
             continue  # entry without a literal price (cannot be verified) is skipped, never guessed
         title = name.group(1).replace("\\t", " ").replace("\t", " ")
@@ -143,9 +144,12 @@ def scrape_vivo(query: str) -> List[Dict[str, Any]]:
         if not _loosely_matches(query, title):
             continue
         price, mrp = float(pro.group(1)), float(sale.group(1)) if sale else float(pro.group(1))
-        out.append(_product("vivo", f"vivo {title}" if not title.lower().startswith("vivo") else title, price, mrp,
-                            (int(stock.group(1)) > 0) if stock else None,
-                            f"https://shop.vivo.com/in/product/{spu.group(1)}", VIVO_LIST))
+        item = _product("vivo", f"vivo {title}" if not title.lower().startswith("vivo") else title, price, mrp,
+                        (int(stock.group(1)) > 0) if stock else None,
+                        f"https://shop.vivo.com/in/product/{spu.group(1)}", VIVO_LIST)
+        if sku:
+            item["sku_id"] = sku.group(1)
+        out.append(item)
     return out
 
 
@@ -185,8 +189,11 @@ def scrape_oppo(query: str) -> List[Dict[str, Any]]:
                 continue
             mrp = max(float(sku.get("originalPrice") or 0), float(sku.get("salePrice") or 0), float(price))
             in_stock = (not sku.get("outStock")) if "outStock" in sku else sku.get("hasStock", p.get("hasStock"))
-            out.append(_product("oppo", title, float(price), mrp, bool(in_stock) if in_stock is not None else None,
-                                url, OPPO_PRICE, sku.get("primeImageUrl") or p.get("primeImageUrl") or ""))
+            item = _product("oppo", title, float(price), mrp, bool(in_stock) if in_stock is not None else None,
+                            url, OPPO_PRICE, sku.get("primeImageUrl") or p.get("primeImageUrl") or "")
+            if sku.get("skuCode"):
+                item["sku_code"] = str(sku["skuCode"])  # 31 Dec 2026: OPPO's own PIN check asks per skuCode
+            out.append(item)
     return out
 
 

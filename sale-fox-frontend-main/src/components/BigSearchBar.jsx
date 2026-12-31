@@ -15,6 +15,8 @@ export default function BigSearchBar({
   selectedPlatform = ALL_STORES_LABEL,
   onSelectPlatform,
   storeCounts = {},
+  pincode = "",
+  onPincodeChange,
 }) {
   const [localInput, setLocalInput] = useState(searchQuery);
 
@@ -127,6 +129,26 @@ export default function BigSearchBar({
               </>
             )}
           </button>
+        </div>
+        {/* 31 Dec 2026 (owner): delivery PIN checked with each store's own delivery check during the search */}
+        <div className="big-search-pin-row">
+          <label htmlFor="search-pin" className="big-search-pin-label">Deliver to PIN</label>
+          <input
+            id="search-pin"
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            className={`big-search-pin-input${pincode && !/^[1-9]\d{5}$/.test(pincode) ? " bad" : ""}`}
+            placeholder="6-digit PIN"
+            value={pincode}
+            onChange={(e) => onPincodeChange && onPincodeChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            data-testid="search-pin"
+          />
+          <span className="big-search-pin-hint">
+            {pincode && /^[1-9]\d{5}$/.test(pincode)
+              ? `Each store's own delivery check for ${pincode} runs with the search.`
+              : "Type a PIN to see, during the search, which stores deliver there."}
+          </span>
         </div>
       </form>
 

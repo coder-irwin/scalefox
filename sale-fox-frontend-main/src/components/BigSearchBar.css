@@ -422,3 +422,10 @@
   }
 }
 
+
+/* 31 Dec 2026: delivery PIN next to the search box */
+.big-search-pin-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; justify-content: center; }
+.big-search-pin-label { font-size: 13px; font-weight: 600; color: #334155; }
+.big-search-pin-input { width: 110px; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; letter-spacing: 1px; }
+.big-search-pin-input.bad { border-color: #dc2626; background: #fef2f2; }
+.big-search-pin-hint { font-size: 12px; color: #64748b; }

@@ -277,6 +277,85 @@ _NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 COOKIE_FILE = Path(tempfile.gettempdir()) / "amazon_cookies.txt"
 
 
+_AMZ_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+_AMZ_LOCATION: Dict[str, Any] = {"pin": "", "at": 0.0}
+
+
+def _amz_curl(args: List[str], timeout: float = 10.0) -> str:
+    cmd = [CURL_BIN, "-s", "--compressed", "-b", str(COOKIE_FILE), "-c", str(COOKIE_FILE),
+           "-H", f"User-Agent: {_AMZ_UA}", "-H", "Accept-Language: en-US,en;q=0.9"] + args
+    try:
+        return subprocess.check_output(cmd, timeout=timeout, **_NO_WINDOW).decode("utf-8", errors="ignore")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def amazon_set_location(pin: str) -> bool:
+    """31 Dec 2026 (search PIN): set this cookie jar's "Deliver to" to `pin` with Amazon's own location box calls, seen
+    live: product page hidden input glowValidationToken -> GET glow/get-rendered-address-selections (that token) ->
+    CSRF_TOKEN in its HTML -> POST glow/address-change {"locationType":"LOCATION_INPUT","zipCode":pin,...}
+    -> {"successful":1}. Pages and searches after it are for that PIN. False when Amazon did not take it."""
+    ensure_amazon_cookies()
+    page = _amz_curl(["https://www.amazon.in/dp/B07PGNMNQX"], timeout=10)
+    m = re.search(r'glowValidationToken"[^>]*value="([^"]+)"', page) or re.search(r'name="glow-validation-token"[^>]*value="([^"]+)"', page)
+    if not m:
+        return False
+    sel = _amz_curl(["-H", "Accept: text/html,*/*", "-H", "X-Requested-With: XMLHttpRequest",
+                     "-H", f"anti-csrftoken-a2z: {m.group(1)}",
+                     "https://www.amazon.in/portal-migration/hz/glow/get-rendered-address-selections?deviceType=desktop"
+                     "&pageType=Detail&storeContext=generic&actionSource=desktop-modal"], timeout=10)
+    t = re.search(r"CSRF_TOKEN\W{1,12}([A-Za-z0-9+/=]{40,})", sel)
+    if not t:
+        return False
+    body = json.dumps({"locationType": "LOCATION_INPUT", "zipCode": pin, "deviceType": "web", "storeContext": "generic",
+                       "pageType": "Detail", "actionSource": "glow"})
+    ans = _amz_curl(["-H", "Accept: text/html,*/*", "-H", "Content-Type: application/json",
+                     "-H", "X-Requested-With: XMLHttpRequest", "-H", f"anti-csrftoken-a2z: {t.group(1)}",
+                     "--data", body, "https://www.amazon.in/portal-migration/hz/glow/address-change?actionSource=glow"],
+                    timeout=10)
+    try:
+        ok = json.loads(ans).get("successful") == 1 and str(json.loads(ans).get("address", {}).get("zipCode")) == pin
+    except ValueError:
+        ok = False
+    _AMZ_LOCATION.update(pin=pin if ok else "", at=time.time())
+    return ok
+
+
+def amazon_location_is(pin: str) -> bool:
+    return bool(pin) and _AMZ_LOCATION.get("pin") == pin and time.time() - float(_AMZ_LOCATION.get("at") or 0) < 1500
+
+
+def amazon_page_delivery(asin: str, pin: str, timeout: float = 10.0):
+    """(status, words) for one product page in the PIN-set session, or None when it cannot be read. Seen live:
+    deliverable -> #availability 'In stock' + #mir-layout-DELIVERY_BLOCK 'FREE delivery Sunday, 3 January';
+    not for that PIN -> #outOfStock 'Currently unavailable.' and no add-to-cart. The page must say "Deliver to ... <pin>"
+    (else the location did not hold and nothing is claimed)."""
+    html = _amz_curl([f"https://www.amazon.in/dp/{asin}"], timeout=timeout)
+    if not html or re.search(r"bm-verify|api-services-support@amazon|/errors/validateCaptcha", html[:20000]):
+        return None
+    m = re.search(r'id="glow-ingress-line2"[^>]*>(.*?)</span>', html, re.S)
+    if not m or pin not in m.group(1):
+        return None
+    if re.search(r'id="outOfStock"', html) and "Currently unavailable" in html and 'id="add-to-cart-button"' not in html:
+        return ("out_of_stock", "Currently unavailable")
+    if 'id="add-to-cart-button"' in html or 'id="buy-now-button"' in html:
+        d = re.search(r'id="mir-layout-DELIVERY_BLOCK".*?<span[^>]*data-csa-c-delivery-time="([^"]+)"', html, re.S)
+        words = ""
+        if d:
+            words = re.sub(r"\s+", " ", d.group(1)).strip()
+        else:
+            # seen live (iPhone 16, Leh): no delivery-time attribute, the block text is "FREE delivery Deliver to Leh ..."
+            blk = re.search(r'id="mir-layout-DELIVERY_BLOCK"[^>]*>(.{0,2500})', html, re.S)
+            if blk:
+                text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", blk.group(1), flags=re.S)
+                text = re.sub(r"<[^>]*>?", " ", text).replace("&nbsp;", " ").replace("&zwnj;", "")
+                words = re.sub(r"\s+", " ", text).split("Deliver to")[0].strip()[:80]
+                if "{" in words or "=" in words:
+                    words = ""
+        return ("delivers", f"delivery {words}" if words and not words.lower().startswith(("deliver", "free")) else words)
+    return None
+
+
 def ensure_amazon_cookies() -> None:
     """Ensure cookie jar exists and has fresh Amazon session cookies to avoid Akamai interstitial."""
     need_refresh = False
