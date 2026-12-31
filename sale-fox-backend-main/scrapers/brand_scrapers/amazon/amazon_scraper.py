@@ -498,52 +498,10 @@ def fetch_seller_for_asin(asin: str) -> str:
         return ""  # seller not shown on the page (was an invented "Amazon Verified Seller")
 
 
-def get_amazon_scraped_bank_offers(price_num: float = 0) -> List[Dict[str, Any]]:
-    """Returns authentic, full 50+ Amazon live bank offers with calculated discounts."""
-    offers_file = Path(__file__).parent / "amazon_50_bank_offers.json"
-    if offers_file.exists():
-        try:
-            with open(offers_file, "r", encoding="utf-8") as f:
-                raw_offers = json.load(f)
-                result = []
-                result.append({
-                    "id": "amz_icici_prime",
-                    "offerNumber": 0,
-                    "bank": "ICICI",
-                    "bankIcon": "💳",
-                    "title": "Amazon Pay ICICI Credit Card",
-                    "tag": "PRIME EXCLUSIVE",
-                    "tagColor": "#FF9900",
-                    "discount": "5% Unlimited Cashback",
-                    "minOrder": 1000,
-                    "emiType": "Non-EMI",
-                    "description": "5% Unlimited Cashback for Amazon Prime members (3% for non-prime). No upper limit.",
-                    "isEligible": price_num >= 1000 if price_num > 0 else True
-                })
-                for o in raw_offers:
-                    min_order = o.get("minOrder", 5000)
-                    is_elig = price_num >= min_order if price_num > 0 else True
-                    calc_disc = 0
-                    if is_elig and price_num > 0:
-                        if o.get("discountType") == "percentage":
-                            raw_d = (price_num * o.get("discountPercent", 0)) / 100.0
-                            calc_disc = min(raw_d, o.get("maxDiscount", 1000)) if o.get("maxDiscount") else raw_d
-                        else:
-                            calc_disc = o.get("discountAmount", 0)
-                    result.append({
-                        **o,
-                        "isEligible": is_elig,
-                        "calculatedDiscount": round(calc_disc),
-                        "discount": f"₹{int(calc_disc)} OFF" if (calc_disc > 0) else o.get("title", "Bank Discount")
-                    })
-                return result
-        except Exception as e:
-            logger.warning(f"Failed to load amazon_50_bank_offers.json: {e}")
-    return [
-        {"bank": "SBI", "title": "SBI ₹1000 Off", "discount": "10% Instant Discount up to ₹1,000", "minOrder": 5000},
-        {"bank": "ICICI", "title": "Amazon Pay ICICI", "discount": "5% Unlimited Cashback", "minOrder": 1000},
-        {"bank": "HDFC", "title": "HDFC ₹1,250 Off", "discount": "Flat ₹1,250 Instant Discount", "minOrder": 15000}
-    ]
+# 31 Dec 2026 (owner: PRD bank offers): get_amazon_scraped_bank_offers() returned a FIXED list of 50 Amazon offers saved
+# in amazon_50_bank_offers.json (plus three hard-coded fallbacks) for every result of the browser search path. It was not
+# live and could be out of date, so it is gone: Amazon's real offers are read live from the product page and its
+# "See all offers" sheet (product_details.py / price_breakdown.py).
 
 
 MIN_PHONE_PRICE_BY_BRAND = {
@@ -1862,7 +1820,7 @@ class AmazonScraper:
                         "features": ", ".join(specs),
                         "search_query": query,
                         "url": full_url,
-                        "bank_offers": get_amazon_scraped_bank_offers(price_num),
+                        "bank_offers": [],  # read live per product (price_breakdown), never a saved list
                         "best_bank_offer": "Up to ₹2,500 Instant Discount across 50 Bank Offers",
                         "scraped_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     }

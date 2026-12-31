@@ -93,8 +93,14 @@ def parse_offer(offer: Dict[str, Any], price: Optional[float]) -> Dict[str, Any]
             or re.search(r"₹\s*(\d[\d,]*(?:\.\d+)?)", text)
         if m:
             saving = float(m.group(1).replace(",", ""))
-    minimum = re.search(r"(?:orders?|shop|purchase|spend)[^₹]{0,25}(?:above|over|of|for|min(?:imum)?)\s*(?:rs\.?|₹)\s*(\d[\d,]*)", low)
+    # 31 Dec 2026: Croma words it "for cart value above Rs.10,000" (seen live)
+    minimum = re.search(r"(?:orders?|shop|purchase|spend|cart value)[^₹]{0,25}(?:above|over|of|for|min(?:imum)?)\s*(?:rs\.?|₹)\s*(\d[\d,]*)", low)
     min_order = float(minimum.group(1).replace(",", "")) if minimum else None
+    # 31 Dec 2026: "10% Instant Discount on SBI Bank Credit Card Txns" with no cap on the page (Reliance) was counted as
+    # 10% of the whole price; the real cap is in the store's T&C, so no saving is claimed (the offer is still listed)
+    uncapped = "cap in store T&C" in text and not re.search(r"up\s*to\s*(?:₹|rs\.?)\s*\d", low)
+    if uncapped or offer.get("no_saving"):
+        saving = None  # listed, never counted: the store's own terms decide the amount (first purchase, card limits)
     applicable = kind != "emi" and saving is not None and price is not None and (min_order is None or price >= min_order)
     note = []
     if kind == "cashback":
@@ -105,6 +111,10 @@ def parse_offer(offer: Dict[str, Any], price: Optional[float]) -> Dict[str, Any]
         note.append("up to")
     if min_order and price is not None and price < min_order:
         note.append(f"needs order ≥ ₹{min_order:,.0f}")
+    if uncapped:
+        note.append("the store shows no limit here: the saving depends on its T&C, so it is not counted")
+    if offer.get("no_saving"):
+        note.append(str(offer.get("why") or "not counted: depends on the store's terms"))
     card = re.sub(r"\s*•\s*cashback\b", "", str(offer.get("card") or ""), flags=re.I).strip()
     who = " ".join(x for x in (offer.get("bank"), card) if x).strip()
     eligibility = []
@@ -294,37 +304,30 @@ def _amazon_sheet(url: str) -> Optional[List[Dict[str, Any]]]:
 def _reliance_page(url: str) -> Dict[str, Any]:
     import sys
     sys.path.insert(0, str(BACKEND_ROOT / "automation"))
-    import chrome_session
-    import app_paths
-    profile = app_paths.store_profile("reliance-digital", 1)
-    if chrome_session.own_devtools_port(profile) is None:  # 28 Dec 2026: this data root's own Chrome only
-        raise RuntimeError("The Reliance browser profile is not open (it is started by a Reliance search or checkout).")
-    with _store_lock("reliance-digital"):
-        driver = chrome_session.attach_to_profile(profile)
-        driver.set_page_load_timeout(30)
-        driver.switch_to.new_window("tab")
+    import store_reader
+    # 31 Dec 2026: the Reliance profile is opened in the background when no window is open (store_reader); before,
+    # the offer check gave up with "The Reliance browser profile is not open"
+    with _store_lock("reliance-digital"), store_reader.profile_tab("reliance-digital", "Reliance offer check",
+                                                                   log=logger.info) as driver:
         try:
-            try:
-                driver.get(url)
-            except Exception:
-                pass
-            text = ""
-            for _ in range(24):
-                time.sleep(0.5)
-                text = driver.execute_script("return document.body.innerText") or ""
-                if "Bank Offers" in text or "Out of Stock" in text or "Add to Cart" in text:
-                    break
-            opened = driver.execute_script("""const all=[...document.querySelectorAll('*')].filter(e=>e.childElementCount===0&&e.offsetParent);
-              const b=all.findIndex(e=>e.textContent.trim()==='Bank Offers'); if (b<0) return false;
-              const v=all.slice(b).find(e=>e.textContent.trim()==='View All'); if(v){v.click(); return true} return false""")
-            sheet = ""
-            if opened:
-                time.sleep(2.5)
-                sheet = driver.execute_script("return document.body.innerText") or ""
-            price = driver.execute_script(r"""try{const s=JSON.stringify(window.__INITIAL_STATE__.productDetailsPage.product_meta);
-              const m=s.match(/"effective":\{"min":(\d+(?:\.\d+)?)/); return m?Number(m[1]):null}catch(e){return null}""")
-        finally:
-            close_profile_tab(driver)
+            driver.get(url)
+        except Exception:
+            pass
+        text = ""
+        for _ in range(24):
+            time.sleep(0.5)
+            text = driver.execute_script("return document.body.innerText") or ""
+            if "Bank Offers" in text or "Out of Stock" in text or "Add to Cart" in text:
+                break
+        opened = driver.execute_script("""const all=[...document.querySelectorAll('*')].filter(e=>e.childElementCount===0&&e.offsetParent);
+          const b=all.findIndex(e=>e.textContent.trim()==='Bank Offers'); if (b<0) return false;
+          const v=all.slice(b).find(e=>e.textContent.trim()==='View All'); if(v){v.click(); return true} return false""")
+        sheet = ""
+        if opened:
+            time.sleep(2.5)
+            sheet = driver.execute_script("return document.body.innerText") or ""
+        price = driver.execute_script(r"""try{const s=JSON.stringify(window.__INITIAL_STATE__.productDetailsPage.product_meta);
+          const m=s.match(/"effective":\{"min":(\d+(?:\.\d+)?)/); return m?Number(m[1]):null}catch(e){return null}""")
     return {"text": text, "sheet": sheet, "price": price}
 
 
@@ -365,38 +368,91 @@ def _reliance_offers(text: str) -> List[Dict[str, Any]]:
 def _profile_page_text(store_dir: str, url: str, ready=("Offer", "offer")) -> str:
     import sys
     sys.path.insert(0, str(BACKEND_ROOT / "automation"))
-    import chrome_session
-    import app_paths
-    profile = app_paths.store_profile(store_dir, 1)
-    if chrome_session.own_devtools_port(profile) is None:  # 28 Dec 2026: this data root's own Chrome only
-        raise RuntimeError(f"The {store_dir} browser profile is not open (it opens with a checkout run).")
-    with _store_lock(store_dir):
-        driver = chrome_session.attach_to_profile(profile)
-        driver.set_page_load_timeout(30)
-        driver.switch_to.new_window("tab")
+    import store_reader
+    # 31 Dec 2026: opened in the background when no window is open (store_reader), instead of giving up
+    with _store_lock(store_dir), store_reader.profile_tab(store_dir, f"{store_dir} offer check", log=logger.info) as driver:
         try:
-            try:
-                driver.get(url)
-            except Exception:
-                pass
-            text = ""
-            for _ in range(24):
-                time.sleep(0.5)
-                text = driver.execute_script("return document.body.innerText") or ""
-                if any(w in text for w in ready) and len(text) > 2000:
-                    # offers lower on the page load lazily: scroll, then wait until the text stops changing
-                    last = ""
-                    for _step in range(8):
-                        driver.execute_script("window.scrollBy(0, 900)")
-                        time.sleep(0.8)
-                        text = driver.execute_script("return document.body.innerText") or text
-                        if text == last:
-                            break
-                        last = text
-                    break
-            return text
-        finally:
-            close_profile_tab(driver)
+            driver.get(url)
+        except Exception:
+            pass
+        text = ""
+        for _ in range(24):
+            time.sleep(0.5)
+            text = driver.execute_script("return document.body.innerText") or ""
+            if any(w in text for w in ready) and len(text) > 2000:
+                # offers lower on the page load lazily: scroll, then wait until the text stops changing
+                last = ""
+                for _step in range(8):
+                    driver.execute_script("window.scrollBy(0, 900)")
+                    time.sleep(0.8)
+                    text = driver.execute_script("return document.body.innerText") or text
+                    if text == last:
+                        break
+                    last = text
+                break
+        return text
+
+
+def _jiomart_api_offers(url: str, listed: Optional[float] = None,
+                        pincode: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[float]]:
+    """31 Dec 2026: JioMart's bank offers from its own product-page call, no browser needed (seen live: the page's
+    'IDBI Credit Card Offer: Flat 15% upto Rs 150 ...' and 'Reliance SBI Card offer: 5% Cashback ...' come from
+    GET /ext/emi/get-plans?sku=<seller sku>&price=..&cat_id=..&brand_id=..&vertical=.. -> jioonepay_offers; without
+    cat_id + brand_id it answers an empty list). IDs from JioMart's product API (brand.uid, categories[0].uid,
+    'vertical-code') and sizes API (seller_identifiers). Returns (offers, JioMart's price)."""
+    import sys
+    path = str(BACKEND_ROOT / "scrapers" / "brand_scrapers" / "jiomart")
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    import jiomart_scraper as J
+    m = re.search(r"/product/([^/?#]+)", url or "")
+    if not m:
+        raise ValueError("not a JioMart product link")
+    slug = m.group(1).rstrip("/")
+    cls = [v for v in vars(J).values() if isinstance(v, type) and hasattr(v, "verify_live_stock")][0]
+    # seen live: the sizes answer depends on the location (a phone read "sellable: false" at the scraper's default PIN and
+    # had its seller at 110058), so the user's own search PIN is used (first saved address, as for the search)
+    try:
+        import delivery_addresses
+        pin = delivery_addresses.search_pincode(pincode)
+    except Exception:  # noqa: BLE001
+        pin = pincode
+    session = (cls(pincode=pin) if pin else cls()).session
+    api = f"{J.BASE_URL}/api/service/application/catalog"
+    product = session.get(f"{api}/v1.0/products/{slug}/", timeout=15).json()
+    sizes = session.get(f"{api}/v2.0/products/{slug}/sizes", timeout=15).json()
+    size = next((x for x in sizes.get("sizes") or [] if x.get("is_available")), None) or (sizes.get("sizes") or [{}])[0]
+    sku = (size.get("seller_identifiers") or [""])[0]
+    price = listed
+    try:
+        ans = session.post(f"{api}/v1.0/products/sizes/price", json={"items": [{"slug": slug, "size": size.get("value") or "OS"}]},
+                           timeout=15).json()
+        price = float(((ans.get("items") or [{}])[0].get("price") or {}).get("effective") or 0) or listed
+    except (ValueError, TypeError, AttributeError):
+        pass
+    vertical = re.search(r'"vertical-code"\s*:\s*"([^"]+)"', json.dumps(product))
+    params = {"sku": sku, "price": int(price or 0), "cat_id": ((product.get("categories") or [{}])[0]).get("uid"),
+              "brand_id": (product.get("brand") or {}).get("uid"), "vertical": vertical.group(1) if vertical else "ELECTRONICS",
+              "ph": 0, "is_3p": 0}
+    if not (sku and params["cat_id"] and params["brand_id"] and price):
+        return [], price
+    r = session.get(f"{J.BASE_URL}/ext/emi/get-plans", params=params, timeout=15)
+    found, seen = [], set()
+    for o in (r.json().get("jioonepay_offers") or []) if r.status_code == 200 else []:
+        desc = re.sub(r"\s+", " ", str(o.get("offerDesc") or "")).strip()
+        card = {"CC": "Credit Card", "DC": "Debit Card"}.get(str(o.get("paymentMethod") or "").upper(), str(o.get("paymentMethod") or ""))
+        key = (o.get("bankCode"), card, desc)
+        if not desc or key in seen:
+            continue
+        seen.add(key)
+        pct, cap, minimum = o.get("offerPercentage"), o.get("offerCapping"), o.get("minCartAmount")
+        discount = (f"{pct:g}%" if isinstance(pct, (int, float)) and pct else "") + (f" up to ₹{cap:,.0f}" if cap else "")
+        text = desc + (f" (on orders of ₹{minimum:,.0f} or more)" if isinstance(minimum, (int, float)) and minimum > 1
+                       and "minimum" not in desc.lower() else "")
+        found.append({"type": "Bank offer", "bank": str(o.get("bankCode") or ""), "card": card,
+                      "discount": discount.strip(), "text": text + (" · Cashback" if str(o.get("discountType")).lower() == "cashback"
+                                                                     and "cashback" not in desc.lower() else "")})
+    return found, price
 
 
 def _jiomart_offers(text: str) -> List[Dict[str, Any]]:
@@ -458,6 +514,86 @@ def _jiomart_plain_offers(lines: List[str]) -> List[Dict[str, Any]]:
         bank = re.search(r"\b(HDFC|SBI|ICICI|AXIS|IDBI|KOTAK|BOB|RBL|HSBC|IDFC|INDUSIND|YES|AU|ONE ?CARD|Reliance SBI(?: PRIME)? Card|multi-bank)\b", line, re.I)
         card = "Debit Card" if "debit" in line.lower() else "Credit Card" if re.search(r"credit|\bcc\b|card", line, re.I) else None
         offers.append({"type": "Bank offer", "bank": bank.group(1) if bank else None, "card": card, "discount": "", "text": text})
+    return offers
+
+
+# 31 Dec 2026 (live, Croma Redmi A7): the page lists "Super Savings (8 OFFERS)" but its text shows only the bank names
+# (the sentences sit in a collapsed list), so the text reader found 2 of 8. The page itself asks
+# api.tatadigital.com/getApplicablePromotion/getApplicationPromotionsForItemOffer (with its own client id; a plain
+# request is refused "Missing or Invalid Client Id") and gets offerDetailsList[].offerTitle, e.g. "Instant discount of
+# 5% up to Rs.750 on YES Bank Credit Card transaction for cart value above Rs.10,000. ...". The tab keeps a copy of that
+# answer (it never sends anything itself) and the offers are read from the full sentences.
+_CROMA_PROMO_HOOK = r"""(() => { if (window.__sfxHook) return; window.__sfxHook = true; window.__sfxPromos = null;
+  const keep = (u, t) => { try { if (/getApplicablePromotion/i.test(u)) window.__sfxPromos = t; } catch (e) {} };
+  const of = window.fetch;
+  window.fetch = async function (i, init) { const r = await of.apply(this, arguments);
+    try { const u = typeof i === 'string' ? i : (i && i.url) || ''; if (/getApplicablePromotion/i.test(u)) r.clone().text().then(t => keep(u, t)); } catch (e) {}
+    return r; };
+  const oo = XMLHttpRequest.prototype.open, os = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.__u = String(u); return oo.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function (b) { this.addEventListener('load', () => keep(this.__u, String(this.responseText || ''))); return os.apply(this, arguments); };
+})();"""
+
+
+def _croma_page(url: str) -> Dict[str, Any]:
+    """Croma product page in the Croma profile's own Chrome: the promotions answer the page received (titles) and the
+    page text (fallback)."""
+    import store_reader
+    with _store_lock("croma"), store_reader.profile_tab("croma", "Croma offer check", log=logger.info) as driver:
+        try:
+            driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": _CROMA_PROMO_HOOK})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            driver.get(url)
+        except Exception:
+            pass
+        raw = None
+        for _ in range(40):
+            time.sleep(0.5)
+            raw = driver.execute_script("return window.__sfxPromos || null")
+            if raw:
+                break
+        text = driver.execute_script("return document.body ? document.body.innerText : ''") or ""
+    titles = []
+    try:
+        data = json.loads(raw) if raw else {}
+        for o in ((data.get("getApplicablePromotionsForItemResponse") or {}).get("offerDetailsList") or []):
+            t = re.sub(r"\s+", " ", str(o.get("offerTitle") or "")).strip()
+            if t:
+                titles.append(t)
+    except (ValueError, AttributeError):
+        pass
+    return {"titles": titles, "text": text}
+
+
+def _croma_offers_from_titles(titles: List[str]) -> List[Dict[str, Any]]:
+    offers, seen = [], set()
+    for t in titles:
+        if t.lower() in seen:
+            continue
+        seen.add(t.lower())
+        emi = bool(re.search(r"\bemi\b", t, re.I))
+        who_m = re.search(r"\bon (.+?(?:Credit|Debit) Card)", t, re.I)
+        pct = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:up\s*to|upto)\s*Rs\.?\s*([\d,]+)", t, re.I)
+        flat = re.search(r"(?:Instant discount|discount) (?:of )?Rs\.?\s*([\d,]+)", t, re.I)
+        if re.match(r"Get up to \d+% NeuCoins", t, re.I):
+            offers.append({"type": "Cashback", "bank": "Tata Neu HDFC / SBI Credit Card", "card": None, "discount": "",
+                           "text": t[:240] + " (NeuCoins: cashback as points)"})
+        elif who_m and (pct or flat):
+            who = who_m.group(1).strip()
+            bank = re.sub(r"\s*(credit|debit)\s*card$", "", who, flags=re.I).strip()
+            card = "Credit Card" if re.search(r"credit", who, re.I) else "Debit Card"
+            if emi:
+                card += " (EMI)"
+            discount = f"{pct.group(1)}% up to ₹{int(pct.group(2).replace(',', '')):,}" if pct else \
+                f"₹{int(flat.group(1).replace(',', '')):,}"
+            offers.append({"type": "Bank offer", "bank": bank, "card": card, "discount": discount, "text": t[:240]})
+        elif re.match(r"Buy & Get", t, re.I):
+            # Croma's own cart discount for everyone ("Discount auto applied in cart"): no bank needed
+            amt = re.search(r"Rs\.?\s*([\d,]+)\s*off", t, re.I) or re.search(r"(\d+(?:\.\d+)?)\s*%\s*off", t, re.I)
+            disc = (f"₹{int(amt.group(1).replace(',', '')):,}" if "Rs" in amt.group(0) else f"{amt.group(1)}%") if amt else ""
+            offers.append({"type": "Store offer", "bank": None, "card": None, "discount": disc, "text": t[:240]})
     return offers
 
 
@@ -640,22 +776,34 @@ def start_gst_check(url: str, account: Optional[int] = None, gstin: Optional[str
 # ---------------------------------------------------------------------------
 
 def breakdown(store: str, url: str, listed: Optional[float] = None, full_amazon_offers: bool = True,
-              refresh: bool = False) -> Dict[str, Any]:
+              refresh: bool = False, listing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Cached for 15 min per listing (the store page is read again on refresh=True)."""
     import time as _t
     key = (store, url, round(float(listed or 0)), full_amazon_offers)
     hit = _breakdown_cache.get(key)
     if hit and not refresh and _t.time() - hit[0] < BREAKDOWN_CACHE_SECONDS:
         return {**hit[1], "from_cache": True}
-    result = _breakdown_live(store, url, listed, full_amazon_offers)
+    result = _breakdown_live(store, url, listed, full_amazon_offers, listing)
     if not result.get("error"):
         _breakdown_cache[key] = (_t.time(), result)
     return result
 
 
-def _breakdown_live(store: str, url: str, listed: Optional[float] = None, full_amazon_offers: bool = True) -> Dict[str, Any]:
+def _breakdown_live(store: str, url: str, listed: Optional[float] = None, full_amazon_offers: bool = True,
+                    listing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     import product_details
-    if store == "reliance":
+    if store in ("samsung", "vivo", "oppo", "xiaomi", "apple"):
+        # 31 Dec 2026: the brand stores' own offers (brand_offers.py); before, "Listed price only"
+        import brand_offers
+        try:
+            found, note, source = brand_offers.read(store, url, listing)
+            details = {"fields": {"price": listed, "bank_offers": found, "other_offers": None},
+                       "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "source": source, "error": None,
+                       "note": note or None}
+        except Exception as exc:  # noqa: BLE001
+            details = {"fields": {"price": listed}, "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                       "source": None, "error": f"Could not read {store}'s offers: {exc}"[:200], "note": None}
+    elif store == "reliance":
         try:
             page = _reliance_page(url)
             offers_r = _reliance_offers(page["sheet"] or page["text"])
@@ -666,10 +814,20 @@ def _breakdown_live(store: str, url: str, listed: Optional[float] = None, full_a
         except Exception as exc:  # noqa: BLE001
             details = {"fields": {}, "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "source": None,
                        "error": f"Could not read the Reliance page: {exc}"[:200], "note": None}
-    elif store in ("jiomart", "croma"):
+    elif store == "jiomart":
         try:
-            text = _profile_page_text(store, url)
-            found = _jiomart_offers(text) if store == "jiomart" else _croma_offers(text)
+            found, price_j = _jiomart_api_offers(url, listed)
+            details = {"fields": {"price": price_j or listed, "bank_offers": found, "other_offers": None},
+                       "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                       "source": "JioMart's own product-page offers (no browser needed)", "error": None,
+                       "note": None if found else "No bank offers shown on this product page."}
+        except Exception as exc:  # noqa: BLE001
+            details = {"fields": {"price": listed}, "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                       "source": None, "error": f"Could not read JioMart's offers: {exc}"[:200], "note": None}
+    elif store == "croma":
+        try:
+            page = _croma_page(url)
+            found = _croma_offers_from_titles(page["titles"]) if page["titles"] else _croma_offers(page["text"])
             details = {"fields": {"price": listed, "bank_offers": found, "other_offers": None},
                        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                        "source": f"live product page ({store} browser profile)", "error": None,

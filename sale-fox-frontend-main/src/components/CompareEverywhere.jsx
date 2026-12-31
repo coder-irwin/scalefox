@@ -6,7 +6,9 @@ import "./CompareEverywhere.css";
 // One click on any product: the same model on all 10 stores, every storage and colour (backend
 // compare_everywhere.py), then every bank / card / cashback / EMI offer and GST for each store's listing.
 const ORDERING = new Set(["flipkart", "amazon", "croma", "jiomart", "reliance", "samsung", "apple", "vivo", "xiaomi"]); // the 5 stores with checkout
-const OFFER_STORES = new Set(["flipkart", "amazon", "croma", "jiomart", "reliance"]);
+// 31 Dec 2026: bank offers are read on all 10 stores (brand stores: brand_offers.py; Xiaomi / Apple answer that their
+// pages show none)
+const OFFER_STORES = new Set(["flipkart", "amazon", "croma", "jiomart", "reliance", "samsung", "vivo", "oppo", "xiaomi", "apple"]);
 const STATUS = {
   SUCCESS: "sells this model",
   NO_MATCH: "does not list this exact model",

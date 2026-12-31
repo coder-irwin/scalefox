@@ -1918,12 +1918,19 @@ def offers_compare_route():
         return jsonify({"error": "Send items: [{store, url, price}]."}), 400
 
     def one(item):
-        if str(item["store"]).lower() not in ("flipkart", "amazon", "jiomart", "croma", "reliance"):
+        store_key = str(item["store"]).lower()
+        if store_key not in ("flipkart", "amazon", "jiomart", "croma", "reliance", "samsung", "vivo", "oppo", "xiaomi", "apple"):
             return {"store": item["store"], "url": item["url"], "listed": item.get("price"), "offers": [], "best": None,
-                    "gst": {}, "title": item.get("title"), "note": "Listed price only (offers are read on the 5 ordering stores)."}
+                    "gst": {}, "title": item.get("title"), "note": "Listed price only (offers are not read for this store)."}
+        # 31 Dec 2026: the listing as the search saved it (brand stores need its product code: Samsung sku, OPPO
+        # sku_code, vivo sku_id)
         try:
-            result = price_breakdown.breakdown(str(item["store"]).lower(), item["url"], float(item.get("price") or 0) or None,
-                                               refresh=bool(payload.get("refresh")))
+            listing = next((p for p in _read_products(store_key) if p.get("url") == item["url"]), None)
+        except Exception:  # noqa: BLE001
+            listing = None
+        try:
+            result = price_breakdown.breakdown(store_key, item["url"], float(item.get("price") or 0) or None,
+                                               refresh=bool(payload.get("refresh")), listing=listing)
         except Exception as exc:  # noqa: BLE001 - one store failing must not hide the others
             result = {"store": item["store"], "url": item["url"], "error": str(exc)[:200], "offers": [], "best": None,
                       "listed": item.get("price"), "gst": {}}
