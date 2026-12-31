@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.11
 v1.0.10 was tagged but not published: one release check (the Windows update from v1.0.9) looked for the old download
 address, although the update itself worked. This version contains everything listed under v1.0.10 plus:
 - Search: a "Deliver to PIN" box next to the search (filled in with the first saved address, remembered on this
