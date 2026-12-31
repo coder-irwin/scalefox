@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+v1.0.13 was tagged but not published: a Windows release check found that Chrome can replace the sign-in window's
+first tab while it opens the store page, so the app could lose track of the window. Fixed: the sign-in window and
+"Check sign-in" follow the window's live tab. Everything listed under v1.0.12 is included.
+
 ## v1.0.13
 v1.0.12 was tagged but not published: two release checks failed on the tests themselves (a test stand-in for the offer
 comparison did not take its new input; a Windows test read the launcher's log a moment too early). The app is the same
