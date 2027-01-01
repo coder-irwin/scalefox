@@ -320,7 +320,15 @@ class FullCardTests(unittest.TestCase):
         self.assertTrue(shown["cvv_saved"]); self.assertNotIn("cvv", shown)
         a.save_cards([{"label": "Again", "last4": "1111", "name": "TEST USER"}])  # resaved from the list: CVV kept
         raw = a.CARDS_LOCAL.read_text()
-        self.assertNotIn("321", raw)  # 28 Dec 2026: encrypted at rest
+        # 28 Dec 2026: encrypted at rest. The encrypted text itself is random letters and digits and contains "321"
+        # about once in 300 runs (macOS CI, 1 Jan 2027), so the CVV is looked for outside the encrypted values only.
+        doc = json.loads(raw)
+        self.assertTrue(all(str(c.get("secret", "")).startswith(("keyfile:", "dpapi:", "keychain:"))
+                            for c in doc["cards"] if not c.get("test")), raw)
+        for c in doc["cards"]:
+            c.pop("secret", None)
+        self.assertNotIn("321", json.dumps(doc))
+        self.assertNotIn("cvv", json.dumps(doc).lower())
         self.assertNotIn("4111111111111111", raw)
         self.assertEqual([c.get("cvv") for c in card_vault.read_cards(a.CARDS_LOCAL, migrate=False)
                           if not c.get("test")], ["321"])
