@@ -56,7 +56,8 @@ masked, and the local admin key is never written.
 | update log | `ScalefoxData/logs/update.log` | same |
 
 The updater writes to the data folder only in `backups/` and `logs/` (and the launcher's own `run/` folder only
-through `launcher.py --stop` when there is no autostart). The one exception is putting a backup
+through `launcher.py --stop` when there is no autostart, and `run/launcher.hold` on Windows while it has Scalefox
+stopped, so the task's 5-minute retry waits; see installer/README.md). The one exception is putting a backup
 back after a failed update, and then it writes only files that the backup holds.
 
 ## For developers

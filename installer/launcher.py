@@ -1619,9 +1619,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     (rd / "launcher.pid").write_text(str(os.getpid()), encoding="utf-8")
     log.info("launcher starting: install root %s, data root %s, port %s, python %s",
              install_root, data_root, port, sys.version.split()[0])
-    task_note = ensure_task(install_root)
-    if task_note:
-        log.warning(task_note)
+    def _check_task() -> None:  # in the background: a slow schtasks never delays the app
+        note_ = ensure_task(install_root)
+        if note_:
+            log.warning(note_)
+    import threading
+    threading.Thread(target=_check_task, name="task-check", daemon=True).start()
     note = write_location_note(install_root, data_root)
     if note is None:
         log.warning("could not write the location note in %s (the update scripts then search the usual folders)",
