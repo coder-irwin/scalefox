@@ -76,3 +76,50 @@ def without_local_origins(text: str) -> str:
     the text with the tests' own local server addresses (127.0.0.1 / localhost + port) replaced; nothing else changes."""
     import re
     return re.sub(r"(?:https?://)?(?:127\.0\.0\.1|localhost|\[::1\]):\d+", "<local-test-server>", str(text))
+
+
+# 1 Jan 2027 (v1.0.15 release run, Windows backend 4/6): a headless Chrome of test_store_refusal_at_pay did not START
+# on the runner ("session not created from disconnected: unable to connect to renderer"); the same test passed in two
+# trial runs and locally. Tests that start a real Chrome (about 90 files call webdriver.Chrome) get one that retries a
+# failed START up to 3 times. Only start-up errors of Chrome itself are retried, never a test's own failure; the app
+# is not affected (only tests import this module).
+_CHROME_START_FLAKES = ("unable to connect to renderer", "chrome not reachable", "devtoolsactiveport",
+                        "cannot connect to chrome", "chrome failed to start", "session not created from disconnected",
+                        "session not created: chrome instance exited")
+
+
+def _chrome_start_flake(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(s in text for s in _CHROME_START_FLAKES)
+
+
+def _retrying_chrome() -> None:
+    try:
+        from selenium import webdriver
+        from selenium.common.exceptions import WebDriverException
+    except ImportError:
+        return
+    base = webdriver.Chrome
+    if getattr(base, "_sfx_start_retry", False) or not isinstance(base, type):
+        return
+    import time as _time
+
+    class Chrome(base):  # noqa: D401 - same class, start retried
+        _sfx_start_retry = True
+
+        def __init__(self, *args, **kwargs):
+            for attempt in range(3):
+                try:
+                    super().__init__(*args, **kwargs)
+                    return
+                except WebDriverException as exc:  # selenium quits its half-started driver before raising
+                    if attempt == 2 or not _chrome_start_flake(exc):
+                        raise
+                    _time.sleep(2 + 3 * attempt)
+
+    Chrome.__name__ = Chrome.__qualname__ = base.__name__
+    Chrome.__module__ = base.__module__
+    webdriver.Chrome = Chrome
+
+
+_retrying_chrome()
