@@ -16,9 +16,13 @@ What a release does, in order (it stops at the first problem and leaves the repo
   3. tests in a clean Python 3.12 venv built from that lock: secret scan (scripts/scan_secrets.py if present),
      all backend unit tests, installer/tests, updater/tests, frontend lint. Any failure = no release
   4. writes VERSION, rebuilds frontend-dist/ (scripts/build_frontend_dist.py), writes requirements.lock
-     (and, with --name-unreleased, the renamed CHANGELOG.md heading)
+     (and, with --name-unreleased, the renamed CHANGELOG.md heading), then the dashboard E2E (headless Chrome,
+     mocked stores) against that frontend-dist
   5. commits "Release vX.Y.Z" and creates the annotated tag vX.Y.Z
   6. prints the push command. Pushing the tag starts .github/workflows/release.yml on GitHub.
+  Before pushing: run `python scripts/preflight.py` right after committing (in parallel with this script). It runs
+  the whole release workflow - every Windows job - on GitHub for the same code WITHOUT publishing, so a Windows-only
+  failure is fixed before a version number is used. Push only when both are green.
 
 Needs: git, uv (https://docs.astral.sh/uv/), Node.js + npm. Scratch files live in .git/scalefox-tmp/.
 """
@@ -192,6 +196,16 @@ def run_all_tests(python: Path) -> None:
             run([npm, "ci", "--no-audit", "--no-fund"], cwd=FRONTEND)
         if run([npm, "run", "lint"], cwd=FRONTEND, check=False).returncode:
             raise Refuse("frontend lint failed")
+
+
+def run_dashboard_e2e(python: Path) -> None:
+    """1 Jan 2027: v1.0.12 failed on GitHub in the Dashboard E2E, which only ran there. It runs here too now, against
+    the frontend-dist that is about to be committed (headless Chrome, mocked stores)."""
+    say("\n== dashboard E2E (headless Chrome, mocked stores)")
+    env = dict(os.environ, SALEFOX_E2E="1", FRONTEND_DIST_DIR=str(REPO / "frontend-dist"))
+    if run([python, RUN_TESTS, "backend", "--module", "test_frontend_e2e", "--module", "test_admin_e2e"],
+           env=env, check=False).returncode:
+        raise Refuse("dashboard E2E failed - fix it, commit, and run the release again")
 
 
 def placeholder_problems() -> list[str]:
@@ -369,7 +383,8 @@ def cmd_release(bump: str, dry_run: bool, skip_tests: bool, refresh_lock: bool, 
         if skip_tests:
             say("\n! tests skipped (--skip-tests, dry run only)")
         else:
-            run_all_tests(build_test_venv(lock_for_tests))
+            test_python = build_test_venv(lock_for_tests)
+            run_all_tests(test_python)
 
         if dry_run:
             say("\n== frontend-dist: fresh build vs committed")
@@ -396,6 +411,8 @@ def cmd_release(bump: str, dry_run: bool, skip_tests: bool, refresh_lock: bool, 
             shutil.copyfile(lock_for_tests, LOCK)
         say("\n== frontend-dist")
         run([sys.executable, REPO / "scripts" / "build_frontend_dist.py"])
+        if not skip_tests:
+            run_dashboard_e2e(test_python)
         run(["git", "add", "-A", "--", *release_paths])
         run(["git", "commit", "--quiet", "-m", f"Release {tag}"])
         modified = False  # committed: nothing to roll back any more

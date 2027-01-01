@@ -185,9 +185,36 @@ class ReleaseCommitTests(unittest.TestCase):
     def run_release(self, r, **kw):
         mod = r.module()
         with mock.patch.object(mod, "build_test_venv", return_value=Path(sys.executable)), \
-                mock.patch.object(mod, "run_all_tests"), contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch.object(mod, "run_all_tests"), mock.patch.object(mod, "run_dashboard_e2e") as e2e, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             code = mod.cmd_release("patch", dry_run=False, skip_tests=False, refresh_lock=False, **kw)
+        self.e2e = e2e
         return code, out.getvalue()
+
+    def test_dashboard_e2e_runs_and_a_failure_stops_the_release(self):
+        """1 Jan 2027: the Dashboard E2E (v1.0.12's GitHub failure) runs locally before the release commit."""
+        r = ReleaseRepo()
+        self.addCleanup(r.cleanup)
+        code, out = self.run_release(r, name_unreleased=True)
+        self.assertEqual(code, 0, out)
+        self.e2e.assert_called_once_with(Path(sys.executable))
+        r2 = ReleaseRepo()
+        self.addCleanup(r2.cleanup)
+        mod = r2.module()
+        head = _git(r2.root, "rev-parse", "HEAD")
+        with mock.patch.object(mod, "build_test_venv", return_value=Path(sys.executable)), \
+                mock.patch.object(mod, "run_all_tests"), \
+                mock.patch.object(mod, "run_dashboard_e2e", side_effect=mod.Refuse("dashboard E2E failed")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = mod.cmd_release("patch", dry_run=False, skip_tests=False, refresh_lock=False,
+                                       name_unreleased=True)
+            except mod.Refuse:
+                code = 1
+        self.assertNotEqual(code, 0)
+        self.assertEqual(_git(r2.root, "rev-parse", "HEAD"), head)  # no release commit
+        self.assertEqual(_git(r2.root, "tag", "--list"), "")
+        self.assertEqual(_git(r2.root, "status", "--porcelain", "--untracked-files=no"), "")  # files put back
 
     def test_name_unreleased_goes_into_the_release_commit(self):
         r = ReleaseRepo(changelog=CHANGELOG.replace("\n", "\r\n"))  # line endings are kept
@@ -223,6 +250,7 @@ class ReleaseCommitTests(unittest.TestCase):
             return real_run(cmd, *a, **k)
         with mock.patch.object(mod, "build_test_venv", return_value=Path(sys.executable)), \
                 mock.patch.object(mod, "run_all_tests"), mock.patch.object(mod, "run", failing_build), \
+                mock.patch.object(mod, "run_dashboard_e2e"), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(mod.Refuse):
             mod.cmd_release("patch", dry_run=False, skip_tests=False, refresh_lock=False, name_unreleased=True)
         self.assertEqual((r.root / "CHANGELOG.md").read_text(encoding="utf-8"), CHANGELOG)

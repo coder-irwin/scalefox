@@ -333,6 +333,16 @@ def task_problem(info: dict, home: Path, want_running: bool = True) -> str:
     return "; ".join(problems)
 
 
+def task_retry_problem() -> str:
+    """'' when the live task starts the launcher again every 5 minutes while signed in (1 Jan 2027: at one sign-in the
+    client's Smart App Control blocked Python and the task, which tried only once, left Scalefox down)."""
+    proc = run(["schtasks", "/Query", "/TN", TASK, "/XML"], timeout=60)
+    text = proc.stdout or ""
+    if proc.returncode or "<Interval>PT5M</Interval>" not in text or "IgnoreNew" not in text:
+        return f"scheduled task {TASK!r} does not retry every 5 minutes (PT5M + IgnoreNew): {text[-400:]!r}"
+    return ""
+
+
 def link_problem(desktop: Path, port: int) -> str:
     link = desktop / "Scalefox.url"
     if not link.is_file():
@@ -806,9 +816,12 @@ class ClientReproLeg(UpdateFromLeg):
     dashboard Update button (POST /api/update/apply on the app the logon task started):
       R1  v1.0.3 installed with its own installer; the account's TEMP is under C:\\Users\\First Last (setx) and the
           task is restarted so the app runs with it, exactly as on the client's laptop
-      R2  Update -> the REAL published release on github.com (v1.0.6 today): expected to FAIL at the self-test with
-          the client's error, running version unchanged (proves this run recreates their laptop)
-      R3  Update -> this candidate (fake GitHub with its SHA256SUMS assets): must succeed, data kept, task ok
+      R2  Update -> the REAL published release on github.com: must succeed (1 Jan 2027: the 29 Dec self-test failure
+          was fixed in v1.0.9; this step expected that failure until the v1.0.15 trial run showed the update to
+          v1.0.14 now succeeds, which is the client's real path today)
+      R3  Update -> this candidate (fake GitHub with its SHA256SUMS assets) FROM the version R2 reached (the newest
+          published release, where the client is now; v1.0.3 when R2 failed): must succeed, data kept, task ok and
+          retrying every 5 minutes (1 Jan 2027 fix, registered by the candidate's updater)
       R4  Update again from the candidate -> a test 'next version' (VERSION bumped, launcher.py marker): the NEW
           two-stage updater hands over, refreshes launcher.py and the task (what v1.0.7 must make work by button)
     Smart App Control cannot be turned on on a GitHub runner (the client has it on): the installer / updater SAC
@@ -898,23 +911,23 @@ class ClientReproLeg(UpdateFromLeg):
             raise Fail(f"after installing {self.old}: {problem}")
         return f"{self.old} healthy under the scheduled task; {restarted}; account TEMP = {self.profile.temp}"
 
-    @step("R2 Update button -> the real published release (github.com): the client's failure reproduced?")
+    @step("R2 Update button -> the real published release (github.com): must succeed (the client's path today)")
     def r2_real_release(self) -> str:
+        before = seed(self.profile)
         out = self.press_update("r2 real-release")
         final, st = out["final"], out["status"]
         latest = st.get("latest")
-        text = json.dumps(final)
-        if final.get("state") == "ok" and (final.get("result") or {}).get("changed"):
-            raise Fail(f"NOT reproduced: the update to {latest} succeeded here (client: self-test failure). "
-                       f"{final.get('message')}")
-        if CLIENT_ERROR not in text:
-            raise Fail(f"ended {final.get('state')} but NOT with the client's error ({CLIENT_ERROR}): "
-                       f"{final.get('message')}")
-        wait_health(self.port, CLIENT_OLD)
-        if current(self.profile) != CLIENT_OLD:
-            raise Fail(f"current.txt is {current(self.profile)!r} after the refused update, expected {CLIENT_OLD}")
-        return (f"REPRODUCED: Update {CLIENT_OLD} -> {latest} failed at the self-test with the client's error "
-                f"({CLIENT_ERROR}); {CLIENT_OLD} still running, unchanged")
+        if final.get("state") != "ok" or not (final.get("result") or {}).get("changed"):
+            hint = " (the client's 29 Dec self-test failure)" if CLIENT_ERROR in json.dumps(final) else ""
+            wait_health(self.port, CLIENT_OLD)
+            raise Fail(f"Update {CLIENT_OLD} -> {latest} ended {final.get('state')}{hint}: {final.get('message')}")
+        wait_health(self.port, latest)
+        if current(self.profile) != latest:
+            raise Fail(f"current.txt is {current(self.profile)!r}, expected {latest}")
+        if digest(self.profile) != before:
+            raise Fail("data changed by the update")
+        self.r2_reached = latest
+        return f"Update button {CLIENT_OLD} -> {latest} (real github.com release): ok, healthy, data intact"
 
     @step("R3 Update button -> this candidate (SHA256SUMS assets): must succeed, data kept, task ok")
     def r3_candidate(self) -> str:
@@ -922,22 +935,23 @@ class ClientReproLeg(UpdateFromLeg):
         self.gh.publish_assets(self.tag, self.assets)
         for name, value in (("SCALEFOX_GITHUB_API", self.gh.base), ("SCALEFOX_GITHUB_REPO", REPO_NAME)):
             set_user_env(name, value)
-        self.restart_task(CLIENT_OLD)
+        start = getattr(self, "r2_reached", None) or CLIENT_OLD
+        self.restart_task(start)
         out = self.press_update("r3 candidate")
         final = out["final"]
         if out["status"].get("latest") != self.tag:
             raise Fail(f"the button saw latest {out['status'].get('latest')!r}, expected {self.tag}")
         if final.get("state") != "ok" or not (final.get("result") or {}).get("changed"):
-            raise Fail(f"Update {CLIENT_OLD} -> {self.tag} ended {final.get('state')}: {final.get('message')}")
+            raise Fail(f"Update {start} -> {self.tag} ended {final.get('state')}: {final.get('message')}")
         wait_health(self.port, self.tag)
         if current(self.profile) != self.tag:
             raise Fail(f"current.txt is {current(self.profile)!r}, expected {self.tag}")
         if digest(self.profile) != before:
             raise Fail("data changed by the update")
-        problem = task_check(self.profile.home)
+        problem = task_check(self.profile.home) or task_retry_problem()
         if problem:
             raise Fail(f"after the update: {problem}")
-        return f"Update button {CLIENT_OLD} -> {self.tag}: ok, healthy, data intact, task ok"
+        return f"Update button {start} -> {self.tag}: ok, healthy, data intact, task ok and retrying every 5 minutes"
 
     def build_next(self) -> tuple[str, Path]:
         """A test 'next version' of the candidate: VERSION +1 patch, a marker line in installer/launcher.py."""
@@ -983,7 +997,7 @@ class ClientReproLeg(UpdateFromLeg):
             raise Fail(f"the new updater did not download the checksummed .tar.gz asset: {self.gh.asked(n)}")
         if digest(self.profile) != before:
             raise Fail("data changed by the update")
-        problem = task_check(self.profile.home)
+        problem = task_check(self.profile.home) or task_retry_problem()
         if problem:
             raise Fail(f"after the update: {problem}")
         return (f"Update button {self.tag} -> {nxt}: hand-over to {nxt}'s updater, launcher.py refreshed, "
@@ -995,7 +1009,7 @@ class ClientReproLeg(UpdateFromLeg):
         for fn in (self.r1_client_laptop, self.r2_real_release, self.r3_candidate, self.r4_next):
             try:
                 fn()
-            except Exception:  # noqa: BLE001 - recorded by @step; R2 not reproducing does not stop R3 / R4
+            except Exception:  # noqa: BLE001 - recorded by @step; a failed R2 does not stop R3 / R4 (they start at v1.0.3)
                 code = 1
                 if fn in (self.r1_client_laptop, self.r3_candidate):
                     break
