@@ -40,6 +40,12 @@ def ci_event(eid, when, file, process):
             f"<Data Name='PolicyName'>VerifiedAndReputableDesktop</Data></EventData></Event>")
 
 
+def ci_event_3033(when, file, process):  # 3033/3034 carry FileNameBuffer/ProcessNameBuffer (no "File Name")
+    return (f"<Event xmlns='{NS}'><System><Provider Name='Microsoft-Windows-CodeIntegrity'/><EventID>3033</EventID>"
+            f"<TimeCreated SystemTime='{when}'/></System><EventData><Data Name='FileNameBuffer'>{file}</Data>"
+            f"<Data Name='ProcessNameBuffer'>{process}</Data><Data Name='RequestedSigningLevel'>8</Data></EventData></Event>")
+
+
 CI_XML = (ci_event(3077, "2026-12-28T04:26:56.1234567Z", DEV_HOME + r"\AppData\Local\Scalefox\venv-v1.0.0\Scripts\python.exe",
                    DEV_HOME + r"\AppData\Local\Scalefox\bin\uv.exe")
           + ci_event(3033, "2026-12-28T04:46:09.5Z", WIN_HOME + r"\AppData\Local\Scalefox\python\cpython-3.12\pythonw.exe",
@@ -429,6 +435,18 @@ class AppLogTimestamps(unittest.TestCase):
             self.assertIsInstance(sys.stdout, appmod.StampedStream)
         self.assertRegex(out.getvalue(), self.ISO + r"\S* hello\n$")
         self.assertRegex(err.getvalue(), self.ISO + r"\S* oops\n$")
+
+
+
+class CodeIntegrity3033Names(unittest.TestCase):
+    def test_3033_file_and_process_are_read(self):
+        import log_bundle as LB
+        xml = ci_event_3033("2027-01-01T06:22:45.58Z", DEV_HOME + r"\AppData\Local\Scalefox\python\cpython-3.12\python312.dll",
+                            DEV_HOME + r"\AppData\Local\Scalefox\launcher-venv\Scripts\python.exe")
+        ev = LB._parse_ci_events(xml)
+        self.assertEqual(len(ev), 1)
+        self.assertTrue(ev[0]["file"].endswith("python312.dll"))
+        self.assertTrue(ev[0]["process"].endswith(r"launcher-venv\Scripts\python.exe"))
 
 
 if __name__ == "__main__":

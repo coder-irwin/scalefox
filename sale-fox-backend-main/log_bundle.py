@@ -263,8 +263,11 @@ def _parse_ci_events(text: str) -> List[Dict[str, Any]]:
         created = system.find(ns + "TimeCreated")
         data = {d.get("Name"): (d.text or "") for d in ev.iter(ns + "Data")}
         out.append({"id": eid, "time": created.get("SystemTime") if created is not None else None,
-                    "file": data.get("File Name") or data.get("FileName"),
-                    "process": data.get("Process Name") or data.get("ProcessName"),
+                    # 3076/3077 say "File Name"/"Process Name"; 3033/3034 say FileNameBuffer/ProcessNameBuffer
+                    # (1 Jan 2027 client bundle: 48 events of 3033 came back without a file name)
+                    "file": data.get("File Name") or data.get("FileName") or data.get("FileNameBuffer"),
+                    "process": (data.get("Process Name") or data.get("ProcessName")
+                                or data.get("ProcessNameBuffer")),
                     "policy": data.get("PolicyName")})
     return out
 

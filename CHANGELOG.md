@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- Windows: Scalefox now comes back by itself after a shutdown or restart even when Windows Smart App Control
+  blocks it for a moment at sign-in. Seen on a client laptop on 1 Jan 2027: at the first sign-in of the day Smart
+  App Control blocked Scalefox's Python for about 40 seconds, the start-at-login task tried once and gave up, and
+  localhost:5077 stayed down. The start-at-login task now tries again every 5 minutes while you are signed in (it
+  does nothing while Scalefox is running). Existing installs get this with the Update button.
+- "Send logs to developer" now names the file Windows blocked in every Code Integrity event (3033 events had no
+  file name).
+
 ## v1.0.14
 v1.0.13 was tagged but not published: a Windows release check found that Chrome can replace the sign-in window's
 first tab while it opens the store page, so the app could lose track of the window. Fixed: the sign-in window and

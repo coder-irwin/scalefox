@@ -185,6 +185,13 @@ class WindowsPathTests(unittest.TestCase):
         xml = I.windows_task_xml(pyw, launcher, r"C:\Users\Asha Rao\AppData\Local\Scalefox", "R&D\\asha")
         tree = ET.fromstring(xml.encode("utf-16"))
         self.assertEqual(tree.find("t:Triggers/t:LogonTrigger/t:UserId", NS).text, "R&D\\asha")
+        # 1 Jan 2027: Smart App Control blocked Python at one login; Task Scheduler must try again while signed in,
+        # forever (no Duration), and skip the try while the launcher runs (IgnoreNew)
+        rep = tree.find("t:Triggers/t:LogonTrigger/t:Repetition", NS)
+        self.assertEqual(rep.find("t:Interval", NS).text, "PT5M")
+        self.assertEqual(rep.find("t:StopAtDurationEnd", NS).text, "false")
+        self.assertIsNone(rep.find("t:Duration", NS))
+        self.assertEqual(tree.find("t:Settings/t:MultipleInstancesPolicy", NS).text, "IgnoreNew")
         self.assertEqual(tree.find("t:Settings/t:RestartOnFailure/t:Interval", NS).text, "PT1M")
         self.assertEqual(tree.find("t:Settings/t:RestartOnFailure/t:Count", NS).text, "999")
         self.assertEqual(tree.find("t:Settings/t:ExecutionTimeLimit", NS).text, "PT0S")

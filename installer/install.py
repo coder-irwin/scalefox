@@ -63,6 +63,7 @@ GITHUB_API = "https://api.github.com"
 LAUNCHD_LABEL = "in.scalefox.user"
 FORBIDDEN_LAUNCHD_LABELS = ("com.scalefox.app",)  # reserved for the developer build; never touched
 WINDOWS_TASK_NAME = "Scalefox"
+TASK_RETRY_INTERVAL = "PT5M"  # the task starts the launcher again this often if it is not running (see windows_task_xml)
 SYSTEMD_UNIT = "scalefox.service"          # Linux: systemd --user unit (~/.config/systemd/user/scalefox.service)
 XDG_DESKTOP_FILE = "scalefox.desktop"       # Linux: autostart fallback + app-menu link use this file name
 PYTHON_VERSION = "3.12"
@@ -279,7 +280,15 @@ def windows_task_arguments(launcher: str, install_root: str = "", data_root: str
 
 
 def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str, data_root: str = "") -> str:
-    """Task Scheduler 1.2 XML: at logon, restart on failure every minute, never time out, runs on battery.
+    """Task Scheduler 1.2 XML: at logon and then every TASK_RETRY_INTERVAL while signed in, restart on failure every
+    minute, never time out, runs on battery.
+
+    The repetition (1 Jan 2027, client laptop on v1.0.10): at the login after a shutdown Windows Smart App Control
+    blocked Scalefox's Python for about 40 seconds (48 Code Integrity events from 11:52:45), the launcher never
+    started, and RestartOnFailure does not help a program that starts and then exits, so localhost:5077 stayed down
+    until Setup was run by hand. The same files ran at the login before and right after. Now Task Scheduler tries
+    again every TASK_RETRY_INTERVAL; while the launcher runs, MultipleInstancesPolicy IgnoreNew skips the try.
+    Existing installs get this definition on their next update (update.py _refresh_task re-registers a changed task).
     `workdir` is the install root; with `data_root` both are passed to launcher.py (windows_task_arguments)."""
     e = xml_escape
     arguments = windows_task_arguments(launcher, workdir if data_root else "", data_root)
@@ -291,6 +300,10 @@ def windows_task_xml(pythonw: str, launcher: str, workdir: str, user: str, data_
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
+      <Repetition>
+        <Interval>{TASK_RETRY_INTERVAL}</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
       <Enabled>true</Enabled>
       <UserId>{e(user)}</UserId>
     </LogonTrigger>

@@ -707,6 +707,27 @@ class AutostartRefreshTests(unittest.TestCase):
             up._swap_support_files(self.tag)
             self.assertEqual(calls, [])
 
+    def test_client_task_without_retry_gets_the_retry_on_update(self):
+        """1 Jan 2027: the client's v1.0.10 task (at logon only) did not start Scalefox after Smart App Control
+        blocked Python at one login. Updating must register the new definition that retries every 5 minutes."""
+        import re as _re
+        lay = update.Layout(self.home, self.data, 5199, windows=True)
+        calls = []
+        restarter = update.TaskSchedulerRestarter(runner=lambda cmd, timeout=0, **_kw: (
+            calls.append(list(cmd)), subprocess.CompletedProcess(cmd, 0, "", ""))[1], layout=lay)
+        up = update.Updater(layout=lay, source=FolderSource({}), restarter=restarter)
+        python = self.home / "launcher-venv" / "Scripts" / "python.exe"
+        with mock.patch.dict(os.environ, {"USERNAME": "First Last", "USERDOMAIN": "PC"}):
+            want = self.inst.windows_task_xml(str(python), str(self.home / "launcher.py"), str(self.home),
+                                              self.inst.windows_user(), data_root=str(self.data))
+            v1010 = _re.sub(r"\s*<Repetition>.*?</Repetition>", "", want, flags=_re.S)
+            self.assertNotIn("Repetition", v1010)
+            xml_file = self.home / "scalefox-task.xml"
+            xml_file.write_text(v1010.replace("\n", "\r\n"), encoding="utf-16")
+            up._swap_support_files(self.tag)
+        self.assertEqual(calls, [["schtasks", "/Create", "/TN", "Scalefox", "/XML", str(xml_file), "/F"]])
+        self.assertIn("<Interval>PT5M</Interval>", xml_file.read_text(encoding="utf-16"))
+
     def test_failed_registration_keeps_the_current_task(self):
         lay = update.Layout(self.home, self.data, 5199, windows=True)
         restarter = update.TaskSchedulerRestarter(runner=lambda cmd, timeout=0, **_kw: subprocess.CompletedProcess(
