@@ -64,7 +64,7 @@ You do not need admin rights on any system. Everything goes into your own user f
 | 7 | Switching to the version | Points `current` at `releases/<tag>` (Mac: a link; Windows: `current.txt`). Writes `VERSION` and copies the release's `installer/launcher.py` and `updater/update.py` into `<install>` (refreshed on every repair or upgrade). |
 | 8 | Data folder, admin key, settings | Creates the data folder with `db/ cards/ chrome-profiles/ logs/ backups/`, a random admin key `api_token` that only you can read (Mac 0600; Windows ACL set to your user only), and `settings.json`. `settings.json` holds the port as `"port"` (a number), which the launcher and the updater read. If the key and settings already exist, they are kept. |
 | 9 | Checking Google Chrome | Looks for Chrome. If Chrome is missing, the installer prints a clear message with the download link. Chrome is needed to place orders. |
-| 10 | Start at login | Mac: LaunchAgent `in.scalefox.user` (starts at login; restarted if the launcher crashes or is killed). Windows: scheduled task `Scalefox` (at logon, restart on failure, runs on battery too). Skip with `--no-autostart` (updates then restart `launcher.py` directly; see updater/README.md). |
+| 10 | Start at login | Mac: LaunchAgent `in.scalefox.user` (starts at login; restarted if the launcher crashes or is killed). Windows: scheduled task `Scalefox` (at logon and again every 5 minutes while signed in if it is not running, restart on failure, runs on battery too). Skip with `--no-autostart` (updates then restart `launcher.py` directly; see updater/README.md). |
 | 11 | Desktop link | `Scalefox.webloc` (Mac) or `Scalefox.url` (Windows), opening http://127.0.0.1:5077. Skip with `--no-shortcut`. |
 | 12 | Starting Scalefox | Starts the launcher and waits until `GET /health` answers. If port 5077 is already used by another program, the installer stops and says so. |
 | 13 | Opening the browser | Opens http://127.0.0.1:5077. Skip with `--no-browser`. |
@@ -97,6 +97,14 @@ Useful commands (Mac paths; on Windows use `%LOCALAPPDATA%\Scalefox\launcher-ven
 ~/Scalefox/launcher-venv/bin/python ~/Scalefox/launcher.py --status   # running? healthy?
 ~/Scalefox/launcher-venv/bin/python ~/Scalefox/launcher.py --stop     # stop until next login
 ```
+
+Windows: the scheduled task starts the launcher at sign-in and then tries again every 5 minutes while you are
+signed in (it does nothing while Scalefox runs). So Scalefox comes back by itself within 5 minutes after it was
+blocked at sign-in (Smart App Control, seen on 1 Jan 2027), crashed, or was stopped with `--stop`. To keep it
+stopped on purpose: `schtasks /Change /TN Scalefox /DISABLE` (and `/ENABLE` to turn it back on). An update or a
+repair writes `ScalefoxData\run\launcher.hold` while it has Scalefox stopped, so a retry never starts it half way;
+a hold left by an update or repair that died is ignored. A missing task is registered again from
+`scalefox-task.xml` the next time the launcher starts.
 
 ## Repair, update, uninstall
 

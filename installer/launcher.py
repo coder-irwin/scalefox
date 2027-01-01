@@ -1475,6 +1475,85 @@ def _stop_pids(data_root: Path, timeout: float, install_root: Optional[Path] = N
     return not (pid and pid_alive(pid)) and not (app_pid and pid_alive(app_pid))
 
 
+# --------------------------------------------------------------------------- hold while an update / repair works
+# 1 Jan 2027: the Windows task now starts the launcher again every 5 minutes (install.py windows_task_xml). An update or
+# a repair stops Scalefox for a few seconds up to a minute while it swaps files; a retry landing in that gap must not
+# start the old version half way. The updater / installer writes <data>/run/launcher.hold {"pid", "by", "ts"} before it
+# stops Scalefox and removes it right before it starts Scalefox again. A launcher that finds a hold whose writer still
+# runs (and is younger than HOLD_MAX_AGE) exits: the updater / installer starts Scalefox itself. A hold left by a
+# writer that died is ignored, so a crashed update never keeps Scalefox down. updater/update.py writes the same file.
+HOLD_FILE = "launcher.hold"
+HOLD_MAX_AGE = 45 * 60.0
+
+
+def write_hold(data_root: Path, by: str, pid: Optional[int] = None) -> None:
+    rd = run_dir(Path(data_root))
+    try:
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / HOLD_FILE).write_text(json.dumps({"pid": int(pid or os.getpid()), "by": by, "ts": time.time()}),
+                                    encoding="utf-8")
+    except OSError:
+        pass
+
+
+def clear_hold(data_root: Path) -> None:
+    try:
+        (run_dir(Path(data_root)) / HOLD_FILE).unlink()
+    except OSError:
+        pass
+
+
+def active_hold(data_root: Path, install_root: Optional[Path] = None, now: Optional[float] = None,
+                alive=None) -> Optional[dict]:
+    """The hold of a running updater / installer, else None (no file, unreadable, too old, or its writer is gone).
+    An update hands over between two updater processes, so for an update the OS lock <install>/update.lock (released
+    by the OS when the updater dies) also counts as 'still running'."""
+    try:
+        with open(run_dir(Path(data_root)) / HOLD_FILE, "r", encoding="utf-8") as fh:
+            hold = json.load(fh)
+        pid, ts = int(hold.get("pid") or 0), float(hold.get("ts") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if pid == os.getpid() or not (0 <= (now or time.time()) - ts <= HOLD_MAX_AGE):
+        return None
+    if (alive or pid_alive)(pid):
+        return hold
+    if hold.get("by") == "update" and install_root is not None and not update_lock_free(Path(install_root)):
+        return hold
+    return None
+
+
+# --------------------------------------------------------------------------- missing start-at-login task (Windows)
+def _hidden_run(cmd: List[str]) -> subprocess.CompletedProcess:
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False, **kw)
+
+
+def ensure_task(install_root: Path, system: Optional[str] = None, runner=None) -> Optional[str]:
+    """1 Jan 2027: Scalefox must come back after every restart. When the scheduled task 'Scalefox' has gone (removed by
+    a clean-up tool, or its creation failed) but this install wants it (install-state.json autostart "schtasks") and
+    <install>/scalefox-task.xml is there, register it again. Returns a line for the log, or None. Never raises."""
+    if (system or system_name()) != "Windows":
+        return None
+    root = Path(install_root)
+    try:
+        with open(root / "install-state.json", "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+        xml = root / "scalefox-task.xml"
+        if not (isinstance(state, dict) and state.get("autostart") == "schtasks" and xml.is_file()):
+            return None
+        run = runner or _hidden_run
+        if run(["schtasks", "/Query", "/TN", "Scalefox"]).returncode == 0:
+            return None
+        proc = run(["schtasks", "/Create", "/TN", "Scalefox", "/XML", str(xml), "/F"])
+        if proc.returncode == 0:
+            return "start-at-login task Scalefox was missing; registered it again"
+        return "start-at-login task Scalefox is missing and could not be registered again: " + (
+            (proc.stderr or proc.stdout or "").strip()[:200])
+    except Exception as exc:  # noqa: BLE001 - never stop the launcher for this
+        return f"could not check the start-at-login task ({type(exc).__name__}: {exc})"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Keeps the local Scalefox app running.")
     parser.add_argument("--stop", action="store_true", help="stop the running launcher and app, then exit")
@@ -1520,6 +1599,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         log.info("another launcher is running; waiting for it to exit")
         while not lock.try_acquire():
             time.sleep(2)
+    hold = active_hold(data_root, install_root)
+    if hold is not None:
+        log.info("an %s (pid %s) is working on Scalefox and starts it itself; this launcher exits",
+                 hold.get("by") or "update", hold.get("pid"))
+        lock.release()
+        return 0
     sup = Supervisor(install_root, data_root, port)
     signal.signal(signal.SIGTERM, sup.request_stop)
     signal.signal(signal.SIGINT, sup.request_stop)
@@ -1534,6 +1619,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     (rd / "launcher.pid").write_text(str(os.getpid()), encoding="utf-8")
     log.info("launcher starting: install root %s, data root %s, port %s, python %s",
              install_root, data_root, port, sys.version.split()[0])
+    task_note = ensure_task(install_root)
+    if task_note:
+        log.warning(task_note)
     note = write_location_note(install_root, data_root)
     if note is None:
         log.warning("could not write the location note in %s (the update scripts then search the usual folders)",

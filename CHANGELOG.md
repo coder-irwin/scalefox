@@ -6,6 +6,10 @@
   App Control blocked Scalefox's Python for about 40 seconds, the start-at-login task tried once and gave up, and
   localhost:5077 stayed down. The start-at-login task now tries again every 5 minutes while you are signed in (it
   does nothing while Scalefox is running). Existing installs get this with the Update button.
+- The same retry also brings Scalefox back within 5 minutes after a crash, after the launcher was closed or stopped,
+  and after an update or repair that died half way. While an update or repair is working it writes a hold, so the
+  retry never starts Scalefox half way; the hold of an update or repair that died is ignored.
+- A start-at-login task that went missing (clean-up tools) is registered again the next time Scalefox starts.
 - "Send logs to developer" now names the file Windows blocked in every Code Integrity event (3033 events had no
   file name).
 

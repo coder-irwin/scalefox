@@ -1454,6 +1454,27 @@ def stop_leftover_app(port: int, runner=run_cmd, home=None, data=None, free_wait
     return wait_port_free(port, free_wait)
 
 
+# 1 Jan 2027: the Windows task starts the launcher again every 5 minutes; while this updater has Scalefox stopped, such
+# a launcher must not start the old version half way. Same file and format as installer/launcher.py write_hold /
+# active_hold (a test checks both): {"pid", "by", "ts"} in <data>/run/launcher.hold; a hold of a dead updater whose
+# update.lock is free is ignored by the launcher.
+HOLD_FILE = "launcher.hold"
+
+
+def write_hold(data: Path, by: str = "update") -> None:
+    try:
+        (Path(data) / "run").mkdir(parents=True, exist_ok=True)
+        (Path(data) / "run" / HOLD_FILE).write_text(json.dumps({"pid": os.getpid(), "by": by, "ts": time.time()}),
+                                                   encoding="utf-8")
+    except OSError:
+        pass
+
+
+def clear_hold(data: Path) -> None:
+    with contextlib.suppress(OSError):
+        (Path(data) / "run" / HOLD_FILE).unlink()
+
+
 class TaskSchedulerRestarter:
     """Windows: the launcher is the scheduled task "Scalefox".
     stop  = `launcher.py --stop` (the launcher stops its app; same verified PID checks as the installer), then
@@ -1495,6 +1516,8 @@ class TaskSchedulerRestarter:
                                  free_wait=self.free_wait, log=self.log)
 
     def stop(self, port: int) -> None:
+        if self.layout is not None:
+            write_hold(self.layout.data)  # the 5-minute task retry must not start Scalefox while files change
         self._launcher_stop()
         self.runner(["schtasks", "/End", "/TN", self.task], timeout=60)
         if not self._leftovers(port):
@@ -1505,6 +1528,8 @@ class TaskSchedulerRestarter:
         if self.layout is not None and not self._leftovers(self.layout.port):
             raise UpdateError("restart", f"port {self.layout.port} is still in use by another program; "
                                          "Scalefox cannot start there")
+        if self.layout is not None:
+            clear_hold(self.layout.data)
         out = self.runner(["schtasks", "/Run", "/TN", self.task], timeout=60)
         if out.returncode != 0:
             raise UpdateError("restart", f"schtasks could not start {self.task}: {_tail(out.stderr or out.stdout)}")

@@ -899,6 +899,8 @@ class Installer:
     def stop_everything(self, remove_autostart: bool) -> None:
         """Stop autostart-managed and manually started launchers (so files can be replaced)."""
         was_running = self._scalefox_running()  # asked first: the LaunchAgent bootout below stops the launcher
+        if self.is_win and not self.dry_system:
+            L.write_hold(self.data_root, "install")  # the 5-minute task retry waits until start (L.active_hold)
         if self.system == "Darwin":
             plist = self.launchagent_path()
             if plist.exists():
@@ -1439,6 +1441,7 @@ class Installer:
                                    data_root=str(self.data_root))
             xml_path.write_text(xml, encoding="utf-16")
             cmds = schtasks_commands(str(xml_path))
+            L.clear_hold(self.data_root)  # Scalefox may start from here on (the /Run below, or the task's retry)
             proc = self.run_system(cmds["create"])
             if proc.returncode != 0:
                 self.warn("Could not create the scheduled task 'Scalefox'. Scalefox will still start now.")
@@ -1548,6 +1551,7 @@ class Installer:
 
     def start_app(self) -> None:
         port = self.port()
+        L.clear_hold(self.data_root)
         if not self.autostart_started:
             if self.port_busy(port):
                 raise InstallError(f"Port {port} is already used by another program, so Scalefox cannot start.",
